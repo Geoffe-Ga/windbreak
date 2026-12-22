@@ -6,6 +6,11 @@ updates:
       interval: weekly
     commit-message:
       prefix: "build(deps)"
+    # Majors are skipped for version updates only; security updates still come through.
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-major
     groups:
       pip-minor-patch:
         update-types:
@@ -17,6 +22,11 @@ updates:
       interval: weekly
     commit-message:
       prefix: "build(deps)"
+    # Majors are skipped for version updates only; security updates still come through.
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-major
     groups:
       docker-minor-patch:
         update-types:
@@ -28,6 +38,11 @@ updates:
       interval: weekly
     commit-message:
       prefix: "ci(deps)"
+    # Majors are skipped for version updates only; security updates still come through.
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-major
     groups:
       actions-minor-patch:
         update-types:
