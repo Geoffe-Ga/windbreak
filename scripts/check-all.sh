@@ -32,8 +32,7 @@ Runs:
   5. Type checking (MyPy)
   6. Security checks (Bandit + pip-audit + detect-secrets)
   7. Complexity analysis (Radon)
-  8. Unit tests
-  9. Coverage report
+  8. Tests and coverage (the whole suite, once)
 
 OPTIONS:
     --verbose   Show detailed output
@@ -119,8 +118,10 @@ run_check "Formatting" "format.sh" --check
 run_check "Type checking" "typecheck.sh"
 run_check "Security checks" "security.sh"
 run_check "Complexity analysis" "complexity.sh"
-run_check "Unit tests" "test.sh" --unit
-run_check "Coverage report" "coverage.sh"
+# The suite runs ONCE. coverage.sh runs every test that needs no container and
+# holds the coverage floor, so a separate `test.sh --unit` step in front of it
+# only ran most of the same tests twice.
+run_check "Tests and coverage" "coverage.sh"
 
 echo "=== Quality Checks Summary ==="
 echo "Passed: ${#PASSED_CHECKS[@]}"

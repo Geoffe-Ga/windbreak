@@ -1,6 +1,6 @@
 # Testing Strategy
 
-**Navigation**: [← Back to CLAUDE.md](../CLAUDE.md) | [← Workflow](workflow.md) | [Tools →](tools.md)
+**Navigation**: [← Back to CLAUDE.md](../../CLAUDE.md) | [← Workflow](workflow.md) | [Tools →](tools.md)
 
 ---
 
@@ -120,7 +120,7 @@ def test_repository_fetches_items(mock_database):
 
 **Overall Project**: 90% minimum, 95%+ target
 
-**Enforcement**: `pytest --cov-fail-under=90` in `scripts/test.sh`
+**Enforcement**: `pytest --cov-fail-under=90` in `scripts/coverage.sh`
 
 ## 5. Test Naming Convention
 
@@ -193,4 +193,4 @@ mutmut show <id>
 
 ---
 
-**Navigation**: [← Back to CLAUDE.md](../CLAUDE.md) | [← Workflow](workflow.md) | [Tools →](tools.md)
+**Navigation**: [← Back to CLAUDE.md](../../CLAUDE.md) | [← Workflow](workflow.md) | [Tools →](tools.md)
