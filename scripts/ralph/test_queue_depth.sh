@@ -103,7 +103,9 @@ ij_add() { # <num> <labels-csv>  — append one issue object
 }
 ij_finalize() { jq -s . "$STUBDIR/issue_json.lines" > "$STUBDIR/issue_json"; }
 
-run_qd() { (cd "$PLAIN" && PATH="$BIN:$PATH" bash "$QD" 2>/dev/null); }
+# The agent-ready gate is off here so each scenario states only the labels it is
+# about; the default gate has its own scenario below.
+run_qd() { (cd "$PLAIN" && PATH="$BIN:$PATH" RALPH_REQUIRE_LABELS="" bash "$QD" 2>/dev/null); }
 
 # 1) All-eligible backlog of 3 distinct open issues, no exclusions, no PRs.
 new_scenario all_eligible
@@ -148,6 +150,10 @@ ij_finalize
 check "RALPH_REQUIRE_LABELS=agent-ready restricts count to agent-ready issues" \
   "2" \
   "$(cd "$PLAIN" && PATH="$BIN:$PATH" RALPH_REQUIRE_LABELS=agent-ready bash "$QD" 2>/dev/null)"
+
+# 5b) With nothing set, only agent-ready issues count, as the picker sees them.
+check "the default gate is agent-ready" "2" \
+  "$(cd "$PLAIN" && unset RALPH_REQUIRE_LABELS && PATH="$BIN:$PATH" bash "$QD" 2>/dev/null)"
 
 # 6) Empty backlog prints the literal character "0" (hopper does numeric
 #    comparison on the output — an empty string would break `[ "$COUNT" -ge ]`).

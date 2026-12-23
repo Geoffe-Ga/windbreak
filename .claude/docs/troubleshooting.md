@@ -1,6 +1,6 @@
 # Common Pitfalls & Troubleshooting
 
-**Navigation**: [← Back to CLAUDE.md](../CLAUDE.md) | [← Tools](tools.md)
+**Navigation**: [← Back to CLAUDE.md](../../CLAUDE.md) | [← Tools](tools.md)
 
 ---
 
@@ -332,7 +332,7 @@ def test_edge_case_not_previously_covered():
 # Running tools directly
 ruff check .
 pytest tests/
-mypy src/
+mypy windbreak/
 ```
 
 **The Fix**:
@@ -405,4 +405,4 @@ api_url = "https://..."  # noqa: E501  # Issue #42: API URL from spec
 
 ---
 
-**Navigation**: [← Back to CLAUDE.md](../CLAUDE.md) | [← Tools](tools.md)
+**Navigation**: [← Back to CLAUDE.md](../../CLAUDE.md) | [← Tools](tools.md)

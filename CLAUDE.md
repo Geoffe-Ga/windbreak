@@ -1,23 +1,19 @@
 # Claude Code Project Context: windbreak
 
-**Version**: 2.0 (Modular)
+An always-on AI forecast trader for binary event markets such as Kalshi, run by
+one person on their own machine. [`README.md`](README.md) says what it is and
+[`plans/SPEC_v3.md`](plans/SPEC_v3.md) specifies it.
 
----
+**Read first:** [Critical Principles](.claude/docs/principles.md)
 
-## Quick Navigation
-
-**Core Documentation** (in `.claude/docs/`):
-- 📋 **[Critical Principles](.claude/docs/principles.md)** - Non-negotiable rules (READ FIRST)
-- 🎯 **[Quality Standards](.claude/docs/quality-standards.md)** - Requirements and enforcement
-- 🔄 **[Development Workflow](.claude/docs/workflow.md)** - Stay Green process & mindset
-- 🧪 **[Testing Strategy](.claude/docs/testing.md)** - Test patterns and coverage
-- 🛠️ **[Tool Usage](.claude/docs/tools.md)** - Scripts, patterns, and code standards
-- 🚨 **[Troubleshooting](.claude/docs/troubleshooting.md)** - Common mistakes and fixes
-
-**Additional Resources**:
-- [Appendix A: AI Subagent Guidelines](#appendix-a-ai-subagent-guidelines)
-- [Appendix B: Key Files](#appendix-b-key-files)
-- [Appendix C: External References](#appendix-c-external-references)
+| For | Read |
+|-----|------|
+| The gates and the change process | [Workflow](.claude/docs/workflow.md) |
+| What each threshold is and what enforces it | [Quality Standards](.claude/docs/quality-standards.md) |
+| Test patterns | [Testing Strategy](.claude/docs/testing.md) |
+| Scripts and code style | [Tool Usage](.claude/docs/tools.md) |
+| When a check fails | [Troubleshooting](.claude/docs/troubleshooting.md) |
+| The unattended backlog loop | [Ralph Fleet](scripts/ralph/FLEET.md), [agent map](.claude/agents/README.md) |
 
 ---
 
@@ -32,11 +28,13 @@
 5. **Quality First** - Meet MAXIMUM QUALITY standards (90% coverage, ≤10 complexity); mutation ≥80% is the manual pre-v1.0.0 release gate
 6. **Operate from project root** - Use relative paths, never `cd`
 7. **Verify before commit** - All checks must pass (`./scripts/check-all.sh` → exit 0)
+8. **A flaky test is worse than no test** - Fix its root cause, decouple what it tests, or delete it with a stated reason. Never retry, quarantine or skip it to get green
+9. **No AI stand-ins** - Where a feature is meant to use a model, never answer with a keyword, regex or rule in its place. Without a model the feature refuses or reports "not checked". Recorded replies are for tests and demos, and say that they are recorded
 
 **The Automated Gates**:
 1. Gate 1: `./scripts/check-all.sh` passes (exit 0)
 2. Gate 2: CI pipeline green (all jobs ✅)
-3. Gate 3: Code review LGTM
+3. Gate 3: Code review LGTM, or COMMENTS once every finding is filed (see [Reviews](#-reviews-comments-never-iterates))
 
 **Manual pre-release gate** (run before a v1.0.0 ship — NOT an automated check):
 - Mutation score ≥80% via `./scripts/mutation.sh` or the `mutation-gate.yml`
@@ -81,491 +79,142 @@ via `scripts/precommit.sh` (issue #401).
 
 ## 📖 Project Overview
 
-windbreak is a Python project built with maximum quality engineering principles. Every line of code is held to the highest standards of testing, documentation, security, and maintainability.
-
-**Purpose**: To deliver production-grade Python software with comprehensive quality enforcement, zero-tolerance for technical debt, and AI-optimized development workflows.
-
----
-
-## 🏗️ Architecture
-
-**Core Philosophy**:
-- **Maximum Quality**: No shortcuts, comprehensive tooling, strict enforcement
-- **Composable**: Modular components with clear interfaces
-- **Testable**: Every component designed for easy testing
-- **Maintainable**: Clear structure, excellent documentation
-- **Reproducible**: Consistent behavior across environments
-
-**Component Structure**:
-
 ```
 windbreak/
-├── .github/
-│   ├── workflows/
-│   │   ├── ci.yml                    # Continuous Integration
-│   │   ├── security.yml              # Security scanning
-│   │   └── dependency-review.yml     # Dependency audits
-│   ├── ISSUE_TEMPLATE/
-│   ├── PULL_REQUEST_TEMPLATE.md
-│   └── CODEOWNERS
-├── .claude/
-│   ├── docs/
-│   │   ├── principles.md
-│   │   ├── quality-standards.md
-│   │   ├── workflow.md
-│   │   ├── testing.md
-│   │   ├── tools.md
-│   │   └── troubleshooting.md
-│   └── skills/                       # Skill definitions
-├── scripts/
-│   ├── check-all.sh                  # Run all quality checks
-│   ├── test.sh                       # Run test suite
-│   ├── lint.sh                       # Linting and type checking
-│   ├── format.sh                     # Auto-format code
-│   ├── security.sh                   # Security scanning
-│   └── mutation.sh                   # Mutation testing
-├── src/
-│   └── windbreak/                     # Main package
-├── tests/
-│   ├── unit/                         # Unit tests
-│   ├── integration/                  # Integration tests
-│   ├── property/                     # Property-based tests
-│   └── fixtures/                     # Test fixtures
-├── docs/
-│   ├── architecture/
-│   │   └── ADR/                      # Architecture Decision Records
-│   └── api/                          # API documentation
-├── pyproject.toml                    # Project configuration
-├── requirements.txt                  # Runtime dependencies
-├── requirements-dev.txt              # Development dependencies
-└── README.md
+├── windbreak/            # The package. Its processes, in the order an order travels:
+│   ├── connector/        #   market data and account reads (Kalshi, paper exchange)
+│   ├── screener/         #   which markets are worth a forecast
+│   ├── forecast/         #   the model ensemble, citations, research budget
+│   ├── selector/         #   edge after fees, sizing, correlation limits
+│   ├── riskkernel/       #   independent veto over every order
+│   ├── order_gateway/    #   the only code that submits orders
+│   ├── ledger/           #   hash-chained record of everything above
+│   ├── evaluation/       #   resolution tracking and forecast scoring
+│   └── …                 #   scheduler, pipeline, dashboard, reports, alerts, config
+├── tests/                # Mirrors the package, plus:
+│   ├── toolchain/        #   tests that the gates and these docs say the same thing
+│   ├── chaos/            #   fault injection over the order gateway
+│   └── e2e/              #   real processes; the container tier needs docker
+├── plans/                # SPEC_v3.md
+├── plan/                 # Dated scope and backlog notes
+├── docs/architecture/ADR/  # Decision records
+├── git-issues/           # The epics and issues the backlog was filed from
+├── deploy/               # Compose files and service units
+├── prompts/              # Prompts for the scheduled scans
+├── scripts/              # Every check. ralph/ is the unattended loop
+└── .claude/              # docs, skills, agents, session hook
 ```
 
-**For workflow and architecture detail, see [.claude/docs/workflow.md](.claude/docs/workflow.md)**
+Import boundaries between the packages are enforced by import-linter, through
+`scripts/architecture.sh`. Money, prices and probabilities never use floats
+(`scripts/lint_no_floats.py`, SPEC S6.1).
 
 ---
 
-## 🔄 Development Workflow (Quick Start)
-
-**For the complete workflow, see [.claude/docs/workflow.md](.claude/docs/workflow.md)**
+## 🔄 Development Workflow
 
 ```bash
-# 1. Create feature branch
-git checkout -b feature/my-feature
-
-# 2. Make changes and write tests (TDD)
-# Write failing test first
-pytest tests/unit/test_my_feature.py
-
-# Implement feature
-vim src/windbreak/my_feature.py
-
-# 3. Run ALL quality checks
-./scripts/check-all.sh
-
-# 4. Fix any issues and run again
-./scripts/format.sh  # Auto-fix formatting
-./scripts/check-all.sh
-
-# 5. Commit (only when all checks pass)
-git add .
-git commit -m "feat(module): add my feature (#123)"
-
-# 6. Push and create PR
-git push origin feature/my-feature
-gh pr create --fill
-
-# 7. Wait for the 4 gates to pass, then merge
+git checkout -b issue/<number>-<slug>
+pytest --no-cov tests/selector/test_sizing.py   # red, then green, in seconds
+./scripts/check-all.sh                          # the gate: must exit 0
+git commit -m "feat(selector): add my feature (#123)"
+git push -u origin HEAD                         # once, when it is ready to merge
 ```
+
+Push when the branch is finished, not to see what CI says: every push re-runs
+the whole of CI and the review. The full process is in
+[Workflow](.claude/docs/workflow.md), and the `stay-green` skill walks it.
+
+### Scripts
+
+Run checks through `./scripts/*`, which use the pinned toolchain in `.venv`
+(`./scripts/provision-venv.sh` creates it, shared by every worktree). `pytest`
+on a path is the one exception, for the red-green loop.
+
+| Script | What it does |
+|--------|--------------|
+| `./scripts/check-all.sh` | Every check below. Exit 0 means ready to commit |
+| `./scripts/precommit.sh` | The whole pre-commit hook set over all files. Some hooks fix files: read the diff, then re-run |
+| `./scripts/lint.sh` | ruff (with `D1` docstring presence), float-lint, shellcheck |
+| `./scripts/format.sh` | ruff format, the only formatter (ADR-0002) |
+| `./scripts/architecture.sh` | Import boundaries |
+| `./scripts/typecheck.sh` | mypy, strict |
+| `./scripts/security.sh` | bandit, pip-audit, detect-secrets |
+| `./scripts/complexity.sh` | xenon enforces, radon reports |
+| `./scripts/coverage.sh` | The whole test suite, once, in parallel, with the coverage floor |
+| `./scripts/test.sh` | A slice of the suite: `--unit`, `--integration`, `--e2e` |
+| `./scripts/e2e.sh --container` | The container tier. Needs docker, and is not in check-all |
+| `./scripts/mutation.sh` | Mutation testing. Manual, before v1.0.0 only |
+
+One hook is left out of check-all by name: `no-commit-to-branch`, which is a
+branch policy and not a quality check (issue #127).
+
+### Code style
+
+Everything public has a type annotation and a docstring.
+
+**Docstring Style (Google Format)**: a one-line summary, then `Args:`,
+`Returns:` and `Raises:` where they apply. Longer examples are in
+[Tool Usage](.claude/docs/tools.md) and [Testing Strategy](.claude/docs/testing.md).
+
+Never add `# noqa`, `# type: ignore` or a skipped test to get past a check. The
+one allowed form names a tracking issue: `# noqa: RULE  # Issue #N: <reason>`.
 
 ---
 
-## 🛠️ Tool Usage (Quick Reference)
+## 💬 Reviews: COMMENTS never iterates
 
-**For complete patterns, see [.claude/docs/tools.md](.claude/docs/tools.md)**
+`.github/workflows/code-review.yml` posts one comment per head commit, as
+`github-actions[bot]`, ending in `## Verdict: LGTM | COMMENTS | CHANGES_REQUESTED`
+and a `Review subject:` line that names the PR and the commit. This repository
+is public, so trust a verdict only from that author, unedited, for the current
+head. `./scripts/ralph/pr-ready.sh <PR>` checks all of that and says what to do.
 
-**Primary Commands**:
+- **LGTM**: merge on green CI.
+- **COMMENTS**: a sign-off with findings that do not block. Never push a fix for
+  them. File each one as a follow-up issue labeled `P0` (security, data loss,
+  crash), `P1` (wrong on a reachable path), `P2` (degraded, or a missing test) or
+  `P3` (style, docs), then merge on green CI.
+- **CHANGES_REQUESTED**: fix it test-first, push once, wait for the new verdict.
+- Anything else: do not merge. Say so.
 
-### check-all.sh
-Run all quality checks before every commit. This is the master quality gate.
-
-```bash
-./scripts/check-all.sh
-```
-
-Executes:
-- **The whole pre-commit hook set** — every hook in `.pre-commit-config.yaml`
-  over `--all-files`, via `scripts/precommit.sh`. This is what makes Gate 1 a
-  superset of CI's pre-commit job *by construction* rather than by a
-  hand-maintained list that drifts (issue #401). It covers dead-code detection
-  (vulture), shellcheck, and the file-hygiene hooks (trailing whitespace,
-  end-of-file, YAML/TOML/JSON validity, mixed line endings, debug statements,
-  private keys, and the rest) in addition to the tools listed below.
-  - One hook is excluded, deliberately and by name: `no-commit-to-branch`,
-    which asserts a branch policy rather than code quality and would redden
-    Gate 1 for anyone running it on `main`. CI skips it for the same reason
-    (issue #127). `conventional-pre-commit` runs at the `commit-msg` stage, so
-    no file-set run selects it — locally or in CI.
-  - `tests/toolchain/test_precommit_gate_coverage.py` fails the suite if a hook
-    is ever put out of Gate 1's reach without a registered reason.
-  - Several hooks are **fixers**, so this step can rewrite files. It reports
-    failure whenever it does, so Gate 1 never passes on unfixed content —
-    review the printed diff and re-run.
-- Code formatting verification (ruff format — single formatter authority, ADR-0002)
-- Linting (ruff, float-lint, shellcheck)
-- Architecture boundary checks (import-linter)
-- Type checking (mypy)
-- Security scanning (bandit, pip-audit, detect-secrets)
-- Complexity analysis (radon, xenon)
-- Test suite with coverage (pytest)
-
-Runtime: roughly 2m40s warm on a developer machine. The whole-hook-set step is
-about 9s standalone and cost +4.7s (+3%) end-to-end when added, most of its
-work overlapping the dedicated gates that follow it.
-
-Exit code 0 = ready to commit. Non-zero = fix issues first.
-
-### test.sh
-Run test suite with coverage reporting.
-
-```bash
-./scripts/test.sh
-```
-
-Features:
-- Unit, integration, and property-based tests
-- Coverage ≥90%, measured over line **and** branch outcomes together
-  (`branch = true` plus `fail_under = 90` in `pyproject.toml`). Branch coverage
-  has no floor of its own — see the Quality Standards table above
-- HTML and XML coverage reports
-- Parallel execution with pytest-xdist
-
-### lint.sh
-Run all linting and type checking.
-
-```bash
-./scripts/lint.sh
-```
-
-Executes:
-- ruff check (comprehensive Python linting)
-- ruff `D1` — docstring coverage. Every public module, class, method and
-  function must carry a docstring; there is no percentage to fall below
-  (issue #351). Ruff reimplements pydocstyle's rule family natively, so this
-  is that check, run by the linter already in the pinned toolchain rather
-  than by a second tool. Docstring *style* is the Google convention
-  (`[tool.ruff.lint.pydocstyle]`), currently declared but not yet enforced —
-  see `pyproject.toml` for what is deliberately not selected and why.
-- float-lint (no floats on the money path, SPEC S6.1/S17.3)
-- shellcheck, via the pinned pre-commit hook (issue #359)
-
-### format.sh
-Auto-format all Python code.
-
-```bash
-./scripts/format.sh
-```
-
-Applies:
-- ruff format (the single authoritative formatter — black and isort removed per ADR-0002)
-
-Safe to run - only modifies formatting, not logic.
-
-### security.sh
-Run security vulnerability scanning.
-
-```bash
-./scripts/security.sh
-```
-
-Executes:
-- bandit (Python security linter)
-- pip-audit (dependency vulnerability scanner)
-- detect-secrets (secret detection)
-
-Zero tolerance for critical/high vulnerabilities.
-
-### mutation.sh
-Run mutation testing to verify test quality.
-
-```bash
-./scripts/mutation.sh
-```
-
-Uses mutmut to:
-- Mutate source code systematically
-- Verify tests catch mutations
-- Require ≥80% mutation score
-
-Long-running and MANUAL only — it is the pre-v1.0.0 release gate (owner directive,
-issue #107), never an automated CI/pre-commit check. Run it locally or via the
-`mutation-gate.yml` workflow (`gh workflow run mutation-gate.yml`) before shipping
-v1.0.0.
+A PR labeled `do-not-auto-merge` belongs to a person. A PR that edits
+`code-review.yml` is never reviewed automatically and needs a person to merge it.
 
 ---
 
-## 🧪 Python-Specific Testing Patterns
+## 📚 Skills
 
-**For comprehensive testing strategy, see [.claude/docs/testing.md](.claude/docs/testing.md)**
+In `.claude/skills/<name>/SKILL.md`. Load the one that fits before starting.
 
-### Unit Test Example
+| Stage | Skills |
+|-------|--------|
+| Decide | [decide](.claude/skills/decide/SKILL.md) and [decide-design](.claude/skills/decide-design/SKILL.md) (an interactive sheet for open questions), [architectural-decisions](.claude/skills/architectural-decisions/SKILL.md) |
+| Plan | [spec-decomposition](.claude/skills/spec-decomposition/SKILL.md), [tracer-code](.claude/skills/tracer-code/SKILL.md), [backlog-grooming](.claude/skills/backlog-grooming/SKILL.md), [prompt-engineering](.claude/skills/prompt-engineering/SKILL.md) |
+| Build | [stay-green](.claude/skills/stay-green/SKILL.md), [testing](.claude/skills/testing/SKILL.md), [bug-squashing-methodology](.claude/skills/bug-squashing-methodology/SKILL.md), [max-quality-no-shortcuts](.claude/skills/max-quality-no-shortcuts/SKILL.md), [mutation-testing](.claude/skills/mutation-testing/SKILL.md) |
+| Secure | [security](.claude/skills/security/SKILL.md), [cve-remediation](.claude/skills/cve-remediation/SKILL.md) |
+| Ship | [git-workflow](.claude/skills/git-workflow/SKILL.md), [review-diff](.claude/skills/review-diff/SKILL.md), [await-claude-review](.claude/skills/await-claude-review/SKILL.md), [address-feedback](.claude/skills/address-feedback/SKILL.md), [ci-debugging](.claude/skills/ci-debugging/SKILL.md), [comprehensive-pr-review](.claude/skills/comprehensive-pr-review/SKILL.md) |
+| Drain and scan | [ultracode](.claude/skills/ultracode/SKILL.md) (many lanes at once), [flare](.claude/skills/flare/SKILL.md) (file one bug well), [de-slopify](.claude/skills/de-slopify/SKILL.md), [scan-issue-writer](.claude/skills/scan-issue-writer/SKILL.md), [discord-ralph-recap](.claude/skills/discord-ralph-recap/SKILL.md) |
 
-```python
-# tests/unit/test_calculator.py
-import pytest
-from hypothesis import given, strategies as st
-
-from windbreak.calculator import Calculator
-
-
-class TestCalculator:
-    """Test suite for Calculator class."""
-
-    @pytest.fixture
-    def calculator(self):
-        """Provide a Calculator instance."""
-        return Calculator()
-
-    def test_add_positive_numbers_returns_sum(self, calculator):
-        """Adding two positive numbers returns their sum."""
-        result = calculator.add(2, 3)
-        assert result == 5
-
-    def test_divide_by_zero_raises_value_error(self, calculator):
-        """Dividing by zero raises ValueError with clear message."""
-        with pytest.raises(ValueError, match="Cannot divide by zero"):
-            calculator.divide(10, 0)
-
-    @given(st.integers(), st.integers())
-    def test_add_commutative_property(self, calculator, a, b):
-        """Addition is commutative: a + b == b + a."""
-        assert calculator.add(a, b) == calculator.add(b, a)
-```
-
-### Property-Based Testing with Hypothesis
-
-```python
-from hypothesis import given, strategies as st
-from windbreak.serialization import serialize, deserialize
-
-
-@given(st.dictionaries(st.text(), st.integers()))
-def test_serialization_roundtrip_preserves_data(data):
-    """Serialization followed by deserialization returns original data."""
-    serialized = serialize(data)
-    deserialized = deserialize(serialized)
-    assert deserialized == data
-```
-
-### Fixture Organization
-
-```python
-# tests/conftest.py
-import pytest
-from hypothesis import settings, Verbosity
-
-
-# Global Hypothesis configuration
-settings.register_profile("ci", max_examples=1000, verbosity=Verbosity.verbose)
-settings.register_profile("dev", max_examples=100)
-
-
-@pytest.fixture(scope="session")
-def database_connection():
-    """Provide a test database connection."""
-    conn = create_test_database()
-    yield conn
-    conn.close()
-
-
-@pytest.fixture(autouse=True)
-def reset_database(database_connection):
-    """Reset database state before each test."""
-    database_connection.execute("TRUNCATE TABLE users CASCADE")
-```
+The skills are shared with the owner's other repositories. Fix one here only for
+something true of this repository, and take the rest upstream.
 
 ---
 
-## 📚 Python Code Standards
+## Appendix A: AI Subagent Guidelines
 
-### Type Annotations (Required)
+Give each subagent the task and why it matters, the files and issues it needs,
+what must finish first, and how you will know it is done (`check-all.sh` exits
+0). Say which decisions come back to you.
 
-```python
-from typing import Optional, List, Dict, TypeVar, Protocol
-from collections.abc import Iterable
+**Run work in parallel only when it cannot collide.** Before giving a lane a
+task, list the files it will change and compare them with every unmerged branch:
+`git diff --name-only $(git merge-base origin/main <head>) <head>`. On any
+overlap the task waits. A conflict costs a re-push, and every push re-runs CI.
 
-T = TypeVar('T')
+## Appendix B: Key Files
 
-
-def process_items(
-    items: Iterable[T],
-    *,
-    max_count: Optional[int] = None,
-    metadata: Dict[str, str] | None = None
-) -> List[T]:
-    """Process items with optional filtering.
-
-    Args:
-        items: Items to process.
-        max_count: Maximum number of items to process. None means unlimited.
-        metadata: Optional metadata dictionary.
-
-    Returns:
-        Processed items as a list.
-
-    Raises:
-        ValueError: If max_count is negative.
-    """
-    if max_count is not None and max_count < 0:
-        raise ValueError("max_count must be non-negative")
-
-    result: List[T] = []
-    for item in items:
-        if max_count is not None and len(result) >= max_count:
-            break
-        result.append(item)
-
-    return result
-```
-
-### Docstring Style (Google Format)
-
-```python
-class RiskCalculator:
-    """Calculate risk scores for financial instruments.
-
-    This class provides methods to assess risk based on multiple factors
-    including market volatility, historical performance, and credit ratings.
-
-    Attributes:
-        volatility_threshold: Maximum acceptable volatility (0.0 to 1.0).
-        use_historical: Whether to include historical trend analysis.
-
-    Example:
-        >>> calc = RiskCalculator(volatility_threshold=0.25)
-        >>> score = calc.calculate_risk(instrument_data)
-        >>> print(f"Risk score: {score.value}")
-    """
-
-    def __init__(
-        self,
-        volatility_threshold: float,
-        *,
-        use_historical: bool = True
-    ) -> None:
-        """Initialize the risk calculator.
-
-        Args:
-            volatility_threshold: Maximum acceptable volatility (0.0 to 1.0).
-            use_historical: Whether to include historical analysis.
-
-        Raises:
-            ValueError: If volatility_threshold is not between 0 and 1.
-        """
-        if not 0 <= volatility_threshold <= 1:
-            raise ValueError("volatility_threshold must be between 0 and 1")
-
-        self.volatility_threshold = volatility_threshold
-        self.use_historical = use_historical
-```
-
-### Error Handling
-
-```python
-# Good: Specific exceptions with context
-class InsufficientDataError(Exception):
-    """Raised when insufficient data is available for calculation."""
-
-    def __init__(self, required: int, available: int) -> None:
-        self.required = required
-        self.available = available
-        super().__init__(
-            f"Need {required} data points, only {available} available"
-        )
-
-
-def calculate_average(values: List[float]) -> float:
-    """Calculate average of values.
-
-    Args:
-        values: List of numeric values.
-
-    Returns:
-        The arithmetic mean.
-
-    Raises:
-        InsufficientDataError: If fewer than 2 values provided.
-        ValueError: If values contain NaN or infinity.
-    """
-    if len(values) < 2:
-        raise InsufficientDataError(required=2, available=len(values))
-
-    if any(not math.isfinite(v) for v in values):
-        raise ValueError("Values must be finite numbers")
-
-    return sum(values) / len(values)
-```
-
-### Context Managers
-
-```python
-from contextlib import contextmanager
-from typing import Iterator
-
-
-@contextmanager
-def temporary_config(config: Dict[str, Any]) -> Iterator[Config]:
-    """Temporarily override configuration settings.
-
-    Args:
-        config: Configuration overrides.
-
-    Yields:
-        Config object with overrides applied.
-
-    Example:
-        >>> with temporary_config({"debug": True}) as cfg:
-        ...     # Debug mode active here
-        ...     process_data(cfg)
-        >>> # Original config restored
-    """
-    original = get_current_config()
-    try:
-        merged = {**original, **config}
-        set_current_config(merged)
-        yield Config(merged)
-    finally:
-        set_current_config(original)
-```
-
----
-
-## 🚨 Common Mistakes (Quick Reference)
-
-**For detailed examples, see [.claude/docs/troubleshooting.md](.claude/docs/troubleshooting.md)**
-
-### 1. Skipping Local Quality Checks (35%)
-
-**Bad:**
-```bash
-git add .
-git commit -m "feat: add feature"
-git push
-# CI fails
-```
-
-**Good:**
-```bash
-./scripts/check-all.sh  # ALWAYS run first
-git add .
-git commit -m "feat: add feature"
-git push
-```
-
-### 2. Lowering Quality Thresholds (25%)
-
-**Bad:**
-```toml
-[tool.coverage.report]
-fail_under = 70  # Lowered from 90
-```
+- `pyproject.toml`: every tool's configuration, with the reasons
+- `constraints-quality.txt`: the pinned toolchain, in CI and locally
+- `.pre-commit-config.yaml`: the hook set
+- `scripts/ralph/state.json`: the loop's lane cap and counters

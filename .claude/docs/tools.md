@@ -1,6 +1,6 @@
 # Tool Usage & Code Standards
 
-**Navigation**: [← Back to CLAUDE.md](../CLAUDE.md) | [← Testing](testing.md) | [Troubleshooting →](troubleshooting.md)
+**Navigation**: [← Back to CLAUDE.md](../../CLAUDE.md) | [← Testing](testing.md) | [Troubleshooting →](troubleshooting.md)
 
 ---
 
@@ -21,9 +21,9 @@
 | **Lint code** | `ruff check .` | `./scripts/lint.sh` |
 | **Type check** | `mypy windbreak/ scripts/` | `./scripts/typecheck.sh` |
 | **Run tests** | `pytest` | `./scripts/test.sh` |
-| **Run unit tests** | `pytest tests/unit/` | `./scripts/test.sh --unit` |
-| **Check coverage** | `pytest --cov` | `./scripts/test.sh` |
-| **Security scan** | `bandit -r src/` | `./scripts/security.sh` |
+| **Run unit tests** | `pytest -m 'not e2e'` | `./scripts/test.sh --unit` |
+| **Check coverage** | `pytest --cov` | `./scripts/coverage.sh` |
+| **Security scan** | `bandit -r windbreak/` | `./scripts/security.sh` |
 | **Fix issues** | `ruff check --fix .` | `./scripts/fix-all.sh` |
 | **All checks** | *(running each tool manually)* | `./scripts/check-all.sh` |
 
@@ -34,7 +34,7 @@
 ❌ **BAD - Direct invocation:**
 ```bash
 # Missing project-specific flags
-ruff format tests/unit/test_module.py
+ruff format tests/test_module.py
 
 # Wrong configuration
 ruff check . --fix
@@ -79,8 +79,8 @@ Runs in order (mirrors the `run_check` calls in `scripts/check-all.sh`):
 5. Type checking (mypy)
 6. Security scanning (bandit, pip-audit, detect-secrets)
 7. Complexity analysis (radon reports; xenon enforces)
-8. Unit tests
-9. Coverage report validation (90% minimum, line + branch combined)
+8. The whole test suite, once, in parallel, with the coverage floor (90%, line +
+   branch combined). The container tier is separate: `./scripts/e2e.sh --container`
 
 **Note**: Mutation testing is NOT included in check-all.sh (long runtime) and is
 NOT run by any automated trigger. It is the manual pre-v1.0.0 release gate (owner
@@ -114,7 +114,9 @@ directive, issue #107) — run it on demand via `./scripts/mutation.sh` or
 
 **`./scripts/lint.sh`** - Run all linters and type checkers
 
-**`./scripts/test.sh`** - Run test suite with coverage
+**`./scripts/coverage.sh`** - Run the whole test suite with the coverage floor
+
+**`./scripts/test.sh`** - Run a slice of the suite: `--unit`, `--integration` or `--e2e`
 
 **`./scripts/fix-all.sh`** - Auto-fix formatting and linting issues
 
@@ -193,13 +195,13 @@ reason is recorded in `scripts/toolchain-env.sh`'s header.
 
 ```bash
 # 1. Create feature branch
-git checkout -b feature/my-feature
+git checkout -b issue/<number>-<slug>
 
-# 2. Make code changes
-vim src/my_module.py
+# 2. Write a failing test
+vim tests/selector/test_my_module.py
 
-# 3. Write tests
-vim tests/unit/test_my_module.py
+# 3. Make it pass
+vim windbreak/selector/my_module.py
 
 # 4. Format code
 ./scripts/format.sh
@@ -229,7 +231,7 @@ git add .
 git commit -m "feat(module): add my feature (#123)"
 
 # 12. Push
-git push origin feature/my-feature
+git push -u origin HEAD
 
 # 13. Create PR (all automated CI checks will pass; mutation testing is a
 # manual pre-v1.0.0 gate, not part of PR CI)
@@ -243,15 +245,16 @@ gh pr create --fill
 1. **Running a single test file during development:**
    ```bash
    # Acceptable for quick iteration
-   pytest tests/unit/test_module.py -v
+   # (--no-cov, or one file fails the whole suite's coverage floor)
+   pytest --no-cov tests/selector/test_sizing.py
 
-   # But still run ./scripts/test.sh before committing
+   # But still run ./scripts/check-all.sh before committing
    ```
 
 2. **Checking a specific file's types:**
    ```bash
    # Acceptable for quick feedback
-   mypy src/module.py
+   mypy windbreak/module.py
 
    # But still run ./scripts/lint.sh before committing
    ```
@@ -259,7 +262,7 @@ gh pr create --fill
 3. **Debugging a specific linting rule:**
    ```bash
    # Acceptable to understand a specific error
-   ruff check src/ --select E501
+   ruff check windbreak/ --select E501
 
    # But still run ./scripts/lint.sh before committing
    ```
@@ -268,48 +271,36 @@ gh pr create --fill
 
 ## 2. Code Style
 
-{{LANGUAGE_SPECIFIC_STYLE_GUIDE}}
+- Type annotations on every signature, checked by mypy strict. `X | None`, not
+  `Optional[X]`; `list[int]`, not `List[int]`.
+- Money, prices and probabilities use the fixed-point types in
+  `windbreak/numeric/`, never floats (`scripts/lint_no_floats.py`).
+- Raise a specific exception with the values that explain it. Never swallow one
+  to quiet a linter.
+- Keyword-only arguments for anything a caller could mix up.
+- No magic numbers: name the constant, and say where the value comes from.
+- A comment says why. The code already says what.
 
 ## 3. Docstring Format
 
 All public functions, classes, and modules must have docstrings:
 
 ```python
-def calculate_total(
-    items: list[dict[str, float]],
-    *,
-    apply_discount: bool = False,
-) -> float:
-    """Calculate total cost of items.
-
-    Sums the cost of all items in the list, optionally
-    applying a discount based on quantity.
+def open_orders_older_than(orders: Iterable[Order], cutoff: datetime) -> list[Order]:
+    """Return the open orders placed before a cutoff, oldest first.
 
     Args:
-        items: List of items with 'cost' and 'quantity' keys.
-        apply_discount: Whether to apply bulk discount.
-            Defaults to False.
+        orders: Orders in any state.
+        cutoff: An aware UTC time. An order placed exactly then is not returned.
 
     Returns:
-        Total cost as float.
+        The matching orders. Empty when none match.
 
     Raises:
-        ValueError: If items list is empty.
-        KeyError: If required keys missing from item dicts.
-
-    Examples:
-        >>> items = [{"cost": 10.0, "quantity": 2}]
-        >>> total = calculate_total(items)
-        >>> assert total == 20.0
-
-    Note:
-        Discount is 10% for orders over 100 items.
-
-    See Also:
-        - apply_bulk_discount: Discount calculation logic
+        ValueError: If `cutoff` has no timezone.
     """
 ```
 
 ---
 
-**Navigation**: [← Back to CLAUDE.md](../CLAUDE.md) | [← Testing](testing.md) | [Troubleshooting →](troubleshooting.md)
+**Navigation**: [← Back to CLAUDE.md](../../CLAUDE.md) | [← Testing](testing.md) | [Troubleshooting →](troubleshooting.md)

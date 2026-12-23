@@ -9,8 +9,8 @@
 # The picker is label-configurable. Tune via env vars:
 #
 #   RALPH_REQUIRE_LABELS  Space-separated labels an issue MUST have (ALL of
-#                         them). Empty (default) = no required label; any open
-#                         issue is a candidate.
+#                         them). Default "agent-ready" (eligibility.sh). Set it
+#                         to the empty string to consider every open issue.
 #   RALPH_EXCLUDE_LABELS  Space-separated labels that DISQUALIFY an issue.
 #                         Default excludes housekeeping / deferred / in-flight
 #                         markers. Override to taste.
@@ -33,7 +33,8 @@
 #
 # Parallel awareness (see scripts/ralph/FLEET.md):
 #   Issues already being worked — either an open PR (`Closes|Fixes|Resolves #N`)
-#   or a live worktree under .ralph/worktrees/issue-<N> — are excluded. Among
+#   or a live worktree on a branch `issue/<N>` or `issue/<N>-<slug>`, wherever
+#   that worktree sits on disk (issue #532) — are excluded. Among
 #   what remains, the FIRST worker (empty active set) gets the lowest eligible
 #   issue as before. Additional workers only get an issue that is *independent*
 #   of every active issue: not `solo`, and (unless `parallelizable`) not sharing
@@ -42,7 +43,7 @@
 #   guaranteed at merge time by the orchestrator's serialized-merge + sync.
 #
 # Exit codes:
-#   0 — issue number printed (or nothing if backlog empty / nothing compatible)
+#   0 — issue number printed, or nothing on stdout and the reason on stderr
 #   2 — gh CLI not authenticated / missing
 #
 # Requires bash >= 4 (associative arrays `declare -A`, `${var,,}` lowercasing);
@@ -70,17 +71,18 @@ source "$SCRIPT_DIR/eligibility.sh"
 repo_common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" \
   || die "FATAL: not inside a git repository (could not resolve --git-common-dir)"
 [[ -n "$repo_common" ]] || die "FATAL: could not resolve the main git directory"
-repo_root="$(dirname "$repo_common")"
-wt_dir="$repo_root/.ralph/worktrees"
-worktree_issues=""
-if [[ -d "$wt_dir" ]]; then
-  worktree_issues=$(
-    find "$wt_dir" -maxdepth 1 -type d -name 'issue-*' 2>/dev/null \
-      | sed 's#^.*/issue-##' | sort -u || true
-  )
-fi
 
-REQUIRE_LABELS="${RALPH_REQUIRE_LABELS:-$RALPH_DEFAULT_REQUIRE_LABELS}"
+# Every lane git knows about, read from the branch its worktree is on. A path
+# glob would only see lanes in one agreed place, so a lane elsewhere looked free
+# for the whole time before its PR opened (issue #532). A list git cannot give
+# is an error, never "no lanes".
+worktree_list="$(git --git-dir="$repo_common" worktree list --porcelain)" \
+  || die "FATAL: could not list this repository's worktrees"
+worktree_issues="$(
+  sed -nE 's#^branch refs/heads/issue/([0-9]+)(-.*)?$#\1#p' <<<"$worktree_list" | sort -u
+)"
+
+REQUIRE_LABELS="${RALPH_REQUIRE_LABELS-$RALPH_DEFAULT_REQUIRE_LABELS}"
 EXCLUDE_LABELS="${RALPH_EXCLUDE_LABELS:-$RALPH_DEFAULT_EXCLUDE_LABELS}"
 SOLO_LABEL="${RALPH_SOLO_LABEL:-solo}"
 PARALLEL_LABEL="${RALPH_PARALLEL_LABEL:-parallelizable}"
@@ -106,10 +108,6 @@ RESPECT_EPICS="${RALPH_RESPECT_EPICS:-1}"
 #                                anywhere, every issue ranks equal and ordering
 #                                collapses to the previous oldest-first behavior
 #                                — this change is backward compatible.
-#
-# To enforce the pipeline's stricter "agent-ready required" gate (so ONLY fully
-# specified scan/feature issues are picked), set RALPH_REQUIRE_LABELS=agent-ready.
-# It is left empty by default to avoid starving an existing unlabeled backlog.
 DEFAULT_RANK="${RALPH_DEFAULT_PRIORITY_RANK:-1}"
 if ! printf '%s' "$DEFAULT_RANK" | grep -qE '^[0-9]+$'; then
   DEFAULT_RANK=1
@@ -157,6 +155,7 @@ labels_of() {
 }
 
 if [[ -z "$open_tsv" ]]; then
+  echo "pick-next: no open issue is eligible (requires: ${REQUIRE_LABELS:-nothing}; excludes: $EXCLUDE_LABELS)" >&2
   exit 0
 fi
 
@@ -252,15 +251,23 @@ conflicts_with_active() {
 
 # Walk candidates ascending; print the first that is neither active nor
 # conflicting with the active set.
+in_flight=0
+held_back=0
 while IFS=$'\t' read -r n cand_labels; do
   [[ -z "$n" ]] && continue
-  is_active "$n" && continue
+  if is_active "$n"; then
+    in_flight=$((in_flight + 1))
+    continue
+  fi
   if conflicts_with_active "$cand_labels"; then
+    held_back=$((held_back + 1))
     continue
   fi
   echo "$n"
   exit 0
 done <<<"$open_tsv"
 
-# Backlog drained, or nothing compatible with the current fleet remains.
+# Nothing to hand out. Say why, so an empty answer is never read as "drained"
+# when issues are only waiting for a lane to finish.
+echo "pick-next: nothing to start now ($in_flight in flight, $held_back held back by the solo or epic guard)" >&2
 exit 0

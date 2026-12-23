@@ -1,6 +1,6 @@
 # Critical Principles
 
-**Navigation**: [← Back to CLAUDE.md](../CLAUDE.md) | [Quality Standards →](quality-standards.md)
+**Navigation**: [← Back to CLAUDE.md](../../CLAUDE.md) | [Quality Standards →](quality-standards.md)
 
 ---
 
@@ -66,12 +66,12 @@ Follow the gated workflow rigorously (3 automated gates + a manual pre-v1.0.0 mu
 **The Rule**:
 - 🚫 **NEVER** create PR while CI is red
 - 🚫 **NEVER** request review with failing checks
-- 🚫 **NEVER** merge without LGTM
+- 🚫 **NEVER** merge without LGTM, or COMMENTS with every finding filed
 
 **The Process**:
 1. Gate 1: Local checks pass (`./scripts/check-all.sh` → exit 0)
 2. Gate 2: CI pipeline green (all jobs ✅)
-3. Gate 3: Code review LGTM
+3. Gate 3: Code review LGTM, or COMMENTS with every finding filed
 
 **Manual pre-release gate** (before a v1.0.0 ship, NOT automated): Mutation
 score ≥80% via `./scripts/mutation.sh` or `mutation-gate.yml` (owner directive,
@@ -120,8 +120,8 @@ Use relative paths from project root. Never `cd` into subdirectories.
 **Why**: Ensures commands work in any environment (local, CI, scripts).
 
 **Examples**:
-- ✅ `./scripts/test.sh tests/unit/test_module.py`
-- ❌ `cd tests/unit && pytest test_module.py`
+- ✅ `pytest --no-cov tests/selector/test_sizing.py`
+- ❌ `cd tests/selector && pytest test_sizing.py`
 
 **CI Note**: CI always runs from project root. Commands that use `cd` will break in CI.
 
@@ -146,4 +146,4 @@ See [Troubleshooting](troubleshooting.md) for the complete list.
 
 ---
 
-**Navigation**: [← Back to CLAUDE.md](../CLAUDE.md) | [Quality Standards →](quality-standards.md)
+**Navigation**: [← Back to CLAUDE.md](../../CLAUDE.md) | [Quality Standards →](quality-standards.md)

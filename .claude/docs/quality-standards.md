@@ -1,6 +1,6 @@
 # Quality Standards
 
-**Navigation**: [← Back to CLAUDE.md](../CLAUDE.md) | [← Principles](principles.md) | [Workflow →](workflow.md)
+**Navigation**: [← Back to CLAUDE.md](../../CLAUDE.md) | [← Principles](principles.md) | [Workflow →](workflow.md)
 
 ---
 
@@ -284,4 +284,4 @@ def process_input(name: str) -> None:
 
 ---
 
-**Navigation**: [← Back to CLAUDE.md](../CLAUDE.md) | [← Principles](principles.md) | [Workflow →](workflow.md)
+**Navigation**: [← Back to CLAUDE.md](../../CLAUDE.md) | [← Principles](principles.md) | [Workflow →](workflow.md)

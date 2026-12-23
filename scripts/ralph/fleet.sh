@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/ralph/fleet.sh
 #
-# Worktree fleet manager for the parallel Ralph loop (your-org/your-repo).
+# Worktree fleet manager for the parallel Ralph loop (Geoffe-Ga/windbreak).
 #
 # Ralph's outer loop can work several *parallelizable* backlog issues at once,
 # each in its own git worktree so concurrent edits never collide on disk. This
@@ -35,11 +35,15 @@
 #   path <N>         Print the worktree path for issue N (empty + exit 1 if none).
 #   assign <N> <slug>  Create (or reuse) a worktree for issue N off origin/main;
 #                      prints its absolute path. Refuses if the fleet is full.
+#   scratch <N>      Print issue N's private scratch directory, creating it.
+#                      Lanes in one session share a temp directory, so a loose
+#                      script there can be overwritten by a sibling (issue #549).
 #   sync <N>         Integrate the latest origin/main into issue N's worktree
 #                      branch by MERGE (no history rewrite ⇒ a plain push updates
 #                      the PR; no force-push, ever). Exit 0 clean, exit 3 on
 #                      conflict (merge aborted, worktree left clean).
-#   release <N>      Remove issue N's worktree and delete its local branch.
+#   release <N>      Remove issue N's worktree and scratch directory, and delete
+#                      its local branch.
 #   reconcile        Release worktrees whose PR merged/closed or whose issue is
 #                      closed, then `git worktree prune`. Needs the gh CLI.
 #
@@ -48,6 +52,7 @@ set -euo pipefail
 
 readonly DEFAULT_MAX_WORKERS=4
 readonly WORKTREE_ROOT=".ralph/worktrees"
+readonly SCRATCH_ROOT=".ralph/scratch"
 readonly STATE_FILE="scripts/ralph/state.json"
 
 die() {
@@ -217,6 +222,16 @@ sanitize_slug() {
   printf '%s\n' "$raw"
 }
 
+# One directory per issue, beside the worktrees and git-ignored with them, so two
+# lanes can never write the same loose file.
+cmd_scratch() {
+  local issue="$1" dir
+  [[ "$issue" =~ ^[0-9]+$ ]] || die "scratch: issue must be numeric, got '$issue'"
+  dir="$(repo_root)/$SCRATCH_ROOT/issue-$issue"
+  mkdir -p "$dir"
+  printf '%s\n' "$dir"
+}
+
 # Integrate latest origin/main by MERGE (not rebase): no history rewrite, so the
 # in-flight PR branch updates with a plain push — never a force-push. The merge
 # commits are squashed away when the PR finally merges.
@@ -226,7 +241,9 @@ cmd_sync() {
   dir="$(issue_dir "$issue")"
   [[ -d "$dir" ]] || die "sync: no worktree for issue $issue"
   git -C "$dir" fetch --quiet origin main || die "sync: could not fetch origin/main"
-  if git -C "$dir" merge --no-edit origin/main >&2; then
+  # git's own "Merge branch …" message fails the conventional-commit hook where
+  # that hook is installed, which would read here as a conflict.
+  if git -C "$dir" merge -m "chore: merge main into issue $issue" origin/main >&2; then
     return 0
   fi
   git -C "$dir" merge --abort >/dev/null 2>&1 || true
@@ -236,7 +253,7 @@ cmd_sync() {
 
 cmd_release() {
   local issue="$1" root dir branch
-  [[ -n "$issue" ]] || die "release: missing issue number"
+  [[ "$issue" =~ ^[0-9]+$ ]] || die "release: issue must be numeric, got '$issue'"
   root="$(repo_root)"
   dir="$(issue_dir "$issue")"
   branch=""
@@ -244,6 +261,7 @@ cmd_release() {
     branch="$(git -C "$dir" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
     git -C "$root" worktree remove --force "$dir" >&2 || rm -rf "$dir"
   fi
+  rm -rf "${root:?}/$SCRATCH_ROOT/issue-$issue"
   git -C "$root" worktree prune >/dev/null 2>&1 || true
   if [[ -n "$branch" && "$branch" != "HEAD" ]]; then
     git -C "$root" branch -D "$branch" >/dev/null 2>&1 || true
@@ -276,7 +294,7 @@ cmd_reconcile() {
 }
 
 usage() {
-  sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,49p' "$0" | sed 's/^# \{0,1\}//'
   exit "${1:-1}"
 }
 
@@ -290,6 +308,7 @@ main() {
     free)      cmd_free ;;
     path)      cmd_path "${1:-}" ;;
     assign)    cmd_assign "${1:-}" "${2:-}" ;;
+    scratch)   cmd_scratch "${1:-}" ;;
     sync)      cmd_sync "${1:-}" ;;
     release)   cmd_release "${1:-}" ;;
     reconcile) cmd_reconcile ;;

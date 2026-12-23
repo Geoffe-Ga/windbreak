@@ -25,7 +25,7 @@ ralph-tick (fleet ORCHESTRATOR — worker pool: reconcile · serialized-merge ·
        ├─ ralph-chief-architect ..... L0  fable   plan + ordered dispatch list (no code)
        ├─ ralph-test-specialist ..... L2  opus    Gate 1 RED: failing tests          ─┐
        ├─ implementation-spec.  L2  opus    Gate 1 GREEN + Refactor             │ run per
-       ├─ ralph-security-specialist . L2  opus    harden auth/JWT/CORS/input/DB       │ the
+       ├─ ralph-security-specialist . L2  opus    harden orders/secrets/input          │ the
        ├─ performance-spec. ... L2  opus    profile/optimize hot paths          │ architect's
        ├─ documentation-spec. . L2  opus    docstrings/READMEs/ADRs             │ dispatch
        ├─ dependency-review ... L2  haiku   deps/pins/licenses (read-only)      │ list
@@ -109,7 +109,7 @@ Opus rather than stalling**, by changing one of those inputs:
 
 Falling back is a **capacity** decision, never a weakened gate — an Opus architect
 plans to the same standard, and every rule in
-[`shared/house-rules.md`](house-rules.md) applies unchanged.
+[`shared/house-rules.md`](shared/house-rules.md) applies unchanged.
 
 **Sonnet** for the review-only synthesis role: `ralph-code-review-orchestrator`.
 
@@ -125,7 +125,7 @@ reasoning — spend the cheaper tier).
 | Gate 1 RED | write failing tests | **ralph-test-specialist** |
 | Gate 1 GREEN | implement + refactor to green | **ralph-implementation-specialist** |
 | Cross-cutting (only if flagged) | harden / optimize / document / vet deps | **security / performance / documentation / dependency** specialists |
-| Gate 2 | run `./scripts/<side>/check-all.sh` | — (conductor, Bash) |
+| Gate 2 | run `./scripts/check-all.sh` | — (conductor, Bash) |
 | Gate 2.5 | pre-push self-review of the diff | **ralph-code-review-orchestrator** (reviews the flagged dimensions itself; may fan out to specialists in review mode where nested spawning is available) |
 | Push / PR | commit, push, open PR | — (conductor) |
 | Gate 3 fail (CI) | `ci-debugging` → fix | **test / implementation** specialist |
@@ -133,7 +133,7 @@ reasoning — spend the cheaper tier).
 
 ## Dispatch sequence (one tick, one issue)
 
-1. **ralph-chief-architect** reads the issue + `CLAUDE.md`/`AGENTS.md`, returns an
+1. **ralph-chief-architect** reads the issue + `CLAUDE.md`, returns an
    Architecture Plan with an ordered dispatch list and risk flags
    (security / performance / deps / docs).
 2. The conductor executes the list **sequentially** (write-agents share one

@@ -35,7 +35,9 @@ while [[ $# -gt 0 ]]; do
             cat << EOF
 Usage: $(basename "$0") [OPTIONS]
 
-Run tests with coverage report.
+Run the whole test suite (bar the container tier) with a coverage report.
+Tests run in parallel, one worker per core. PYTEST_WORKERS sets the number;
+PYTEST_WORKERS=0 runs them in one process, to debug a test.
 
 OPTIONS:
     --html      Generate HTML coverage report
@@ -93,7 +95,7 @@ echo "=== Coverage Report ==="
 
 # Build pytest arguments
 PYTEST_ARGS=(
-    -v
+    -n "${PYTEST_WORKERS:-auto}"
     --cov=windbreak
     --cov-branch
     --cov-report=term-missing

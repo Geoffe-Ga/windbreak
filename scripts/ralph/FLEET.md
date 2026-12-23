@@ -22,7 +22,8 @@ predict which files a change will touch before we make it. So the loop never
 - **Merge pessimistically, but never with a barrier.** Merges to `main` are
   **serialized** (one at a time — the single orchestrator session serializes them
   for free) and each merge is **always up-to-date**: a lane merges only when it is
-  `LGTM` + CI-green + up-to-date with `main` (`mergeStateStatus == CLEAN`). If a
+  signed off + CI-green + up-to-date with `main` (`pr-ready.sh` says `ready` or
+  `ready-comments`). If a
   sibling merged after this lane went green, the lane is `BEHIND`; it **syncs the
   new `main` into its branch (by merge, not rebase — a plain push updates the PR
   and re-runs CI, never a force-push)** and merges on a later wake once green
@@ -70,8 +71,8 @@ On each wake it:
 
 1. **Reconciles** — releases worktrees whose PR merged/closed (`fleet.sh
    reconcile`), freeing their slots.
-2. **Merges every ready lane** — any PR that is `LGTM` + green + up-to-date
-   (`mergeStateStatus == CLEAN`) merges *now*, serialized; a `BEHIND` lane lazily
+2. **Merges every ready lane** — any PR that `pr-ready.sh` calls `ready` or
+   `ready-comments` merges *now*, serialized; a `behind` lane lazily
    syncs first and merges on a later wake. A ready lane never waits for a slow one.
 3. **Advances failing lanes** — a `ralph-worker` is dispatched into the worktree
    of any PR that needs a fix (CI failure → `ci-debugging`; `CHANGES_REQUESTED` →
@@ -79,9 +80,9 @@ On each wake it:
 4. **Refills every open slot** — while `fleet.sh free > 0` and `pick-next.sh`
    yields a compatible issue, assign a worktree and launch a `ralph-worker`.
 5. **Arms per-lane wakes** — background workers wake it on their own completion;
-   each in-flight PR is `subscribe_pr_activity`-subscribed so its CI/verdict wakes
-   it independently; a modest `ScheduleWakeup` backstops the CI-success /
-   `BEHIND→green` transitions the webhook doesn't deliver. Then it ends the turn.
+   each in-flight PR has its own `watch-pr.sh` (or, where the session has them, a
+   webhook subscription), whose exit wakes it; a modest `ScheduleWakeup` backstops
+   a missed event. Then it ends the turn.
 
 **Workers are background tasks.** Each `ralph-worker` is launched with
 `run_in_background: true` and **never awaited** — launch, end the turn, and let its
@@ -93,11 +94,14 @@ for building, serialize only the merge.**
 
 ## Which issues run in parallel (the safety gate)
 
-`pick-next.sh` is parallel-aware. Beyond the existing require/exclude label
-filters and open-PR exclusion, it:
+An issue is a candidate only if it carries **`agent-ready`**: somebody marked it
+fully specified. Set `RALPH_REQUIRE_LABELS=` (empty) to consider every open
+issue. `pick-next.sh` is also parallel-aware. Beyond the label filters and the
+open-PR exclusion, it:
 
 - **Excludes live worktree issues** (started, PR not yet opened) so the same
-  issue is never handed to two workers.
+  issue is never handed to two workers. A lane is any linked worktree on a branch
+  `issue/<N>` or `issue/<N>-<slug>`, wherever it is on disk (issue #532).
 - Gives the **first** worker (empty fleet) the lowest eligible issue, exactly as
   before — sequential behavior is unchanged when nothing else is active.
 - For **additional** workers, only returns an issue *independent* of every active
@@ -131,41 +135,49 @@ back to the one-issue-at-a-time loop with zero other changes.
 | `count` / `free` | Active count / remaining capacity (honors `parallel_enabled`). |
 | `path <N>` | Worktree path for issue N (exit 1 if none). |
 | `assign <N> <slug>` | Create/reuse a worktree off `origin/main`; prints its path; refuses when full. |
+| `scratch <N>` | Issue N's private scratch directory, created on first use (issue #549). |
 | `sync <N>` | Merge latest `origin/main` into issue N's branch (no force-push); exit 3 on conflict (aborted, left clean). |
-| `release <N>` | Remove issue N's worktree + delete its branch. |
+| `release <N>` | Remove issue N's worktree and scratch directory, and delete its branch. |
 | `reconcile` | Release worktrees whose PR merged/closed or whose issue is closed; prune. |
 
 `.ralph/` is git-ignored. Worktree state is always **derived from live git +
 GitHub**, never from stored bookkeeping, so the loop stays re-entrant.
 
+## `pr-ready.sh` and `watch-pr.sh`
+
+`pr-ready.sh <PR>` prints one token that says what to do with a PR; its header
+lists them all. It reads only GitHub's REST API. It trusts a verdict only when
+`github-actions[bot]` posted it, nobody edited it, and its `Review subject:` line
+names this PR and its current head commit. `watch-pr.sh <PR>` polls it and exits
+when there is something to do.
+
+**A person's hold.** `do-not-auto-merge` on a PR, or on the issue it closes, makes
+both scripts say `optout` and the loop leaves it alone. The label has to exist
+first: `scripts/ralph/setup-scan-labels.sh` creates it.
+
+## Cleaning up after a merge
+
+`prune-merged-worktrees.sh` runs from `.claude/settings.json` after any
+`gh pr merge`. It removes a worktree only when its PR merged and nothing in it
+would be lost: no uncommitted change, no commit past the merged head, no process
+using it. Run `prune-merged-worktrees.sh --sweep --dry-run` to see what it would
+do.
+
 ## Tests
 
-Three offline suites cover the fleet, all run in CI by
-`.github/workflows/ralph-fleet-tests.yml` on any `scripts/ralph/**` change:
-
-- `scripts/ralph/test_fleet.sh` builds a throwaway repo (with an `origin` remote
-  and a fake `gh`) and exercises assign / list / count / free / path / sync
-  (clean **and** conflicting) / release / reconcile.
-- `scripts/ralph/test_pick_next.sh` stubs `gh` and exercises the picker's
-  parallel-awareness: first-worker-lowest, worktree exclusion, in-flight-PR
-  exclusion, the `solo` guard (candidate and active), the same-epic guard, the
-  `parallelizable` override, and `RALPH_RESPECT_EPICS=0`.
-- `scripts/ralph/test_pr_ready.sh` stubs `gh` and exercises the merge-readiness
-  classifier: CI exit-code mapping, `mergeStateStatus` (CLEAN/BEHIND), and the
-  stale-verdict guard (an LGTM comment posted before the current HEAD push
-  does not count).
+Every script here has an offline suite beside it, named `test_*.sh`, with a fake
+`gh` and throwaway repositories. `.github/workflows/ralph-fleet-tests.yml` runs
+them in CI on any `scripts/ralph/**` change.
 
 ```bash
-bash scripts/ralph/test_fleet.sh
-bash scripts/ralph/test_pick_next.sh
-bash scripts/ralph/test_pr_ready.sh
+for t in scripts/ralph/test_*.sh; do bash "$t" || break; done
 ```
 
 ## Failure modes and how they're handled
 
 | Scenario | Handling |
 | --- | --- |
-| Two "independent" issues touch the same file | Whichever merges first wins; the other goes `BEHIND`, lazily syncs main in, re-greens, then merges. A sync conflict ⇒ drops to Gate 1. Never a broken merge. |
+| Two "independent" issues touch the same file | Whichever merges first wins; the other goes `behind`, lazily syncs main in, re-greens, then merges. A sync conflict ⇒ drops to Gate 1. Never a broken merge. |
 | A PR modifies `.github/workflows/code-review.yml` | Cannot receive an automated review — claude-code-action's workflow-validation guard skips the review agent on any PR whose merge ref changes the invoking workflow. The claude-review check stays red by design (no rerun can help until merge); assert-review-posted.sh detects the workflow-file diff and prints the guard message; the PR requires operator review + admin merge. This prevents a review-workflow change from self-approving. |
 | A slow lane would stall a fast one | It can't — lanes are independent; a ready lane merges immediately and its slot refills without waiting on any sibling. |
 | A worker crashes / abandons an issue | `reconcile` releases it once its PR closes; an un-PR'd stale worktree is re-detected and either resumed or released on the next wake. |

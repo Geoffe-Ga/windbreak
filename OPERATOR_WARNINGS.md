@@ -5,6 +5,13 @@ about explicitly — risks no amount of software engineering can remove — and
 the mitigation of last resort SPEC §2 recommends against all of them. Read
 this before funding any exchange account this software will trade against.
 
+## You can lose all of it, and it isn't savings
+
+- **All of the money can be lost.** Each losing bet costs its whole stake, and even a bot with a real edge has long losing runs.
+- **It isn't savings.** Nothing here is insured against a losing bet, and no return is promised. Keep an emergency fund somewhere else first.
+- **Most AI traders tested in public have lost money.** The evidence is in the [scope document](plan/2026-12-23_SCOPE_SLIDER.md#can-ai-beat-these-markets).
+- **The pocket limits bets, and nothing else.** In the planned savings plan (SPEC §1.3, not built yet) the bot can bet only with its pocket. Paycheck money waiting outside the pocket still sits at the exchange, so the first risk below applies to all of it.
+
 ## Residual risks this software cannot remove
 
 - **Exchange insolvency or account freeze.** The exchange itself can fail,
@@ -35,9 +42,10 @@ these events occurs* — not whether it occurs.
 
 The truest floor is money never deposited. Concretely:
 
-- Fund the exchange account only with `total risk budget - external floor` —
-  never with the floor capital itself.
-- Keep floor capital in an unlinked account the exchange account cannot touch,
+- Fund the exchange account only with money you could lose entirely, never with
+  rent, bills or an emergency fund. In the savings plan every $100 you send
+  counts, including the part the bot can't bet with yet.
+- Keep everything else in an unlinked account the exchange account cannot touch,
   so a compromised or frozen exchange account cannot reach it.
 - Grant only trade-scope API keys to windbreak; never a key with withdrawal
   capability. windbreak's own preflight checklist (`credentials.no_withdrawal_scope`,
