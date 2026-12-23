@@ -15,6 +15,13 @@ volume likewise converts by exact multiplication -- traded contract count times
 :data:`MICROS_PER_CONTRACT_NOTIONAL` -- into settlement-notional micro-dollars,
 a windbreak extension to the literal SPEC S6.2 market schema.
 
+Kalshi replaced its whole-cent and whole-contract fields with decimal strings
+(``*_dollars`` / ``*_fp``) in March 2026, and both generations are read here
+(issue #648): the new ones are what the venue sends, the old ones are what the
+earlier recorded fixtures hold. A decimal string is parsed with
+:class:`~decimal.Decimal` and must land on a whole pip, centi-contract or micro
+exactly. One that doesn't is refused, so there is still nothing to round.
+
 The product gate is an *allowlist*: :func:`gate_product` normalizes only
 ``"binary"`` markets, refusing every other (or absent) ``market_type`` so a
 newly-invented Kalshi product -- including any margin, perp, or other
@@ -27,6 +34,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Mapping
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Final, cast
 
 from windbreak.connector.models import (
@@ -63,6 +71,9 @@ MICROS_PER_CONTRACT_NOTIONAL: Final = 1_000_000
 #: The full YES+NO price of a binary contract, in cents (a resolved dollar):
 #: a NO price of ``c`` cents implies a YES price of ``100 - c`` cents.
 _FULL_PRICE_CENTS: Final = 100
+
+#: Pips per dollar: also the full YES+NO price of a contract, in pips.
+_PIPS_PER_DOLLAR: Final = 10_000
 
 #: The exchange identifier stamped on every market this connector normalizes.
 KALSHI_EXCHANGE: Final = "kalshi"
@@ -231,20 +242,104 @@ def _is_grouped(raw_event: Mapping[str, object] | None) -> bool:
     return raw_event is not None and bool(raw_event.get("mutually_exclusive"))
 
 
+def _scaled(value: object, units_per_one: int, *, field: str) -> int:
+    """Convert one fixed-point decimal string to a whole number of small units.
+
+    Args:
+        value: The raw string, e.g. ``"0.5500"`` dollars or ``"40.50"``
+            contracts.
+        units_per_one: How many small units make one dollar or one contract.
+        field: The raw Kalshi field ``value`` came from, named in the error.
+
+    Returns:
+        The exact unit count.
+
+    Raises:
+        TypeError: If ``value`` is not a string. A JSON number could already
+            have been through a float, so it is refused rather than trusted.
+        ValueError: If ``value`` is not a finite decimal, or does not land on a
+            whole unit.
+    """
+    if not isinstance(value, str):
+        raise TypeError(
+            f"Kalshi field {field!r} must be a decimal string, "
+            f"got {type(value).__name__}"
+        )
+    try:
+        scaled = Decimal(value) * units_per_one
+    except InvalidOperation as exc:
+        raise ValueError(f"Kalshi field {field!r} is not a decimal: {value!r}") from exc
+    if not scaled.is_finite() or scaled != scaled.to_integral_value():
+        raise ValueError(
+            f"Kalshi field {field!r} is not a whole number of units: {value!r}"
+        )
+    return int(scaled)
+
+
 def _tick_pips(market: Mapping[str, Any]) -> int:
     """Return a market's price tick in pips, defaulting a missing tick to 1c.
+
+    A market may use finer steps near 0 and 1 than in the middle. The model
+    holds one tick, so this takes the coarsest: Kalshi's steps divide each
+    other, which makes a price on the coarsest grid valid everywhere.
 
     Args:
         market: The raw market payload.
 
     Returns:
-        The price tick in pips: :data:`DEFAULT_PRICE_TICK_PIPS` when
-        ``tick_size`` is absent, else the cents tick multiplied into pips.
+        The price tick in pips: the coarsest ``price_ranges`` step, else the
+        older ``tick_size`` in cents, else :data:`DEFAULT_PRICE_TICK_PIPS`.
     """
+    ranges = market.get("price_ranges")
+    if ranges:
+        return max(
+            _scaled(entry["step"], _PIPS_PER_DOLLAR, field="price_ranges.step")
+            for entry in ranges
+        )
     raw_tick = market.get("tick_size")
     if raw_tick is None:
         return DEFAULT_PRICE_TICK_PIPS
     return int(raw_tick) * PRICE_PIPS_PER_CENT
+
+
+def _volume_24h_micros(market: Mapping[str, Any]) -> int:
+    """Return the 24-hour volume as settlement-notional micro-dollars.
+
+    Args:
+        market: The raw market payload.
+
+    Returns:
+        The traded contract count times one dollar of notional.
+
+    Raises:
+        KeyError: If the payload carries neither generation's volume field, so
+            a missing volume is never read as no volume.
+    """
+    if "volume_24h_fp" in market:
+        return _scaled(
+            market["volume_24h_fp"], MICROS_PER_CONTRACT_NOTIONAL, field="volume_24h_fp"
+        )
+    return int(market["volume_24h"]) * MICROS_PER_CONTRACT_NOTIONAL
+
+
+def _title(market: Mapping[str, Any], event: Mapping[str, Any]) -> str:
+    """Return the market's question in words.
+
+    Args:
+        market: The raw market payload.
+        event: The raw parent event, or an empty mapping when standalone.
+
+    Returns:
+        The market's own title. Kalshi marks that field deprecated, so when it
+        is missing this is the event's title and the market's "yes" wording.
+
+    Raises:
+        KeyError: If neither wording is present.
+    """
+    title = market.get("title")
+    if title:
+        return cast("str", title)
+    return f"{event['title']}: {market['yes_sub_title']}"
 
 
 def normalize_market(
@@ -260,13 +355,14 @@ def normalize_market(
     :meth:`NormalizedMarket.__post_init__` remains the loud backstop for any
     invariant this function does not pre-check.
 
-    The ``volume_24h`` count (whole traded contracts) becomes
-    ``volume_24h_micros`` -- settlement-notional micro-dollars -- by exact
-    multiplication by :data:`MICROS_PER_CONTRACT_NOTIONAL`; this is a windbreak
-    extension beyond the literal SPEC S6.2 schema. It is indexed directly (no
-    ``.get`` default), so a payload missing ``volume_24h`` raises and degrades
-    via the adapter's ``MARKET_MALFORMED`` path rather than silently reading as
-    zero volume.
+    The 24-hour traded contract count becomes ``volume_24h_micros`` --
+    settlement-notional micro-dollars -- by exact multiplication by
+    :data:`MICROS_PER_CONTRACT_NOTIONAL`; this is a windbreak extension beyond
+    the literal SPEC S6.2 schema. A payload carrying no volume at all raises and
+    degrades via the adapter's ``MARKET_MALFORMED`` path rather than silently
+    reading as zero volume. The category is held to the same rule: the venue
+    states it on the event now, and a market with none anywhere is refused,
+    because an unknown category can't be checked against the blocklist.
 
     ``close_time`` and ``expected_expiration_time`` must carry a UTC offset; an
     offsetless timestamp is refused by :func:`_parse_dt` and degrades via that
@@ -281,17 +377,21 @@ def normalize_market(
         The normalized market.
 
     Raises:
-        ValueError: If a timestamp field carries no UTC offset.
+        KeyError: If a required field, the volume or the category included, is
+            missing.
+        ValueError: If a timestamp field carries no UTC offset, or an amount
+            isn't exact in this module's units.
     """
     market = _as_mapping(raw_market)
+    event = _as_mapping(raw_event) if raw_event is not None else {}
     group_id = market["event_ticker"] if _is_grouped(raw_event) else None
     return NormalizedMarket(
         exchange=KALSHI_EXCHANGE,
         ticker=market["ticker"],
         event_ticker=market["event_ticker"],
-        title=market["title"],
+        title=_title(market, event),
         resolution_criteria=market["rules_primary"],
-        category=market["category"],
+        category=market["category"] if "category" in market else event["category"],
         close_time=_parse_dt(market["close_time"], field="close_time"),
         expected_resolution_time=_parse_optional_dt(
             market.get("expected_expiration_time"), field="expected_expiration_time"
@@ -303,7 +403,7 @@ def normalize_market(
         mutually_exclusive_group_id=group_id,
         jurisdiction_status=_JURISDICTION_UNKNOWN,
         raw_exchange_payload_hash=payload_hash(raw_market),
-        volume_24h_micros=int(market["volume_24h"]) * MICROS_PER_CONTRACT_NOTIONAL,
+        volume_24h_micros=_volume_24h_micros(market),
     )
 
 
@@ -350,18 +450,75 @@ def _no_bid_as_yes_ask(pair: Sequence[int]) -> OrderBookLevel:
     )
 
 
+def _yes_bid_level_fp(pair: Sequence[object]) -> OrderBookLevel:
+    """Build a YES bid level from a ``[dollars, contracts]`` string pair.
+
+    Args:
+        pair: A raw ``yes_dollars`` entry, e.g. ``["0.5400", "120.00"]``.
+
+    Returns:
+        The YES bid level, priced in pips and sized in contract-centis.
+    """
+    return OrderBookLevel(
+        price=PricePips(_scaled(pair[0], _PIPS_PER_DOLLAR, field="orderbook_fp price")),
+        quantity=ContractCentis(
+            _scaled(pair[1], CENTIS_PER_CONTRACT, field="orderbook_fp count")
+        ),
+    )
+
+
+def _no_bid_as_yes_ask_fp(pair: Sequence[object]) -> OrderBookLevel:
+    """Invert a NO bid ``[dollars, contracts]`` string pair into a YES ask level.
+
+    Args:
+        pair: A raw ``no_dollars`` entry.
+
+    Returns:
+        The equivalent YES ask level: a NO bid at ``p`` offers YES at ``1 - p``.
+    """
+    no_bid = _yes_bid_level_fp(pair)
+    return OrderBookLevel(
+        price=PricePips(_PIPS_PER_DOLLAR - no_bid.price.value),
+        quantity=no_bid.quantity,
+    )
+
+
+def _raw_levels(
+    raw: Mapping[str, object],
+) -> tuple[list[OrderBookLevel], list[OrderBookLevel]]:
+    """Return a payload's YES bids and YES asks, in whichever shape it uses.
+
+    Args:
+        raw: The raw ``/orderbook`` payload.
+
+    Returns:
+        The unsorted ``(yes_bids, yes_asks)`` levels.
+    """
+    current = raw.get("orderbook_fp")
+    if isinstance(current, Mapping):
+        return (
+            [_yes_bid_level_fp(pair) for pair in _raw_side(current, "yes_dollars")],
+            [_no_bid_as_yes_ask_fp(pair) for pair in _raw_side(current, "no_dollars")],
+        )
+    book = _order_book_map(raw)
+    return (
+        [_yes_bid_level(pair) for pair in _raw_side(book, "yes")],
+        [_no_bid_as_yes_ask(pair) for pair in _raw_side(book, "no")],
+    )
+
+
 def _order_book_map(raw: Mapping[str, object]) -> Mapping[str, object]:
     """Return the raw ``orderbook`` sub-mapping, or an empty one when absent."""
     inner = raw.get("orderbook")
     return inner if isinstance(inner, Mapping) else {}
 
 
-def _raw_side(book: Mapping[str, object], key: str) -> list[Sequence[int]]:
-    """Return one raw book side as a list of ``[cents, count]`` pairs.
+def _raw_side(book: Mapping[str, object], key: str) -> list[Sequence[Any]]:
+    """Return one raw book side as a list of ``[price, count]`` pairs.
 
     Args:
-        book: The raw ``orderbook`` sub-mapping.
-        key: The side to extract, ``"yes"`` or ``"no"``.
+        book: The raw ``orderbook`` or ``orderbook_fp`` sub-mapping.
+        key: The side to extract, e.g. ``"yes"`` or ``"no_dollars"``.
 
     Returns:
         The raw price/count pairs for that side; an empty list when the side is
@@ -370,7 +527,7 @@ def _raw_side(book: Mapping[str, object], key: str) -> list[Sequence[int]]:
     side = book.get(key)
     if not isinstance(side, list):
         return []
-    return cast("list[Sequence[int]]", side)
+    return cast("list[Sequence[Any]]", side)
 
 
 def normalize_order_book(
@@ -384,26 +541,17 @@ def normalize_order_book(
 
     Args:
         ticker: The market the book belongs to.
-        raw: The raw payload shaped ``{"orderbook": {"yes": ..., "no": ...}}``.
+        raw: The raw payload, shaped ``{"orderbook_fp": {"yes_dollars": ...,
+            "no_dollars": ...}}`` or, in older recordings, ``{"orderbook":
+            {"yes": ..., "no": ...}}``.
         fetched_at: When the snapshot was taken.
 
     Returns:
         The normalized order-book snapshot.
     """
-    book = _order_book_map(raw)
-    yes_bids = tuple(
-        sorted(
-            (_yes_bid_level(pair) for pair in _raw_side(book, "yes")),
-            key=_price_value,
-            reverse=True,
-        )
-    )
-    yes_asks = tuple(
-        sorted(
-            (_no_bid_as_yes_ask(pair) for pair in _raw_side(book, "no")),
-            key=_price_value,
-        )
-    )
+    bids, asks = _raw_levels(raw)
+    yes_bids = tuple(sorted(bids, key=_price_value, reverse=True))
+    yes_asks = tuple(sorted(asks, key=_price_value))
     return OrderBookSnapshot(
         ticker=ticker, yes_bids=yes_bids, yes_asks=yes_asks, fetched_at=fetched_at
     )

@@ -125,6 +125,9 @@ _QUADRATIC_FEE_TYPE: Final = "quadratic"
 #: :meth:`KalshiConnector._require_allowed_binary`.
 DEFAULT_GATE_TTL: Final = timedelta(seconds=60)
 
+#: The query parameter that narrows ``/markets`` and ``/events`` to named rows.
+_NAMED_FILTER: Final = "tickers"
+
 #: The refusal reason recorded for a ticker no page of the catalog listed. Any
 #: non-None verdict refuses, so an absent ticker is refused exactly like a
 #: non-binary one.
@@ -325,6 +328,7 @@ class KalshiConnector:
         self._clock = clock
         self._gate_ttl = gate_ttl
         self._gate_index: _GateIndex | None = None
+        self._named_gates: dict[str, _GateIndex] = {}
 
     def _ensure_operational(self) -> None:
         """Fail closed while the exchange is not open for trading.
@@ -350,7 +354,13 @@ class KalshiConnector:
             f"exchange is not open for trading (status={status.status!r})"
         )
 
-    def _paginate(self, endpoint: str, item_key: str) -> list[Mapping[str, Any]]:
+    def _paginate(
+        self,
+        endpoint: str,
+        item_key: str,
+        *,
+        filters: Mapping[str, str] | None = None,
+    ) -> list[Mapping[str, Any]]:
         """Follow a Kalshi ``cursor`` across every page of one list endpoint.
 
         Fetches ``endpoint`` repeatedly, passing each response's non-empty
@@ -363,6 +373,8 @@ class KalshiConnector:
             endpoint: The single path segment to fetch (``"markets"`` /
                 ``"events"``).
             item_key: The response key whose list is aggregated across pages.
+            filters: Query parameters sent with every page, or None for the
+                whole listing.
 
         Returns:
             Every item from every page, in page-then-position order.
@@ -374,7 +386,8 @@ class KalshiConnector:
         items: list[Mapping[str, Any]] = []
         cursor = ""
         for _ in range(_MAX_PAGES):
-            params = {"cursor": cursor} if cursor else None
+            query = {**(filters or {}), **({"cursor": cursor} if cursor else {})}
+            params = query or None
             payload = cast(
                 "Mapping[str, Any]", self._client.get(endpoint, params=params).payload
             )
@@ -446,9 +459,27 @@ class KalshiConnector:
                 Deliberately does not ledger a ``PRODUCT_REFUSED`` event, for
                 the reason given on :meth:`_gated_raw_market`.
         """
-        index = self._fresh_gate_index()
+        index = self._fresh_named_gate(ticker) or self._fresh_gate_index()
         if index.verdicts.get(ticker, _ABSENT_FROM_CATALOG) is not None:
             raise UnknownMarketError(ticker)
+
+    def _fresh_named_gate(self, ticker: str) -> _GateIndex | None:
+        """Return the verdict :meth:`get_market` just read for ``ticker``, if fresh.
+
+        Held apart from the whole-catalog index because it says nothing about
+        any other market: a lookup by name must not make the rest of the
+        catalog read as absent.
+
+        Args:
+            ticker: The market ticker being gated.
+
+        Returns:
+            A one-market index no older than ``gate_ttl``, or None.
+        """
+        named = self._named_gates.get(ticker)
+        if named is None or self._clock() - named.observed_at >= self._gate_ttl:
+            return None
+        return named
 
     def _event_index(self) -> dict[str, Mapping[str, Any]]:
         """Fetch every page of ``/events``, indexing raw events by event ticker."""
@@ -547,10 +578,13 @@ class KalshiConnector:
     def _gated_raw_market(self, ticker: str) -> Mapping[str, Any]:
         """Return the raw market payload for ``ticker`` iff it is an allowed binary.
 
-        Scans :meth:`_raw_markets` for the matching ticker and applies the
-        product allowlist, mirroring the gate :meth:`get_market` enforces so
-        every single-ticker read path refuses a non-binary (margin/perp/
-        derivative) surface identically (SPEC §7.1).
+        Asks the venue for this one market by name. The listing holds more
+        markets than :data:`_MAX_PAGES` pages reach, so walking it to find one
+        would fail before it finished (issue #648). The product allowlist is
+        applied exactly as :meth:`list_markets` applies it, so every
+        single-ticker read path refuses a non-binary (margin/perp/derivative)
+        surface identically (SPEC §7.1), and the verdict is kept so a book read
+        straight after needs no catalog either.
 
         Args:
             ticker: The market ticker to locate and gate.
@@ -565,13 +599,36 @@ class KalshiConnector:
                 flood the ledger (contrast :meth:`list_markets`), matching
                 :meth:`get_market`.
         """
-        for raw in self._raw_markets():
+        for raw in self._paginate(
+            "markets", "markets", filters={_NAMED_FILTER: ticker}
+        ):
             if raw.get("ticker") != ticker:
                 continue
-            if gate_product(raw) is not None:
+            verdict = gate_product(raw)
+            self._named_gates[ticker] = _GateIndex(
+                verdicts=MappingProxyType({ticker: verdict}), observed_at=self._clock()
+            )
+            if verdict is not None:
                 raise UnknownMarketError(ticker)
             return raw
         raise UnknownMarketError(ticker)
+
+    def _raw_event(self, event_ticker: str) -> Mapping[str, Any] | None:
+        """Return one parent event, asked for by name.
+
+        Args:
+            event_ticker: The event to look up.
+
+        Returns:
+            The raw event, or None when the venue lists none by that name.
+        """
+        events = self._paginate(
+            "events", "events", filters={_NAMED_FILTER: event_ticker}
+        )
+        return next(
+            (event for event in events if event.get("event_ticker") == event_ticker),
+            None,
+        )
 
     def get_market(self, ticker: str) -> NormalizedMarket:
         """Return the normalized binary market for ``ticker``.
@@ -597,9 +654,8 @@ class KalshiConnector:
         """
         self._ensure_operational()
         raw = self._gated_raw_market(ticker)
-        events = self._event_index()
         try:
-            return normalize_market(raw, events.get(raw["event_ticker"]))
+            return normalize_market(raw, self._raw_event(raw["event_ticker"]))
         except _MALFORMED_MARKET_ERRORS as exc:
             self._record_malformed(raw, exc)
             raise UnknownMarketError(ticker) from exc
