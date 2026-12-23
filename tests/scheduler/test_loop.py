@@ -650,10 +650,10 @@ def test_sqlite_budget_ledger_writer_maps_a_day_exhausted_event(
     """
     from windbreak.forecast.budget import BUDGET_DAY_EXHAUSTED_EVENT, BudgetEvent
     from windbreak.ledger.store import SqliteLedgerStore
-    from windbreak.scheduler.loop import _SqliteBudgetLedgerWriter
+    from windbreak.scheduler.research_budget import SqliteBudgetLedgerWriter
 
     store = SqliteLedgerStore(tmp_path / "day.db")
-    writer = _SqliteBudgetLedgerWriter(store)
+    writer = SqliteBudgetLedgerWriter(store)
 
     writer.record(
         BudgetEvent(
@@ -688,10 +688,10 @@ def test_sqlite_budget_ledger_writer_maps_a_forecast_exceeded_event(
     """
     from windbreak.forecast.budget import BUDGET_FORECAST_EXCEEDED_EVENT, BudgetEvent
     from windbreak.ledger.store import SqliteLedgerStore
-    from windbreak.scheduler.loop import _SqliteBudgetLedgerWriter
+    from windbreak.scheduler.research_budget import SqliteBudgetLedgerWriter
 
     store = SqliteLedgerStore(tmp_path / "forecast.db")
-    writer = _SqliteBudgetLedgerWriter(store)
+    writer = SqliteBudgetLedgerWriter(store)
 
     writer.record(
         BudgetEvent(
@@ -727,10 +727,10 @@ def test_sqlite_budget_ledger_writer_rejects_an_unhandled_budget_event_type(
     """
     from windbreak.forecast.budget import COST_REPORT_EVENT, BudgetEvent
     from windbreak.ledger.store import SqliteLedgerStore
-    from windbreak.scheduler.loop import _SqliteBudgetLedgerWriter
+    from windbreak.scheduler.research_budget import SqliteBudgetLedgerWriter
 
     store = SqliteLedgerStore(tmp_path / "unhandled.db")
-    writer = _SqliteBudgetLedgerWriter(store)
+    writer = SqliteBudgetLedgerWriter(store)
 
     with pytest.raises(ValueError, match="COST_REPORT"):
         writer.record(BudgetEvent(COST_REPORT_EVENT, {}, "2024-12-24T00:00:00.000000Z"))

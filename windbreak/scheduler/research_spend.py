@@ -2,7 +2,7 @@
 
 Before this module the per-UTC-day research ceiling was not a per-day ceiling.
 :class:`windbreak.forecast.budget.ResearchBudget` kept its counter in an
-instance ``dict``, ``_build_research_budget`` constructed a fresh one from
+instance ``dict``, ``build_research_budget`` constructed a fresh one from
 configuration on every process start, and ``charge_forecast`` ledgered only
 *breaches* -- so nothing on disk said what the day had already spent.
 ``deploy/docker-compose.yml`` sets ``restart: on-failure`` and every
@@ -54,10 +54,10 @@ Which is fail-closed *on the spend*, and only on the spend. These folds raise;
 what raising must never do is stop the loop from composing, because a process
 that cannot start cannot honour a kill file, emit a heartbeat, or reconcile a
 position -- strictly worse than one that runs with research disabled. So
-:func:`windbreak.scheduler.loop._build_research_budget`, the only caller on the
-loop's path, catches the refusal and opens a **zero-ceiling** budget: every
-market halts on the budget, one ``ResearchBudgetHalted`` row per halt says so,
-and the rest of the tick keeps running. That is the fail-closed brake this
+:func:`windbreak.scheduler.research_budget.build_research_budget`, the only
+caller on the loop's path, catches the refusal and opens a **zero-ceiling**
+budget: every market halts on the budget, one ``ResearchBudgetHalted`` row per
+halt says so, and the rest of the tick keeps running. That is the fail-closed brake this
 module is for, applied to the thing that spends money rather than to the
 process that watches the kill file.
 
