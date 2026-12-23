@@ -466,6 +466,38 @@ check "lock: concurrent installs are serialized (trace nesting depth never > 1)"
   "1" "$maxdepth"
 
 # ===============================================================================
+# 16b) The same with a mkdir that lets every racing caller succeed, as Ubuntu
+#      26.04's does. The race is rare with the real one, and this scenario
+#      makes it certain: the lock must not depend on mkdir at all.
+# ===============================================================================
+new_fixture_proj lock_lenient_mkdir
+echo 'foo==1.0' > "$FIXTURE/constraints-quality.txt"
+make_fixture_venv "$FIXTURE/.venv"
+FREEZE_FILE="$WORK/freeze.lock_lenient_mkdir.txt"
+echo 'foo==0.9' > "$FREEZE_FILE"
+PIP_LOG="$WORK/pip.lock_lenient_mkdir.log"; : > "$PIP_LOG"
+INSTALL_TRACE="$WORK/trace.lock_lenient_mkdir.log"; : > "$INSTALL_TRACE"
+INSTALL_SLEEP=0.3
+export PIP_LOG FREEZE_FILE INSTALL_TRACE INSTALL_SLEEP
+LENIENT="$WORK/lenient-bin"; REAL_MKDIR="$(command -v mkdir)"
+mkdir -p "$LENIENT"
+cat > "$LENIENT/mkdir" <<STUB
+#!/usr/bin/env bash
+exec "$REAL_MKDIR" -p "\${@: -1}"
+STUB
+chmod +x "$LENIENT/mkdir"
+
+( PATH="$LENIENT:$BIN:$PATH" bash "$FPV" >/dev/null 2>&1 ) & l1=$!
+( PATH="$LENIENT:$BIN:$PATH" bash "$FPV" >/dev/null 2>&1 ) & l2=$!
+wait "$l1" && lr1=0 || lr1=$?
+wait "$l2" && lr2=0 || lr2=$?
+lenient_trace="$INSTALL_TRACE"
+unset INSTALL_TRACE INSTALL_SLEEP
+lenient_maxdepth=$(awk '/^BEGIN/{d++; if (d>m) m=d} /^END/{d--} END{print m+0}' "$lenient_trace")
+check "lock: both lanes finish with a lenient mkdir" "0 0" "$lr1 $lr2"
+check "lock: installs stay serialized even when mkdir is no lock" "1" "$lenient_maxdepth"
+
+# ===============================================================================
 # 17) Concurrency lock — convergence (anti-thrash). When one lane finishes
 #     provisioning to matching constraints, a second lane that was waiting on
 #     the lock must RE-CHECK drift after acquiring it and skip the redundant
