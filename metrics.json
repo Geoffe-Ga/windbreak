@@ -1,5 +1,5 @@
 {
-  "timestamp": "2026-12-23T06:06:01.354606+00:00",
+  "timestamp": "2026-12-23T17:43:04.947623+00:00",
   "project": "windbreak",
   "thresholds": {
     "coverage": 90,
@@ -47,7 +47,7 @@
       "passing_jobs": 0,
       "percentage": 0.0,
       "status": "unknown",
-      "run_url": "https://github.com/Geoffe-Ga/windbreak/actions/runs/51258086591"
+      "run_url": "https://github.com/Geoffe-Ga/windbreak/actions/runs/51397584567"
     }
   }
 }
