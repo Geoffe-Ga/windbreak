@@ -154,9 +154,9 @@ deslop_areas_trigger_hits=$(grep -cF -- 'deslop-areas.json' "$FLEET_TESTS_WF" 2>
 if [[ "$deslop_areas_trigger_hits" -ge 1 ]]; then deslop_areas_wired=yes; else deslop_areas_wired=no; fi
 check "ralph-fleet-tests.yml re-triggers on deslop-areas.json changes" "yes" "$deslop_areas_wired"
 
-test_invocation_hits=$(grep -cF -- 'test_deslop_workflow.sh' "$FLEET_TESTS_WF" 2>/dev/null) || true
+test_invocation_hits=$(grep -cE -- '^[[:space:]]+for suite in scripts/ralph/test_\*\.sh; do$' "$FLEET_TESTS_WF" 2>/dev/null) || true
 if [[ "$test_invocation_hits" -ge 1 ]]; then test_invoked=yes; else test_invoked=no; fi
-check "ralph-fleet-tests.yml invokes test_deslop_workflow.sh" "yes" "$test_invoked"
+check "ralph-fleet-tests.yml runs every scripts/ralph/test_*.sh" "yes" "$test_invoked"
 
 # --- 6) actionlint, when available, must pass over deslop.yml -----------------
 # Bounded/graceful: this repo's CI may not have actionlint on PATH, and that

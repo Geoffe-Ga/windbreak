@@ -36,14 +36,22 @@ name: Ralph Fleet Tests
 # switch for the ralph-chief-architect's `model:` pin — and ends with a static
 # check that the CHECKED-IN pin is still one of the two sanctioned models, so
 # .claude/agents/ralph-chief-architect.md is a path trigger as well.
+#
+# Every scripts/ralph/test_*.sh runs, found by name, so a new suite is in CI the
+# moment it exists. .claude/settings.json is a path trigger because the hooks it
+# wires up are tested here too.
 
+# Pushes run on main only. With no branch filter, every push to a pull request
+# ran this suite twice: once for the push and once for the pull request.
 on:
   push:
+    branches: [main]
     paths:
       - "scripts/ralph/**"
       - "scripts/provision-venv.sh"
       - "scripts/check-all.sh"
       - ".github/workflows/ralph-fleet-tests.yml"
+      - ".github/workflows/labels-bootstrap.yml"
       - ".github/workflows/_claude-scan.yml"
       - ".github/workflows/scan-*.yml"
       - ".github/workflows/hopper.yml"
@@ -51,12 +59,14 @@ on:
       - ".github/workflows/code-review.yml"
       - ".github/deslop-areas.json"
       - ".claude/agents/ralph-chief-architect.md"
+      - ".claude/settings.json"
   pull_request:
     paths:
       - "scripts/ralph/**"
       - "scripts/provision-venv.sh"
       - "scripts/check-all.sh"
       - ".github/workflows/ralph-fleet-tests.yml"
+      - ".github/workflows/labels-bootstrap.yml"
       - ".github/workflows/_claude-scan.yml"
       - ".github/workflows/scan-*.yml"
       - ".github/workflows/hopper.yml"
@@ -64,6 +74,7 @@ on:
       - ".github/workflows/code-review.yml"
       - ".github/deslop-areas.json"
       - ".claude/agents/ralph-chief-architect.md"
+      - ".claude/settings.json"
 
 permissions:
   contents: read
@@ -79,12 +90,13 @@ jobs:
         run: |
           git config --global user.email ci@example.com
           git config --global user.name ci
-          bash scripts/ralph/test_fleet.sh
-          bash scripts/ralph/test_pick_next.sh
-          bash scripts/ralph/test_pr_ready.sh
-          bash scripts/ralph/test_queue_depth.sh
-          bash scripts/ralph/test_provision_venv.sh
-          bash scripts/ralph/test_scan_workflows.sh
-          bash scripts/ralph/test_deslop_workflow.sh
-          bash scripts/ralph/test_assert_review_posted.sh
-          bash scripts/ralph/test_architect_model.sh
+          failed=()
+          for suite in scripts/ralph/test_*.sh; do
+            echo "::group::$suite"
+            bash "$suite" || failed+=("$suite")
+            echo "::endgroup::"
+          done
+          if [ "${#failed[@]}" -gt 0 ]; then
+            echo "::error::Failed: ${failed[*]}"
+            exit 1
+          fi

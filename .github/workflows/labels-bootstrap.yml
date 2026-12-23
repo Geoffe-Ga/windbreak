@@ -3,7 +3,7 @@ name: "Labels: bootstrap pipeline labels"
 # One-shot (manually dispatched) bootstrap that creates/updates the labels the
 # autonomous maintenance pipeline relies on: the P0–P3 priority tiers consumed
 # by scripts/ralph/pick-next.sh, the agent-ready gate, and the scan:<name>
-# provenance labels. Runs scripts/setup-scan-labels.sh, which is idempotent
+# provenance labels. Runs scripts/ralph/setup-scan-labels.sh, which is idempotent
 # (`gh label create --force`), so re-dispatching is safe drift correction.
 #
 # Run this once after merge (Actions → this workflow → Run workflow) before the
@@ -29,4 +29,4 @@ jobs:
           fetch-depth: 1
 
       - name: Create/update pipeline labels
-        run: bash scripts/setup-scan-labels.sh
+        run: bash scripts/ralph/setup-scan-labels.sh
