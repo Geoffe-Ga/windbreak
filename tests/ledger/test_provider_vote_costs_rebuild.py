@@ -57,7 +57,7 @@ def _vote_kwargs(
     forecast_id: str = "fc-0001",
     market_ticker: str = "MKT-DEEP",
     provider: str = "openai",
-    model_version: str = "gpt-5-2025-08-07",
+    model_version: str = "gpt-6.2-sol",
     vote_index: int = 0,
     cost_micros: int = 0,
     outcome: str = "voted",
@@ -191,7 +191,7 @@ def test_provider_vote_costs_read_model_same_provider_twice_diverges_counts() ->
                 **_vote_kwargs(
                     forecast_id="fc-0001",
                     provider="openai",
-                    model_version="gpt-5-2025-08-07",
+                    model_version="gpt-6.2-sol",
                     vote_index=0,
                     cost_micros=600,
                     outcome="voted",
@@ -205,7 +205,7 @@ def test_provider_vote_costs_read_model_same_provider_twice_diverges_counts() ->
                 **_vote_kwargs(
                     forecast_id="fc-0001",
                     provider="openai",
-                    model_version="gpt-5-mini-2025-08-07",
+                    model_version="gpt-6.1-terra",
                     vote_index=2,
                     cost_micros=400,
                     outcome="voted",

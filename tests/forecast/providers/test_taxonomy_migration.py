@@ -96,7 +96,7 @@ def _request() -> LlmRequest:
     """
     return LlmRequest(
         provider="anthropic",
-        model_version="claude-sonnet-4-5-20250929",
+        model_version="claude-sonnet-5-6",
         prompt=_PROMPT_TEXT,
     )
 

@@ -130,9 +130,9 @@ NO_CITATIONS_ABSTENTION = "no_verified_citations"
 
 #: The three ensemble members the shipped `vote_ensemble` pins, in order.
 ENSEMBLE_MEMBERS = (
-    ("openai", "gpt-5-2025-08-07"),
-    ("anthropic", "claude-sonnet-4-5-20250929"),
-    ("openai", "gpt-5-mini-2025-08-07"),
+    ("openai", "gpt-6.2-sol"),
+    ("anthropic", "claude-sonnet-5-6"),
+    ("openai", "gpt-6.1-terra"),
 )
 
 #: The four order-state edges one approved intent walks in a beat.

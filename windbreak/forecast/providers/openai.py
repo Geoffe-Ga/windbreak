@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING
 
 from windbreak.forecast.cassettes import Completion
 from windbreak.forecast.providers._llm_http import (
+    DEFAULT_MAX_TOKENS,
     build_chat_request_body,
     extract_usage,
     fetch_envelope,
@@ -44,8 +45,9 @@ if TYPE_CHECKING:
 #: The OpenAI chat-completions endpoint every request is POSTed to by default.
 OPENAI_CHAT_ENDPOINT = "https://api.openai.com/v1/chat/completions"
 
-#: The default response token cap requested from the model.
-_MAX_TOKENS = 1024
+#: OpenAI's name for the response token cap. The older ``max_tokens`` is refused
+#: by the reasoning models this adapter now drives.
+_MAX_TOKENS_KEY = "max_completion_tokens"
 
 #: Response envelope keys.
 _CHOICES_KEY = "choices"
@@ -87,7 +89,7 @@ class OpenAiChatTransport:
         http_transport: HttpTransport,
         *,
         endpoint_url: str = OPENAI_CHAT_ENDPOINT,
-        max_tokens: int = _MAX_TOKENS,
+        max_tokens: int = DEFAULT_MAX_TOKENS,
     ) -> None:
         """Bind the HTTP transport, endpoint, and response token cap.
 
@@ -120,7 +122,9 @@ class OpenAiChatTransport:
                 body, a non-finite JSON constant, or an unexpected envelope
                 shape; the error carries the failure code and fingerprint only.
         """
-        body = build_chat_request_body(request, max_tokens=self._max_tokens)
+        body = build_chat_request_body(
+            request, max_tokens=self._max_tokens, max_tokens_key=_MAX_TOKENS_KEY
+        )
         envelope = fetch_envelope(
             self._http, endpoint_url=self._endpoint_url, body=body
         )

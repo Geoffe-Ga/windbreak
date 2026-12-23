@@ -111,9 +111,9 @@ _MEMBER_C = DEFAULT_VOTE_ENSEMBLE[2]
 #: this way a future accidental edit to the ensemble constant itself is also
 #: caught, not just an edit to the code that reads it.
 _EXPECTED_ENSEMBLE_PROVENANCE: tuple[tuple[str, str, str], ...] = (
-    ("openai", "gpt-5-2025-08-07", "2024-09-30"),
-    ("anthropic", "claude-sonnet-4-5-20250929", "2025-07-31"),
-    ("openai", "gpt-5-mini-2025-08-07", "2024-05-31"),
+    ("openai", "gpt-6.2-sol", "2026-06-01"),
+    ("anthropic", "claude-sonnet-5-6", "2026-10-31"),
+    ("openai", "gpt-6.1-terra", "2026-06-01"),
 )
 
 #: Per-market divergence threshold, in ppm (issue #191): at least one

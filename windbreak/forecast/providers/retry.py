@@ -93,7 +93,7 @@ if TYPE_CHECKING:
 DEFAULT_MAX_ATTEMPTS: Final = 3
 
 #: The default total wall-clock deadline for all attempts, in milliseconds.
-DEFAULT_TOTAL_DEADLINE_MS: Final = 30_000
+DEFAULT_TOTAL_DEADLINE_MS: Final = 120_000
 
 #: The default exponential-backoff base wait, in milliseconds; attempt ``n``
 #: waits ``backoff_base_ms << (n - 1)`` unless a ``Retry-After`` hint overrides.

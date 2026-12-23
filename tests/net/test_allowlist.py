@@ -448,7 +448,7 @@ def test_vote_ensemble_openai_member_absent_from_ensemble_admits_host() -> None:
             default_forecast,
             ensemble=(ModelRef("anthropic", "pinned-by-operator"),),
             vote_ensemble=(
-                EnsembleMemberConfig("openai", "gpt-5-2025-08-07", "2024-09-30"),
+                EnsembleMemberConfig("openai", "gpt-6.2-sol", "2026-06-01"),
             ),
         ),
     )
@@ -470,9 +470,7 @@ def test_vote_ensemble_anthropic_member_absent_from_ensemble_admits_host() -> No
             default_forecast,
             ensemble=(ModelRef("openai", "pinned-by-operator"),),
             vote_ensemble=(
-                EnsembleMemberConfig(
-                    "anthropic", "claude-sonnet-4-5-20250929", "2025-07-31"
-                ),
+                EnsembleMemberConfig("anthropic", "claude-sonnet-5-6", "2026-10-31"),
             ),
         ),
     )

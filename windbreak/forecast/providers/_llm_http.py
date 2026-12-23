@@ -2,13 +2,13 @@
 
 :class:`~windbreak.forecast.providers.anthropic.AnthropicMessagesTransport` and
 :class:`~windbreak.forecast.providers.openai.OpenAiChatTransport` speak two
-different response-envelope shapes but share an identical request body and an
-identical fetch/screen/parse pipeline. That common, float-sensitive plumbing
-lives here once -- built canonical-JSON request body, HTTP-status fast-reject,
-and a float-free JSON parse (``parse_float=Decimal``, ``parse_constant`` banning
-``Infinity``/``NaN``) -- so neither adapter re-implements it. Each adapter keeps
-only its own envelope-extraction step, mirroring
-:mod:`windbreak.forecast.providers.futuresearch`'s idioms.
+different response-envelope shapes but share one request body -- the name of the
+token cap aside -- and an identical fetch/screen/parse pipeline. That common,
+float-sensitive plumbing lives here once -- built canonical-JSON request body,
+HTTP-status fast-reject, and a float-free JSON parse (``parse_float=Decimal``,
+``parse_constant`` banning ``Infinity``/``NaN``) -- so neither adapter
+re-implements it. Each adapter keeps only its own envelope-extraction step,
+mirroring :mod:`windbreak.forecast.providers.futuresearch`'s idioms.
 
 The module is stdlib-only and float-free -- it sits on the probability/money
 path guarded by ``scripts/lint_no_floats.py`` -- and never imports
@@ -48,20 +48,21 @@ _HTTP_SUCCESS_MIN: Final = 200
 _HTTP_SUCCESS_MAX_EXCLUSIVE: Final = 300
 
 #: Request-body top-level keys (a closed, deterministic set).
-_MAX_TOKENS_KEY = "max_tokens"
 _MESSAGES_KEY = "messages"
 _MODEL_KEY = "model"
-_TEMPERATURE_KEY = "temperature"
 
 #: Per-message keys, and the single user turn's role.
 _CONTENT_KEY = "content"
 _ROLE_KEY = "role"
 _USER_ROLE = "user"
 
-#: The fixed sampling temperature stamped on every request: an *integer* ``0``,
-#: never a float ``0.0``, so the money/probability float ban holds even in a
-#: request body that never itself carries a probability.
-_TEMPERATURE = 0
+#: The default response token cap both adapters request. A current model thinks
+#: before it answers and its thinking counts against this cap, so a cap sized
+#: for the short JSON answer alone would be spent before the answer began. At the
+#: default models' rates a reply that used all of it still costs less than one
+#: attempt's list price in ``DEFAULT_PROVIDER_PRICE_TABLE``, which is what the
+#: affordability check allows for.
+DEFAULT_MAX_TOKENS: Final = 16_000
 
 
 class ChatEnvelope(NamedTuple):
@@ -112,27 +113,33 @@ def reject_constant(token: str) -> NoReturn:
     raise ValueError(f"non-finite JSON constant is banned, got {token!r}")
 
 
-def build_chat_request_body(request: LlmRequest, *, max_tokens: int) -> str:
+def build_chat_request_body(
+    request: LlmRequest, *, max_tokens: int, max_tokens_key: str
+) -> str:
     """Serialize a request into a deterministic, canonical chat-completion body.
 
-    The body names exactly ``max_tokens``, ``messages`` (a single ``user`` turn
-    carrying the prompt verbatim), ``model`` (the request's pinned version), and
-    an integer ``temperature`` of ``0``. Keys are sorted and separators are
-    space-free, so two equal requests build byte-identical bodies.
+    The body names exactly the token cap, ``messages`` (a single ``user`` turn
+    carrying the prompt verbatim) and ``model`` (the request's pinned version).
+    Keys are sorted and separators are space-free, so two equal requests build
+    byte-identical bodies.
+
+    No sampling parameter is sent. Both vendors' current models answer HTTP 400
+    to a ``temperature`` other than their own default (issue #648), so asking
+    for zero bought no determinism: it bought no forecast.
 
     Args:
         request: The completion request whose prompt/model the body carries.
         max_tokens: The response token cap to request.
+        max_tokens_key: The name this vendor gives the token cap.
 
     Returns:
         The canonical JSON request-body text.
     """
     return json.dumps(
         {
-            _MAX_TOKENS_KEY: max_tokens,
+            max_tokens_key: max_tokens,
             _MESSAGES_KEY: [{_CONTENT_KEY: request.prompt, _ROLE_KEY: _USER_ROLE}],
             _MODEL_KEY: request.model_version,
-            _TEMPERATURE_KEY: _TEMPERATURE,
         },
         sort_keys=True,
         separators=(",", ":"),

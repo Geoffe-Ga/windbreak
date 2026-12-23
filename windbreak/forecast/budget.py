@@ -451,20 +451,20 @@ DEFAULT_UNMETERED_RESPONSE_MICROS: Final = DEFAULT_PER_MEMBER_VOTE_CEILING_MICRO
 #: free of any config import).
 DEFAULT_MODEL_RATE_TABLE: Final[ModelRateTable] = ModelRateTable(
     rates={
-        "gpt-5-2025-08-07": ModelTokenRate(
-            model_version="gpt-5-2025-08-07",
-            input_micros_per_million_tokens=1_250_000,
+        "gpt-6.2-sol": ModelTokenRate(
+            model_version="gpt-6.2-sol",
+            input_micros_per_million_tokens=2_000_000,
             output_micros_per_million_tokens=10_000_000,
         ),
-        "gpt-5-mini-2025-08-07": ModelTokenRate(
-            model_version="gpt-5-mini-2025-08-07",
-            input_micros_per_million_tokens=250_000,
-            output_micros_per_million_tokens=2_000_000,
+        "gpt-6.1-terra": ModelTokenRate(
+            model_version="gpt-6.1-terra",
+            input_micros_per_million_tokens=1_000_000,
+            output_micros_per_million_tokens=5_000_000,
         ),
-        "claude-sonnet-4-5-20250929": ModelTokenRate(
-            model_version="claude-sonnet-4-5-20250929",
-            input_micros_per_million_tokens=3_000_000,
-            output_micros_per_million_tokens=15_000_000,
+        "claude-sonnet-5-6": ModelTokenRate(
+            model_version="claude-sonnet-5-6",
+            input_micros_per_million_tokens=2_000_000,
+            output_micros_per_million_tokens=10_000_000,
         ),
     },
     unmetered_micros=DEFAULT_UNMETERED_RESPONSE_MICROS,
