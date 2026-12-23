@@ -663,10 +663,34 @@ fi
 check "code-review.yml serialises review runs per-PR with cancel-in-progress" \
   "per-pr" "$concurrency_status"
 
+# --- 11h) static guards: what the check's color means ------------------------
+# The check is required by branch protection, so its color IS the merge gate.
+# Run the real "Hold the merge" script out of the workflow against each verdict.
+hold_script="$WORK/hold.sh"
+sed -n '/- name: Hold the merge when changes are requested/,$p' "$CODE_REVIEW_YML" \
+  | sed -n '/run: |/,$p' | sed '1d; s/^          //' > "$hold_script"
+for case in "CHANGES_REQUESTED:1" "COMMENTS:0" "LGTM:0"; do
+  rc=0
+  STRUCTURED="{\"verdict\": \"${case%%:*}\"}" bash "$hold_script" >/dev/null 2>&1 || rc=$?
+  check "a ${case%%:*} verdict leaves the check at exit ${case#*:}" "${case#*:}" "$rc"
+done
+rc=0
+STRUCTURED="" bash "$hold_script" >/dev/null 2>&1 || rc=$?
+if [[ "$rc" -ne 0 ]]; then no_verdict=red; else no_verdict=green; fi
+check "no verdict at all never leaves the check green" "red" "$no_verdict"
+
+# Dependabot's own runs get no secrets, so the job must not start for them.
+if grep -qF -- "if: github.actor != 'dependabot[bot]'" "$CODE_REVIEW_YML"; then
+  bot_skip=yes
+else
+  bot_skip=no
+fi
+check "the review job is skipped for runs Dependabot triggered" "yes" "$bot_skip"
+
 # --- 12) static guard: self-wiring into ralph-fleet-tests.yml -----------------
-run_list_hits=$(grep -cF -- 'test_assert_review_posted.sh' "$FLEET_TESTS_YML" 2>/dev/null) || true
+run_list_hits=$(grep -cE -- '^[[:space:]]+for suite in scripts/ralph/test_\*\.sh; do$' "$FLEET_TESTS_YML" 2>/dev/null) || true
 if [[ "$run_list_hits" -ge 1 ]]; then run_list_wired=yes; else run_list_wired=no; fi
-check "ralph-fleet-tests.yml run: list invokes test_assert_review_posted.sh" \
+check "ralph-fleet-tests.yml runs every scripts/ralph/test_*.sh" \
   "yes" "$run_list_wired"
 
 paths_filter_hits=$(grep -cF -- 'code-review.yml' "$FLEET_TESTS_YML" 2>/dev/null) || true

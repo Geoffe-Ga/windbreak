@@ -30,6 +30,12 @@ permissions:
 
 jobs:
   claude-review:
+    # GitHub gives no Actions secrets to a run that Dependabot triggered, so the
+    # reviewer cannot sign in and this required check would stay red on every
+    # bump. A skipped job counts as passing, which leaves CI and the person who
+    # merges to judge the bump. The test is on who triggered the run, not on who
+    # opened the PR: once somebody pushes a fix to the bump, it gets a review.
+    if: github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
 
     steps:
@@ -277,3 +283,25 @@ jobs:
         run: |
           bash scripts/ralph/assert-review-posted.sh "$PR_NUMBER" "$REVIEW_STARTED_AT" \
             --repo "$REPO" --execution-file "$EXECUTION_FILE" --head-sha "$HEAD_SHA"
+
+      # A review that asks for changes must hold the merge. Until now this check
+      # went green as long as ANY verdict was posted, so branch protection let a
+      # refused PR through and only a reader of the comment knew. LGTM and
+      # COMMENTS stay green. It runs last, so the verdict is already on the PR
+      # when the check turns red.
+      - name: Hold the merge when changes are requested
+        env:
+          STRUCTURED: ${{ steps.claude-review.outputs.structured_output }}
+        run: |
+          set -euo pipefail
+          verdict=$(jq -r '.verdict' <<<"$STRUCTURED")
+          case "$verdict" in
+            LGTM | COMMENTS)
+              echo "Verdict: ${verdict}. Nothing here holds the merge." ;;
+            CHANGES_REQUESTED)
+              echo "::error::The review asks for changes. Its comment on the PR says which."
+              exit 1 ;;
+            *)
+              echo "::error::No verdict to go by. Re-run this job."
+              exit 1 ;;
+          esac
