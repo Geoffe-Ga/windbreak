@@ -76,6 +76,7 @@ source_modules =
     windbreak.scheduler
     windbreak.screener
     windbreak.selector
+    windbreak.shutdown
     windbreak.timekeeping
     windbreak.tokens
     windbreak.__main__
@@ -134,6 +135,7 @@ source_modules =
     windbreak.riskkernel
     windbreak.screener
     windbreak.selector
+    windbreak.shutdown
     windbreak.timekeeping
     windbreak.tokens
     windbreak.__main__

@@ -77,6 +77,7 @@ from windbreak.scheduler.research_spend import (
     effective_per_day_micros,
     spend_by_day_from_records,
 )
+from windbreak.shutdown import StopEvent
 
 if TYPE_CHECKING:
     import http.server
@@ -279,7 +280,7 @@ class ShutdownState:
             the loop is still running.
     """
 
-    stop_event: threading.Event = field(default_factory=threading.Event)
+    stop_event: threading.Event = field(default_factory=StopEvent)
     reason: str | None = None
 
 

@@ -65,6 +65,7 @@ from windbreak.riskkernel.promotion import (
     paper_gate_from_thresholds,
 )
 from windbreak.riskkernel.verification import VerificationOutcome
+from windbreak.shutdown import StopEvent
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -1053,7 +1054,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     """
     args = build_parser().parse_args(argv)
     configure_logging(level=logging.INFO)
-    stop_event = threading.Event()
+    stop_event = StopEvent()
     _install_signal_handlers(stop_event)
     kernel = RiskKernel(LoggingKernelLedgerWriter())
     kernel.run(

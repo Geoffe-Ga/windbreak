@@ -1,0 +1,51 @@
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "build(deps)"
+    # Majors are skipped for version updates only; security updates still come through.
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-major
+    # Group by name, not by update type: Dependabot can't rate a bump to a ">=" range,
+    # so an update-types group leaves those as separate PRs. Majors are ignored either way.
+    groups:
+      pip-minor-patch:
+        patterns:
+          - "*"
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "build(deps)"
+    # Majors are skipped for version updates only; security updates still come through.
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-major
+    groups:
+      docker-minor-patch:
+        update-types:
+          - minor
+          - patch
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "ci(deps)"
+    # Majors are skipped for version updates only; security updates still come through.
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-major
+    groups:
+      actions-minor-patch:
+        update-types:
+          - minor
+          - patch
