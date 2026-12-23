@@ -19,5 +19,7 @@ if ! bash scripts/provision-venv.sh >"$log" 2>&1; then
   echo "session-start: could not install the toolchain; run scripts/provision-venv.sh" >&2
   exit 1
 fi
-.venv/bin/pre-commit install --hook-type pre-commit --hook-type commit-msg >/dev/null
-echo "windbreak: toolchain ready in .venv, git hooks installed"
+# The commit-msg hook is left out: it refuses git's own merge messages, and PRs
+# land squashed under their title.
+.venv/bin/pre-commit install >/dev/null
+echo "windbreak: toolchain ready in .venv, pre-commit hook installed"

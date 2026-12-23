@@ -96,6 +96,7 @@ windbreak/
 │   ├── chaos/            #   fault injection over the order gateway
 │   └── e2e/              #   real processes; the container tier needs docker
 ├── plans/                # SPEC_v3.md
+├── plan/                 # Dated scope and backlog notes
 ├── docs/architecture/ADR/  # Decision records
 ├── git-issues/           # The epics and issues the backlog was filed from
 ├── deploy/               # Compose files and service units

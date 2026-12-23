@@ -241,7 +241,9 @@ cmd_sync() {
   dir="$(issue_dir "$issue")"
   [[ -d "$dir" ]] || die "sync: no worktree for issue $issue"
   git -C "$dir" fetch --quiet origin main || die "sync: could not fetch origin/main"
-  if git -C "$dir" merge --no-edit origin/main >&2; then
+  # git's own "Merge branch …" message fails the conventional-commit hook where
+  # that hook is installed, which would read here as a conflict.
+  if git -C "$dir" merge -m "chore: merge main into issue $issue" origin/main >&2; then
     return 0
   fi
   git -C "$dir" merge --abort >/dev/null 2>&1 || true

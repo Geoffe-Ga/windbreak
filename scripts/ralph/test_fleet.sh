@@ -92,7 +92,10 @@ check "scratch refuses a name that is no issue number" "1" "$rc"
   cd "$WORK/upstream"
   echo hello > NEWFILE.txt && git add -A && git commit -qm "advance main"
 )
+(cd "$DIR" && echo lane > LANE.txt && git add -A && git commit -qm "lane work")
 if run sync 101 >/dev/null 2>&1; then ok "clean sync exits 0"; else bad "clean sync exits 0"; fi
+check "the sync commit has a conventional message" "chore: merge main into issue 101" \
+  "$(git -C "$DIR" log -1 --format=%s)"
 if [[ -f "$DIR/NEWFILE.txt" ]]; then
   ok "synced worktree has new main file"
 else
