@@ -1,0 +1,581 @@
+<title>Windbreak scope calls</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&amp;family=Public+Sans:wght@400;500;600&amp;family=Spectral:wght@500;600&amp;display=swap">
+<style>
+/* Layout: a deliberation docket. Sticky progress bar, an index of decisions
+   beside a single reading column; each decision reads summary → options →
+   evidence → your call. Theme tokens below; DESIGN.md overrides follow. */
+:root {
+  --bg: #f5f6f8;
+  --surface: #ffffff;
+  --sunken: #edf0f4;
+  --fg: #1a2130;
+  --muted: #5a6476;
+  --line: #d8dde5;
+  --accent: #2c5a88;
+  --accent-ink: #ffffff;
+  --accent-soft: #e2ebf5;
+  --rec: #8a5d0c;
+  --rec-soft: #f5ead2;
+  --sev-low: #3c7a55;
+  --sev-med: #9c6410;
+  --sev-high: #ad3434;
+  --font-display: "Spectral", Georgia, "Times New Roman", serif;
+  --font-body: "Public Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --radius: 10px;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #11151c; --surface: #19202a; --sunken: #141a22; --fg: #e5e8ee;
+    --muted: #99a2b1; --line: #2a3240; --accent: #82aad6; --accent-ink: #0c1320;
+    --accent-soft: #1e2b3b; --rec: #dfb25c; --rec-soft: #2d2617;
+    --sev-low: #6dbd8a; --sev-med: #dfa449; --sev-high: #ee7a7a;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #11151c; --surface: #19202a; --sunken: #141a22; --fg: #e5e8ee;
+  --muted: #99a2b1; --line: #2a3240; --accent: #82aad6; --accent-ink: #0c1320;
+  --accent-soft: #1e2b3b; --rec: #dfb25c; --rec-soft: #2d2617;
+  --sev-low: #6dbd8a; --sev-med: #dfa449; --sev-high: #ee7a7a;
+  color-scheme: dark;
+}
+</style>
+<style id="decide-theme"></style>
+<style>
+* { box-sizing: border-box; }
+body {
+  background: var(--bg); color: var(--fg);
+  font-family: var(--font-body); font-size: 15px; line-height: 1.55;
+}
+body::before {
+  content: ""; position: fixed; inset: 0 0 auto;
+  height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--surface);
+}
+.gutter {
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+.wrap { max-width: 1180px; margin: 0 auto; }
+h1, h2, h3 { font-family: var(--font-display); text-wrap: balance; margin: 0; line-height: 1.2; }
+a { color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.eyebrow {
+  font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.08em;
+  text-transform: uppercase; color: var(--muted);
+}
+
+/* Sticky bar */
+.bar {
+  position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5;
+  background: var(--surface); border-bottom: 1px solid var(--line);
+}
+.bar-inner {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px;
+  padding-block: 10px;
+}
+.bar-title { font-family: var(--font-display); font-weight: 600; font-size: 17px; min-width: 0; flex: 1 1 220px; }
+.progress { display: flex; align-items: center; gap: 10px; font-variant-numeric: tabular-nums; color: var(--muted); font-size: 13px; }
+.meter { width: 120px; height: 6px; border-radius: 3px; background: var(--sunken); overflow: hidden; }
+.meter > span { display: block; height: 100%; background: var(--accent); width: 0; transition: width 0.25s ease; }
+.saved { font-size: 12px; color: var(--muted); min-width: 9em; }
+.btn {
+  font: inherit; font-size: 14px; font-weight: 600; cursor: pointer;
+  border-radius: 8px; padding: 8px 14px; border: 1px solid var(--line);
+  background: var(--surface); color: var(--fg);
+}
+.btn:hover { border-color: var(--accent); }
+.btn-primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.btn-primary:hover { filter: brightness(1.08); }
+.btn-quiet { background: transparent; border-color: transparent; color: var(--muted); font-weight: 500; }
+
+/* Intro */
+.intro { padding-block: 32px 8px; display: grid; gap: 12px; }
+.intro h1 { font-size: clamp(26px, 4vw, 36px); font-weight: 600; }
+.prompt {
+  max-width: 68ch; color: var(--muted); border-left: 3px solid var(--line);
+  padding-left: 12px; margin: 0;
+}
+.context { max-width: 68ch; margin: 0; }
+
+/* Layout */
+.layout { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 32px; padding-block: 24px 64px; }
+@media (max-width: 900px) { .layout { grid-template-columns: minmax(0, 1fr); gap: 16px; } }
+.index { position: sticky; top: calc(env(safe-area-inset-top, 0px) + 70px); align-self: start; display: grid; gap: 4px; }
+@media (max-width: 900px) { .index { position: static; } }
+.index a {
+  display: grid; grid-template-columns: auto 1fr; gap: 10px; align-items: baseline;
+  text-decoration: none; color: var(--fg); padding: 6px 8px; border-radius: 6px; font-size: 14px;
+}
+.index a:hover { background: var(--sunken); }
+.dot { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--muted); display: inline-block; transform: translateY(-1px); }
+.dot[data-status="decided"] { background: var(--accent); border-color: var(--accent); }
+.dot[data-status="deferred"] { background: var(--rec); border-color: var(--rec); }
+
+.decisions { display: grid; gap: 28px; min-width: 0; }
+.decision {
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: clamp(16px, 3vw, 28px); display: grid; gap: 22px; min-width: 0;
+  scroll-margin-top: calc(env(safe-area-inset-top, 0px) + 72px);
+}
+.d-head { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: baseline; }
+.d-head h2 { font-size: clamp(20px, 2.6vw, 25px); font-weight: 600; flex: 1 1 280px; min-width: 0; }
+.chip {
+  font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase;
+  padding: 3px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap;
+}
+.chip[data-status="decided"] { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.chip[data-status="deferred"] { color: var(--rec); border-color: var(--rec); background: var(--rec-soft); }
+.question { font-size: 17px; font-weight: 600; margin: 0; max-width: 68ch; }
+.summary { margin: 0; max-width: 68ch; }
+.section { display: grid; gap: 10px; min-width: 0; }
+.section > h3 { font-family: var(--font-mono); font-size: 11px; font-weight: 500; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.lean { margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--rec-soft); color: var(--fg); font-size: 14px; max-width: 74ch; }
+.lean strong { color: var(--rec); }
+
+/* Options */
+.options { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+.option {
+  display: grid; gap: 8px; align-content: start; cursor: pointer;
+  border: 1px solid var(--line); border-radius: 8px; padding: 14px; background: var(--surface);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.option:hover { border-color: var(--accent); }
+.option:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
+.option-top { display: flex; gap: 10px; align-items: flex-start; }
+.option-top input { margin-top: 4px; accent-color: var(--accent); flex: none; }
+.option-label { font-weight: 600; }
+.option-summary { margin: 0; font-size: 14px; color: var(--muted); }
+.badge {
+  font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase;
+  color: var(--rec); background: var(--rec-soft); border-radius: 4px; padding: 2px 6px; white-space: nowrap; margin-left: auto;
+}
+.pc { display: grid; gap: 4px; font-size: 13px; margin: 0; padding: 0; list-style: none; }
+.pc li { display: grid; grid-template-columns: 14px 1fr; gap: 6px; }
+.pc li::before { font-family: var(--font-mono); font-weight: 700; }
+.pc .pro::before { content: "+"; color: var(--sev-low); }
+.pc .con::before { content: "−"; color: var(--sev-high); }
+.option-extra { display: flex; flex-wrap: wrap; gap: 8px 12px; }
+.option-extra .option { padding: 10px 12px; flex: 1 1 220px; }
+.other-input {
+  font: inherit; font-size: 14px; width: 100%; padding: 6px 8px; border-radius: 6px;
+  border: 1px solid var(--line); background: var(--bg); color: var(--fg);
+}
+
+/* Evidence */
+.evidence { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px; }
+.table-scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { text-align: left; vertical-align: top; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+tr:last-child td, tr:last-child th { border-bottom: 0; }
+thead th { background: var(--sunken); font-weight: 600; white-space: nowrap; }
+tbody th { font-weight: 600; color: var(--muted); white-space: nowrap; }
+td.sel, th.sel { background: var(--accent-soft); }
+.risks, .examples { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.risk {
+  display: grid; gap: 4px; padding: 10px 12px; border-radius: 8px; background: var(--sunken);
+  border-left: 4px solid var(--sev-med); font-size: 14px;
+}
+.risk[data-sev="low"] { border-left-color: var(--sev-low); }
+.risk[data-sev="high"] { border-left-color: var(--sev-high); }
+.risk-top { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: baseline; }
+.sev { font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--sev-med); }
+.risk[data-sev="low"] .sev { color: var(--sev-low); }
+.risk[data-sev="high"] .sev { color: var(--sev-high); }
+.risk-mit { color: var(--muted); font-size: 13px; }
+.applies { font-size: 12px; color: var(--muted); }
+.example { padding: 10px 12px; border-radius: 8px; background: var(--sunken); font-size: 14px; display: grid; gap: 2px; }
+.example-title { font-weight: 600; }
+
+/* Your call */
+.notes {
+  font: inherit; font-size: 14px; width: 100%; min-height: 84px; resize: vertical;
+  padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--fg);
+}
+
+/* Hand-back */
+.handback { display: grid; gap: 12px; padding: clamp(16px, 3vw, 28px); background: var(--surface); border: 1px solid var(--accent); border-radius: var(--radius); scroll-margin-top: calc(env(safe-area-inset-top, 0px) + 72px); }
+.handback h2 { font-size: 22px; }
+.handback p { margin: 0; max-width: 68ch; }
+.handback-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.export {
+  font-family: var(--font-mono); font-size: 12px; width: 100%; min-height: 220px; resize: vertical;
+  padding: 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--sunken); color: var(--fg);
+}
+.toast { font-size: 13px; color: var(--accent); min-height: 1.4em; }
+details.restore summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+details.restore textarea { margin-top: 8px; min-height: 100px; }
+.confirm-row { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; scroll-behavior: auto !important; } }
+</style>
+
+<div class="bar">
+  <div class="wrap gutter bar-inner">
+    <div class="bar-title" id="bar-title"></div>
+    <div class="progress"><div class="meter" aria-hidden="true"><span id="meter"></span></div><span id="progress-text"></span></div>
+    <span class="saved" id="saved" aria-live="polite"></span>
+    <button class="btn btn-primary" id="copy-top" type="button">Copy for Claude</button>
+  </div>
+</div>
+
+<header class="wrap gutter intro">
+  <div class="eyebrow" id="eyebrow"></div>
+  <h1 id="title"></h1>
+  <p class="prompt" id="prompt"></p>
+  <p class="context" id="context"></p>
+</header>
+
+<main class="wrap gutter layout">
+  <nav class="index" id="index" aria-label="Decisions"></nav>
+  <div class="decisions" id="decisions">
+    <section class="handback" id="handback" aria-labelledby="handback-h">
+      <h2 id="handback-h">Send your answers to Claude</h2>
+      <p>Your answers save in this browser as you go. When you're done, copy them and paste them into your Claude session. Claude reads the JSON block at the end.</p>
+      <div class="handback-actions">
+        <button class="btn btn-primary" id="copy-bottom" type="button">Copy for Claude</button>
+        <span class="confirm-row" id="clear-row"></span>
+      </div>
+      <div class="toast" id="toast" role="status"></div>
+      <label class="eyebrow" for="export">What gets copied</label>
+      <textarea class="export" id="export" readonly></textarea>
+      <details class="restore">
+        <summary>Restore answers from a copied block</summary>
+        <label class="eyebrow" for="restore-input">Paste a block copied from this sheet</label>
+        <textarea class="export" id="restore-input" placeholder="Paste here. Answers load automatically."></textarea>
+      </details>
+    </section>
+  </div>
+</main>
+
+<script id="decide-data" type="application/json">{"id": "2026-12-23-windbreak-scope", "title": "Windbreak scope calls", "prompt": "I'd like to see a scope-slider document describing what we might aspire to accomplish with it and what is a reasonable MVP. Build a decide sheet for me in that repo.", "context": "Seven choices that set what windbreak becomes. The evidence behind them is in the scope slider next to this sheet (plan/2026-12-23_SCOPE_SLIDER.md). Nothing here turns on live trading, spends money or closes an issue: each of those would still need its own yes. Build sizes and dollar outcomes are estimates.", "created": "2026-12-23", "decisions": [{"id": "mvp-stop", "title": "Where the MVP stops", "question": "Which stop on the slider is the first version we call done?", "summary": "Today the project is below Stop 1: it can't place a real order, and a $100 account can't place a paper one. This choice sets what gets built, what gets parked and which issues matter. The other six follow from it.", "options": [{"id": "stop-1", "label": "Stop 1: notebook", "summary": "Real AI forecasts on live markets, scored against the price. No betting.", "pros": ["Cheapest way to see if there's any edge", "Useful alone"], "cons": ["Doesn't touch the savings story"]}, {"id": "stop-2", "label": "Stop 2: paper plan", "summary": "The full story in pretend money: paydays, bets, payouts, reinvestment.", "pros": ["Tells the whole story", "Nothing at risk but the AI bill"], "cons": ["Paper fills flatter a bot", "Leaves the real question open"]}, {"id": "stop-3", "label": "Stop 3: $200 pocket", "summary": "Stop 2 plus real orders for the owner only, capped at $200 for life.", "pros": ["Real answers on fees, spreads and missed orders", "Loss is capped by the deposit"], "cons": ["The $200 may be lost", "Needs order placement built"]}, {"id": "stop-4", "label": "Stop 4: set and forget", "summary": "The full household product, with a rising cap and simple setup.", "pros": ["Matches the story most closely"], "cons": ["Raises the stakes before the evidence exists", "Largest build"]}], "recommended": "stop-3", "recommendation_reason": "It's the smallest version that carries the story and tests it with real money. Stops 1 and 2 come first inside it, so a clear \"no edge\" can still end the project cheaply.", "tradeoffs": [{"dimension": "What the user has at the end", "values": {"stop-1": "A weekly scorecard", "stop-2": "A pretend savings plan", "stop-3": "A real, tiny savings plan", "stop-4": "A product to live with"}}, {"dimension": "What it proves", "values": {"stop-1": "Whether the AI out-forecasts the price", "stop-2": "Whether bets would have paid", "stop-3": "Whether they really do, in small size", "stop-4": "Little more than Stop 3 at first"}}, {"dimension": "Real money at risk", "values": {"stop-1": "None", "stop-2": "None", "stop-3": "Up to $200", "stop-4": "Grows with the cap"}}, {"dimension": "Fit with the story", "values": {"stop-1": "Low", "stop-2": "Medium", "stop-3": "High, for one person", "stop-4": "Highest"}}], "costs": [{"item": "Build (pull requests, total)", "values": {"stop-1": "8 to 12", "stop-2": "18 to 26", "stop-3": "26 to 38", "stop-4": "41 to 63"}}, {"item": "Running cost", "values": {"stop-1": "$10 to $30 a month for AI", "stop-2": "Same", "stop-3": "Same, plus the $200", "stop-4": "Same or more"}}, {"item": "Shortest wait for evidence", "values": {"stop-1": "About 1 month", "stop-2": "About 2 months", "stop-3": "About 8 months", "stop-4": "About 20 months"}}, {"item": "Changing your mind later", "values": {"stop-1": "Easy", "stop-2": "Easy", "stop-3": "Easy, less any losses", "stop-4": "Harder once habits and money are in it"}}], "risks": [{"risk": "The AI has no edge after fees, as most public trials found", "severity": "high", "mitigation": "Score every forecast against the price from day one, and be willing to stop at Stop 2"}, {"risk": "Good paper results that real orders don't repeat", "severity": "medium", "mitigation": "Run paper beside real money and compare fills", "options": ["stop-2"]}, {"risk": "A lucky early run tempts a bigger pocket", "severity": "high", "mitigation": "Judge results with the three best wins removed", "options": ["stop-3", "stop-4"]}], "examples": [{"title": "A $200 live Kalshi account run by AI, 2026", "detail": "Grew to $361 in 45 days. About 65% of the profit was still on paper, three markets made the difference, and the authors warn it isn't proof.", "url": "https://arxiv.org/pdf/2607.06166"}, {"title": "Prediction Arena, 2026", "detail": "Six AI models with $10,000 of real money each. All lost 16% to 31% on Kalshi in 57 days.", "url": "https://arxiv.org/abs/2604.07355"}]}, {"id": "paycheck-split", "title": "How each $100 is split", "question": "How much of each paycheck should the bot be allowed to use?", "summary": "The story puts all $100 into the bot. The evidence doesn't support doing that with a cash-strapped person's savings. The split shapes the statement, the cap and what we can honestly say. On paper it costs nothing to change.", "options": [{"id": "all-bot", "label": "$100 to the bot", "summary": "The story as written.", "pros": ["Biggest upside", "Pocket outgrows the AI bill soonest"], "cons": ["The user's whole savings can be lost"]}, {"id": "ninety-ten", "label": "$90 saved, $10 bot", "summary": "Most goes to ordinary savings. The bot gets a pocket that can go to zero.", "pros": ["A total loss still leaves about $2,390 of $2,600", "Honest to describe"], "cons": ["Too small to pay its own AI bill"]}, {"id": "user-picks", "label": "User picks, up to $20", "summary": "A dial from $0 to $20 of each $100, starting at $10.", "pros": ["Respects the user's choice", "Room for a bigger pocket"], "cons": ["One more decision for someone who wants none"]}, {"id": "interest-only", "label": "Only the interest", "summary": "Save all $100. The bot plays with the interest earned.", "pros": ["Savings are never at risk"], "cons": ["About $56 in the first year, too little to trade with"]}], "recommended": "ninety-ten", "recommendation_reason": "It keeps the savings promise true whatever the bot does. The share can rise when results earn it.", "tradeoffs": [{"dimension": "Year one if the pocket is lost (before the AI bill)", "values": {"all-bot": "$0 left", "ninety-ten": "About $2,390 left", "user-picks": "$2,125 to $2,656 left", "interest-only": "$2,600 left"}}, {"dimension": "Year one if the pocket gains 30% (before the AI bill)", "values": {"all-bot": "$3,380", "ninety-ten": "About $2,730", "user-picks": "$2,656 to $2,800", "interest-only": "About $2,670"}}, {"dimension": "Plain savings at 4.2%, for comparison", "values": {"all-bot": "$2,656", "ninety-ten": "$2,656", "user-picks": "$2,656", "interest-only": "$2,656"}}, {"dimension": "Can we say it honestly?", "values": {"all-bot": "Not as \"savings\"", "ninety-ten": "Yes: savings with a side bet", "user-picks": "Yes, with a warning on the dial", "interest-only": "Yes"}}], "costs": [{"item": "Build", "values": {"all-bot": "None extra", "ninety-ten": "Small", "user-picks": "Small, plus a setting", "interest-only": "Medium: needs the savings balance"}}, {"item": "Running cost", "values": {"all-bot": "Same AI bill", "ninety-ten": "Same AI bill", "user-picks": "Same AI bill", "interest-only": "Same AI bill, bigger than the pocket"}}, {"item": "Complexity for the user", "values": {"all-bot": "Lowest", "ninety-ten": "Low", "user-picks": "One choice", "interest-only": "Low"}}, {"item": "Changing your mind later", "values": {"all-bot": "Easy to change, losses stay lost", "ninety-ten": "Easy", "user-picks": "Easy", "interest-only": "Easy"}}], "risks": [{"risk": "Someone short of cash loses money they needed", "severity": "high", "mitigation": "Keep the pocket small, and suggest an emergency fund first", "options": ["all-bot"]}, {"risk": "Reads as investment advice when others use it", "severity": "medium", "mitigation": "Ask a lawyer before Stop 5"}], "examples": [{"title": "Average results on Kalshi through April 2025", "detail": "The average contract bought at the listed price lost about 31% after fees.", "url": "https://www2.gwu.edu/~forcpgm/2026-001.pdf"}, {"title": "Core and satellite investing", "detail": "A common approach: most money in something dull, a small slice in something risky."}]}, {"id": "real-money-gate", "title": "What unlocks real money", "question": "What has to be true before the first real dollar goes in?", "summary": "Only matters if you pick Stop 3 or 4. Today's rule asks for 300 settled forecasts, 100 separate events, a statistical win and 90 profitable paper days, all to risk $100. Nothing in the program ever checks it.", "options": [{"id": "keep-gate", "label": "Keep today's gate", "summary": "300 settled forecasts, 100 events, a statistical win, 90 paper days in profit.", "pros": ["Strong evidence before any loss"], "cons": ["Costs more in time and AI than the money it protects", "May never pass"]}, {"id": "short-gate", "label": "Short gate, your switch", "summary": "30 untouched days with a payday and a payout, 100 scored forecasts, AI plus price at least as good as price. Then you decide.", "pros": ["Proves it runs before it spends", "You stay in charge"], "cons": ["Too few results to prove an edge"]}, {"id": "now", "label": "As soon as orders work", "summary": "Skip the wait and learn with real money, still capped at $200.", "pros": ["Fastest answers"], "cons": ["Real losses from ordinary bugs", "No baseline to compare with"]}], "recommended": "short-gate", "recommendation_reason": "With the loss capped at $200, the first thing to prove is that the bot survives a month alone. Proof of an edge should guard raising the cap.", "tradeoffs": [{"dimension": "Protects against bugs", "values": {"keep-gate": "Yes", "short-gate": "Yes", "now": "Little"}}, {"dimension": "Proves an edge first", "values": {"keep-gate": "Partly", "short-gate": "No", "now": "No"}}, {"dimension": "Most that can be lost", "values": {"keep-gate": "$100 cap today", "short-gate": "$200", "now": "$200"}}], "costs": [{"item": "Build", "values": {"keep-gate": "Large: the gate isn't connected", "short-gate": "Small", "now": "None"}}, {"item": "AI bill before the first real bet", "values": {"keep-gate": "Perhaps $75 to $900", "short-gate": "Perhaps $25 to $60", "now": "Close to zero"}}, {"item": "Complexity", "values": {"keep-gate": "High", "short-gate": "Low", "now": "Lowest"}}, {"item": "Changing your mind later", "values": {"keep-gate": "Easy", "short-gate": "Easy", "now": "Any losses stay lost"}}], "risks": [{"risk": "A pass is read as proof the bot works", "severity": "medium", "mitigation": "Name it \"ready to try\", not \"proven\"", "options": ["short-gate"]}, {"risk": "The project stalls in paper for good", "severity": "medium", "options": ["keep-gate"]}, {"risk": "A bug places wrong or repeated orders", "severity": "high", "mitigation": "$10 per bet, limit orders only, one off switch", "options": ["now"]}], "examples": [{"title": "FutureSearch's Kalshi accounts", "detail": "Ran on paper from February 2026, then opened a real account in June. Self-reported.", "url": "https://markets.futuresearch.ai/"}, {"title": "Luck takes a long time to rule out", "detail": "At 45 cents a contract, a 5-cent edge needs roughly 400 independent bets to stand out."}]}, {"id": "safety-machinery", "title": "How much safety machinery", "question": "What do we do with the risk code that's already built?", "summary": "About 7,500 lines cover the risk kernel, order gateway, ledger, preflight and drills. Some protects the money. Some guards against rare software faults at a scale you don't have. As built, a payday deposit or a winning payout shuts the bot down.", "options": [{"id": "keep-all", "label": "Keep all of it", "summary": "Fix the parts that block the story, leave the rest running.", "pros": ["Nothing thrown away", "Strongest guard against bugs"], "cons": ["Every new feature must pass through all of it"]}, {"id": "trim", "label": "Trim to money rules", "summary": "Keep about eight rules that limit loss. Park the rest, untouched, until other people use it.", "pros": ["Faster to build on", "Easy to explain"], "cons": ["Some fine work sits unused"]}, {"id": "start-over", "label": "Start fresh", "summary": "A small new program that borrows pieces of this one.", "pros": ["Cleanest result"], "cons": ["Loses tested code for prices, fees and orders", "Slowest first month"]}], "recommended": "trim", "recommendation_reason": "Caps, limit orders, fresh prices, a key that can't withdraw, an AI budget and a kill switch do most of the protecting. The rest earns its place at Stop 5.", "tradeoffs": [{"dimension": "Limits the user's loss", "values": {"keep-all": "Yes", "trim": "Yes", "start-over": "Yes, once rebuilt"}}, {"dimension": "Survives odd software faults", "values": {"keep-all": "Best", "trim": "Good", "start-over": "Unknown at first"}}, {"dimension": "Speed of later work", "values": {"keep-all": "Slow", "trim": "Good", "start-over": "Good after a slow start"}}], "costs": [{"item": "Build", "values": {"keep-all": "4 to 6 PRs to unblock the story", "trim": "5 to 8 PRs", "start-over": "20 or more PRs"}}, {"item": "Running cost", "values": {"keep-all": "Four processes", "trim": "One or two", "start-over": "One"}}, {"item": "Complexity", "values": {"keep-all": "High", "trim": "Medium", "start-over": "Low"}}, {"item": "Changing your mind later", "values": {"keep-all": "Easy", "trim": "Easy: the code stays in place", "start-over": "Hard"}}], "risks": [{"risk": "Something parked turns out to matter", "severity": "medium", "mitigation": "Park rather than delete, and list what's off", "options": ["trim"]}, {"risk": "Work keeps going into guards instead of forecasts", "severity": "high", "options": ["keep-all"]}, {"risk": "Old bugs come back", "severity": "medium", "mitigation": "Bring the tests across first", "options": ["start-over"]}], "examples": [{"title": "windbreak itself", "detail": "On simulated money, a $100 deposit halted the bot on the next beat and set off the kill switch two beats later."}, {"title": "Knight Capital, 2012", "detail": "Lost over $400 million in under an hour from a bad software release. The case for a hard cap and a working off switch."}]}, {"id": "forecast-engine", "title": "Who does the forecasting", "question": "Build our own AI research, buy it, or test both?", "summary": "The current research steps are templates, so they need replacing whichever way you go. Two finished pull requests (#566, #567) connect FutureSearch, but its listed price has risen well past the plan those were built on.", "options": [{"id": "own", "label": "Our own AI", "summary": "Claude and GPT models that search the web, argue both sides and give a probability.", "pros": ["We control cost and method", "Fixes the half-built steps for real"], "cons": ["No track record yet", "Ours to keep good"]}, {"id": "hosted", "label": "FutureSearch", "summary": "Pay per forecast through the connection already built.", "pros": ["Best public results of any option here, though self-reported", "Quickest to switch on"], "cons": ["$0.25 to $3 each, more for high effort", "Hard to check for drift (#563)"]}, {"id": "both", "label": "Own, then compare", "summary": "Build ours first. Then buy about 50 FutureSearch forecasts on the same questions and keep the winner.", "pros": ["A fair test on our own markets", "One bill at a time"], "cons": ["Slower final answer", "Extra spending for the test"]}], "recommended": "both", "recommendation_reason": "Ours should cost less per forecast, which decides whether a small pocket can ever work. The test tells us what we give up. The purchase would need its own yes.", "tradeoffs": [{"dimension": "Evidence it works", "values": {"own": "None yet", "hosted": "Vendor's own accounts and benchmarks", "both": "We'd make our own"}}, {"dimension": "Cost per forecast", "values": {"own": "Perhaps $0.15 to $0.50 (estimate)", "hosted": "$0.25 to $3 low effort, $2 to $5 high (listed)", "both": "Ours, plus one test"}}, {"dimension": "Depends on one company", "values": {"own": "No, models can be swapped", "hosted": "Yes", "both": "No"}}], "costs": [{"item": "Build", "values": {"own": "4 to 6 PRs", "hosted": "2 open PRs, plus about 3 more", "both": "6 to 9 PRs"}}, {"item": "100 forecasts a month", "values": {"own": "$15 to $50 (estimate)", "hosted": "$25 to $300 at low effort", "both": "$15 to $50, plus $13 to $150 once"}}, {"item": "Complexity", "values": {"own": "Medium", "hosted": "Low", "both": "Medium"}}, {"item": "Changing your mind later", "values": {"own": "Easy", "hosted": "Easy", "both": "Easy"}}], "risks": [{"risk": "Our own forecasts are worse than the price", "severity": "high", "mitigation": "Blend with the price, trusting the price more to begin with", "options": ["own", "both"]}, {"risk": "The vendor's price or model changes under us", "severity": "medium", "mitigation": "Keep a hard monthly limit", "options": ["hosted"]}], "examples": [{"title": "AIA Forecaster, Bridgewater, 2025", "detail": "On busy markets the AI alone trailed the price. One third AI and two thirds price beat both.", "url": "https://arxiv.org/html/2511.07678v1"}, {"title": "FutureSearch pricing", "detail": "Read Dec 23, 2026.", "url": "https://futuresearch.ai/pricing"}]}, {"id": "ai-bill", "title": "Who carries the AI bill", "question": "How do we count and limit the cost of forecasting?", "summary": "At $10 a paycheck, a pocket that gains 30% in its first year makes about $78. A $10 monthly AI bill costs $120. Today's default would allow $20 a day. This sets the hard limit and whether results are shown before or after the bill.", "options": [{"id": "pocket-pays", "label": "The pocket pays", "summary": "The AI bill comes out of the bot's own money, as it would for a real user.", "pros": ["The most honest result"], "cons": ["Drains a small pocket within months"]}, {"id": "project-pays", "label": "Project cost, $30 cap", "summary": "Counted as development cost, stopped at $30 a month, and printed beside every result.", "pros": ["Lets us learn whether there's an edge", "Keeps the cost in plain sight"], "cons": ["Results look better than a user would get"]}, {"id": "bigger-budget", "label": "Project cost, $100 cap", "summary": "The same, with more forecasts each month.", "pros": ["Evidence arrives about three times sooner"], "cons": ["Up to $1,200 a year to test a $200 pocket"]}], "recommended": "project-pays", "recommendation_reason": "The first question is whether an edge exists. Showing results both before and after the bill keeps that honest.", "tradeoffs": [{"dimension": "Forecasts a month at $0.25 to $0.50 each", "values": {"pocket-pays": "Whatever the pocket affords", "project-pays": "60 to 120", "bigger-budget": "200 to 400"}}, {"dimension": "Time to 100 scored forecasts", "values": {"pocket-pays": "Many months", "project-pays": "About 2 months", "bigger-budget": "About 1 month"}}, {"dimension": "Shows what a real user would get", "values": {"pocket-pays": "Yes", "project-pays": "Yes, on the \"after AI\" line", "bigger-budget": "Yes, on the \"after AI\" line"}}], "costs": [{"item": "Most it can cost in a year", "values": {"pocket-pays": "The pocket", "project-pays": "$360", "bigger-budget": "$1,200"}}, {"item": "Build", "values": {"pocket-pays": "Small", "project-pays": "Small", "bigger-budget": "Small"}}, {"item": "Complexity", "values": {"pocket-pays": "Low", "project-pays": "Low", "bigger-budget": "Low"}}, {"item": "Changing your mind later", "values": {"pocket-pays": "Easy", "project-pays": "Easy", "bigger-budget": "Easy, though spent money is spent"}}], "risks": [{"risk": "An edge that's real but too small to pay for its own research", "severity": "high", "mitigation": "Print the break-even pocket size on every statement"}, {"risk": "The bill passes the limit", "severity": "medium", "mitigation": "Set limits with the AI providers too, not only in our code"}], "examples": [{"title": "Break-even sizes", "detail": "A $10 monthly bill needs a $600 pocket earning 20% a year, or $1,200 earning 10%."}, {"title": "Today's defaults", "detail": "$3.00 booked per forecast and a $20 daily ceiling, about $7,300 a year, beside $2,600 of paychecks."}]}, {"id": "backlog", "title": "The 155 open issues", "question": "What happens to the backlog once the scope is set?", "summary": "90 of the 155 are findings filed by automatic scans, mostly test coverage, speed and complexity. Many polish code this plan would park, and a drain started now would spend its time there. No issue has been changed.", "options": [{"id": "close-scans", "label": "Close scans, keep rest", "summary": "Close scan findings on parked code as \"not now\", batch the others, pause new scans, rewrite the three epics.", "pros": ["The list matches the plan", "Agents work on what matters"], "cons": ["A few real findings wait longer"]}, {"id": "label", "label": "Label, close nothing", "summary": "Mark each issue MVP, later or parked. Agents only pick up MVP.", "pros": ["Nothing lost", "Easy to undo"], "cons": ["Still 155 open issues"]}, {"id": "drain-first", "label": "Drain it all first", "summary": "Clear the backlog, then change direction.", "pros": ["Clean slate"], "cons": ["Weeks of work on code we'd park"]}], "recommended": "close-scans", "recommendation_reason": "Closed issues can be reopened, and the scans can find these again when that code matters.", "tradeoffs": [{"dimension": "Open issues afterwards", "values": {"close-scans": "Roughly 60 to 70", "label": "155", "drain-first": "Near zero, later"}}, {"dimension": "Helps the MVP", "values": {"close-scans": "Yes", "label": "Yes", "drain-first": "Little"}}, {"dimension": "Chance of losing something useful", "values": {"close-scans": "Low", "label": "None", "drain-first": "None"}}], "costs": [{"item": "Work", "values": {"close-scans": "An hour or two of agent time", "label": "About the same", "drain-first": "Weeks"}}, {"item": "Running cost", "values": {"close-scans": "Lower: scans paused", "label": "Scans keep filing", "drain-first": "Highest"}}, {"item": "Complexity", "values": {"close-scans": "Low", "label": "Low", "drain-first": "High"}}, {"item": "Changing your mind later", "values": {"close-scans": "Easy: reopen", "label": "Easy", "drain-first": "The time is gone"}}], "risks": [{"risk": "A closed finding was a real bug", "severity": "low", "mitigation": "Read each title before closing, and keep any that name wrong behaviour", "options": ["close-scans"]}, {"risk": "Agents pick up parked work anyway", "severity": "medium", "mitigation": "Limit the drain to the MVP label", "options": ["label"]}], "examples": [{"title": "The scan findings today", "detail": "33 coverage, 20 speed, 12 complexity, 8 mutation, 8 types, 6 docs, 3 dependencies."}, {"title": "The issues that block the story", "detail": "#559 (eligibility), #560 (stale prices), #561 (missing rules text) and #542 (a ladder nothing calls)."}]}]}</script>
+<script>
+(function () {
+  "use strict";
+  var DATA = JSON.parse(document.getElementById("decide-data").textContent);
+  var KEY = "decide:" + DATA.id;
+  var DEFER = "__defer";
+  var OTHER = "__other";
+  var STATUS_LABEL = { open: "Open", decided: "Decided", deferred: "Later" };
+  var state = {};
+
+  function h(tag, attrs) {
+    var el = document.createElement(tag);
+    if (attrs) {
+      Object.keys(attrs).forEach(function (k) {
+        var v = attrs[k];
+        if (v === null || v === undefined || v === false) return;
+        if (k === "text") el.textContent = v;
+        else if (k === "class") el.className = v;
+        else if (k.slice(0, 2) === "on") el.addEventListener(k.slice(2), v);
+        else el.setAttribute(k, v === true ? "" : v);
+      });
+    }
+    for (var i = 2; i < arguments.length; i++) {
+      var c = arguments[i];
+      if (c === null || c === undefined || c === false) continue;
+      el.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
+    }
+    return el;
+  }
+
+  function answer(id) {
+    if (!state[id]) state[id] = { choice: [], other: "", notes: "" };
+    return state[id];
+  }
+  function statusOf(d) {
+    var a = answer(d.id);
+    if (a.choice.indexOf(DEFER) !== -1) return "deferred";
+    var real = a.choice.filter(function (c) { return c !== OTHER || a.other.trim(); });
+    return real.length ? "decided" : "open";
+  }
+
+  function load() {
+    try {
+      var raw = window.localStorage.getItem(KEY);
+      if (raw) state = JSON.parse(raw) || {};
+    } catch (e) { state = {}; }
+  }
+  var savedTimer = null;
+  function save() {
+    var el = document.getElementById("saved");
+    try {
+      window.localStorage.setItem(KEY, JSON.stringify(state));
+      el.textContent = "Saved in this browser";
+    } catch (e) {
+      el.textContent = "Not saved: copy before closing";
+    }
+    clearTimeout(savedTimer);
+    savedTimer = setTimeout(function () { el.textContent = ""; }, 2500);
+  }
+
+  function optionLabel(d, id) {
+    if (id === DEFER) return "Decide later";
+    if (id === OTHER) return "Other";
+    var o = d.options.find(function (x) { return x.id === id; });
+    return o ? o.label : id;
+  }
+
+  function exportText() {
+    var lines = ["<!-- decide-answers sheet=" + DATA.id + " -->", "# Decisions: " + DATA.title, ""];
+    var out = [];
+    DATA.decisions.forEach(function (d, i) {
+      var a = answer(d.id);
+      var picks = a.choice.map(function (c) {
+        return c === OTHER ? "Other: " + (a.other.trim() || "(blank)") : optionLabel(d, c);
+      });
+      lines.push((i + 1) + ". **" + d.title + "** (`" + d.id + "`): " + (picks.length ? picks.join("; ") : "no answer"));
+      if (a.notes.trim()) lines.push("   - Notes: " + a.notes.trim().replace(/\n+/g, " / "));
+      out.push({ id: d.id, status: statusOf(d), choice: a.choice.slice(), other: a.other.trim(), notes: a.notes.trim() });
+    });
+    lines.push("", "```json", JSON.stringify({ sheet: DATA.id, answers: out }, null, 2), "```");
+    return lines.join("\n");
+  }
+
+  function refresh() {
+    var done = 0;
+    DATA.decisions.forEach(function (d) {
+      var st = statusOf(d);
+      if (st !== "open") done++;
+      var chip = document.getElementById("chip-" + d.id);
+      chip.dataset.status = st;
+      chip.textContent = STATUS_LABEL[st];
+      document.getElementById("dot-" + d.id).dataset.status = st;
+      var a = answer(d.id);
+      document.querySelectorAll('[data-col^="' + d.id + '::"]').forEach(function (cell) {
+        var col = cell.getAttribute("data-col").split("::")[1];
+        cell.classList.toggle("sel", a.choice.indexOf(col) !== -1);
+      });
+    });
+    var n = DATA.decisions.length;
+    document.getElementById("meter").style.width = (n ? (done / n) * 100 : 0) + "%";
+    document.getElementById("progress-text").textContent = done + " of " + n + " answered";
+    document.getElementById("export").value = exportText();
+  }
+
+  function onChoice(d, value, checked, multi) {
+    var a = answer(d.id);
+    if (!multi) {
+      a.choice = checked ? [value] : [];
+    } else if (value === DEFER) {
+      a.choice = checked ? [DEFER] : [];
+      if (checked) {
+        document.querySelectorAll('input[name="choice-' + d.id + '"]').forEach(function (box) {
+          if (box.value !== DEFER) box.checked = false;
+        });
+      }
+    } else {
+      a.choice = a.choice.filter(function (c) { return c !== DEFER && c !== value; });
+      if (checked) a.choice.push(value);
+      var deferBox = document.getElementById("opt-" + d.id + "-" + DEFER);
+      if (deferBox) deferBox.checked = false;
+    }
+    save();
+    refresh();
+  }
+
+  function choiceInput(d, value, multi) {
+    var a = answer(d.id);
+    return h("input", {
+      type: multi ? "checkbox" : "radio", name: "choice-" + d.id, value: value,
+      id: "opt-" + d.id + "-" + value, checked: a.choice.indexOf(value) !== -1,
+      onchange: function (e) { onChoice(d, value, e.target.checked, multi); }
+    });
+  }
+
+  function matrix(d, rows, rowKey) {
+    if (!rows || !rows.length) return null;
+    var head = h("tr", null, h("th", { scope: "col" }));
+    d.options.forEach(function (o) {
+      head.appendChild(h("th", { scope: "col", "data-col": d.id + "::" + o.id, text: o.label }));
+    });
+    var body = h("tbody");
+    rows.forEach(function (r) {
+      var tr = h("tr", null, h("th", { scope: "row", text: r[rowKey] }));
+      d.options.forEach(function (o) {
+        tr.appendChild(h("td", { "data-col": d.id + "::" + o.id, text: (r.values && r.values[o.id]) || "–" }));
+      });
+      body.appendChild(tr);
+    });
+    return h("div", { class: "table-scroll" }, h("table", null, h("thead", null, head), body));
+  }
+
+  function renderOptions(d, multi) {
+    var options = h("div", { class: "options" });
+    d.options.forEach(function (o) {
+      var pc = h("ul", { class: "pc" });
+      (o.pros || []).forEach(function (p) { pc.appendChild(h("li", { class: "pro", text: p })); });
+      (o.cons || []).forEach(function (c) { pc.appendChild(h("li", { class: "con", text: c })); });
+      options.appendChild(h("label", { class: "option", for: "opt-" + d.id + "-" + o.id },
+        h("div", { class: "option-top" }, choiceInput(d, o.id, multi),
+          h("span", { class: "option-label", text: o.label }),
+          d.recommended === o.id ? h("span", { class: "badge", text: "Claude's lean" }) : null),
+        o.summary ? h("p", { class: "option-summary", text: o.summary }) : null,
+        pc.childNodes.length ? pc : null));
+    });
+    return options;
+  }
+
+  function renderExtra(d, multi) {
+    var other = h("input", {
+      class: "other-input", type: "text", id: "other-" + d.id, value: answer(d.id).other,
+      placeholder: "Describe another approach", "aria-label": "Other approach for " + d.title,
+      oninput: function (e) {
+        answer(d.id).other = e.target.value;
+        var box = document.getElementById("opt-" + d.id + "-" + OTHER);
+        if (e.target.value.trim() && !box.checked) { box.checked = true; onChoice(d, OTHER, true, multi); return; }
+        save();
+        refresh();
+      }
+    });
+    return h("div", { class: "option-extra" },
+      h("label", { class: "option", for: "opt-" + d.id + "-" + OTHER },
+        h("div", { class: "option-top" }, choiceInput(d, OTHER, multi), h("span", { class: "option-label", text: "Something else" })),
+        other),
+      h("label", { class: "option", for: "opt-" + d.id + "-" + DEFER },
+        h("div", { class: "option-top" }, choiceInput(d, DEFER, multi), h("span", { class: "option-label", text: "Decide later" })),
+        h("p", { class: "option-summary", text: "Park it. Claude won't build on an answer here." })));
+  }
+
+  function renderEvidence(d) {
+    var evidence = h("div", { class: "evidence" });
+    var tr = matrix(d, d.tradeoffs, "dimension");
+    if (tr) evidence.appendChild(h("div", { class: "section" }, h("h3", { text: "Trade-offs" }), tr));
+    var co = matrix(d, d.costs, "item");
+    if (co) evidence.appendChild(h("div", { class: "section" }, h("h3", { text: "Costs" }), co));
+    if (d.risks && d.risks.length) {
+      var rl = h("ul", { class: "risks" });
+      d.risks.forEach(function (r) {
+        var sev = r.severity || "medium";
+        var applies = (r.options || []).map(function (id) { return optionLabel(d, id); }).join(", ");
+        rl.appendChild(h("li", { class: "risk", "data-sev": sev },
+          h("div", { class: "risk-top" }, h("span", { class: "sev", text: sev + " risk" }), h("span", { text: r.risk })),
+          r.mitigation ? h("span", { class: "risk-mit", text: "Mitigation: " + r.mitigation }) : null,
+          applies ? h("span", { class: "applies", text: "Applies to: " + applies }) : null));
+      });
+      evidence.appendChild(h("div", { class: "section" }, h("h3", { text: "Risks" }), rl));
+    }
+    if (d.examples && d.examples.length) {
+      var el = h("ul", { class: "examples" });
+      d.examples.forEach(function (x) {
+        var title = x.url && /^https:\/\//.test(x.url)
+          ? h("a", { class: "example-title", href: x.url, target: "_blank", rel: "noopener noreferrer", text: x.title })
+          : h("span", { class: "example-title", text: x.title });
+        el.appendChild(h("li", { class: "example" }, title, x.detail ? h("span", { text: x.detail }) : null));
+      });
+      evidence.appendChild(h("div", { class: "section" }, h("h3", { text: "Examples" }), el));
+    }
+    return evidence.childNodes.length ? evidence : null;
+  }
+
+  function renderDecision(d, i) {
+    var multi = !!d.multi;
+    var notes = h("textarea", {
+      class: "notes", id: "notes-" + d.id, placeholder: "Constraints, conditions, what would change your mind…",
+      oninput: function (e) { answer(d.id).notes = e.target.value; save(); refresh(); }
+    });
+    notes.value = answer(d.id).notes;
+    var lean = d.recommended && d.recommendation_reason
+      ? h("p", { class: "lean" }, h("strong", { text: "Claude's lean: " + optionLabel(d, d.recommended) + ". " }), d.recommendation_reason)
+      : null;
+    return h("article", { class: "decision", id: "d-" + d.id, "aria-labelledby": "h-" + d.id },
+      h("div", { class: "d-head" },
+        h("span", { class: "eyebrow", text: "D-" + String(i + 1).padStart(2, "0") }),
+        h("h2", { id: "h-" + d.id, text: d.title }),
+        h("span", { class: "chip", id: "chip-" + d.id })),
+      d.question ? h("p", { class: "question", text: d.question }) : null,
+      d.summary ? h("p", { class: "summary", text: d.summary }) : null,
+      h("div", { class: "section" },
+        h("h3", { text: multi ? "Choices · pick any" : "Choices · pick one" }),
+        lean, renderOptions(d, multi), renderExtra(d, multi)),
+      renderEvidence(d),
+      h("div", { class: "section" }, h("h3", null, h("label", { for: "notes-" + d.id, text: "Notes" })), notes));
+  }
+
+  function flash(msg) {
+    var t = document.getElementById("toast");
+    t.textContent = msg;
+    setTimeout(function () { if (t.textContent === msg) t.textContent = ""; }, 5000);
+  }
+  function selectExport(msg) {
+    var box = document.getElementById("export");
+    box.scrollIntoView({ block: "center" });
+    box.focus();
+    box.select();
+    flash(msg);
+  }
+  function copy() {
+    var text = exportText();
+    document.getElementById("export").value = text;
+    var p = null;
+    try { p = navigator.clipboard && navigator.clipboard.writeText(text); } catch (e) { p = null; }
+    if (!p) { selectExport("Copying isn't available here. The text is selected: press Ctrl+C or ⌘C."); return; }
+    p.then(function () { flash("Copied. Paste it into your Claude session."); },
+      function () { selectExport("Copying was blocked. The text is selected: press Ctrl+C or ⌘C."); });
+  }
+
+  function restore(text) {
+    var m = text.match(/```json\s*([\s\S]*?)```/);
+    var parsed;
+    try { parsed = JSON.parse(m ? m[1] : text); } catch (e) { return; }
+    if (!parsed || parsed.sheet !== DATA.id) { flash("That block is from a different sheet."); return; }
+    state = {};
+    (parsed.answers || []).forEach(function (a) {
+      state[a.id] = { choice: a.choice || [], other: a.other || "", notes: a.notes || "" };
+    });
+    save();
+    renderAll();
+    flash("Answers restored.");
+  }
+
+  function wireClear() {
+    var row = document.getElementById("clear-row");
+    function reset() {
+      row.textContent = "";
+      row.appendChild(h("button", { class: "btn btn-quiet", type: "button", onclick: ask }, "Clear answers"));
+    }
+    function ask() {
+      row.textContent = "";
+      row.appendChild(h("span", { class: "applies", text: "Clear every answer and note?" }));
+      row.appendChild(h("button", { class: "btn", type: "button", onclick: function () {
+        state = {};
+        try { window.localStorage.removeItem(KEY); } catch (e) { /* storage unavailable */ }
+        renderAll();
+        reset();
+        flash("Answers cleared.");
+      } }, "Clear"));
+      row.appendChild(h("button", { class: "btn btn-quiet", type: "button", onclick: reset }, "Cancel"));
+    }
+    reset();
+  }
+
+  function renderAll() {
+    var list = document.getElementById("decisions");
+    var hand = document.getElementById("handback");
+    var index = document.getElementById("index");
+    list.querySelectorAll("article.decision").forEach(function (n) { n.remove(); });
+    index.textContent = "";
+    DATA.decisions.forEach(function (d, i) {
+      list.insertBefore(renderDecision(d, i), hand);
+      index.appendChild(h("a", { href: "#d-" + d.id }, h("span", { class: "dot", id: "dot-" + d.id }), h("span", { text: d.title })));
+    });
+    index.appendChild(h("a", { href: "#handback" }, h("span", { text: "→" }), h("span", { text: "Send to Claude" })));
+    refresh();
+  }
+
+  document.getElementById("bar-title").textContent = DATA.title;
+  document.getElementById("title").textContent = DATA.title;
+  document.getElementById("eyebrow").textContent =
+    "Decision sheet · " + DATA.decisions.length + " decisions" + (DATA.created ? " · " + DATA.created : "");
+  var promptEl = document.getElementById("prompt");
+  if (DATA.prompt) promptEl.textContent = "Prompt: " + DATA.prompt; else promptEl.hidden = true;
+  var ctxEl = document.getElementById("context");
+  if (DATA.context) ctxEl.textContent = DATA.context; else ctxEl.hidden = true;
+  document.getElementById("copy-top").addEventListener("click", copy);
+  document.getElementById("copy-bottom").addEventListener("click", copy);
+  document.getElementById("restore-input").addEventListener("input", function (e) { restore(e.target.value); });
+  wireClear();
+  load();
+  renderAll();
+})();
+</script>
