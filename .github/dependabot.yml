@@ -11,11 +11,12 @@ updates:
       - dependency-name: "*"
         update-types:
           - version-update:semver-major
+    # Group by name, not by update type: Dependabot can't rate a bump to a ">=" range,
+    # so an update-types group leaves those as separate PRs. Majors are ignored either way.
     groups:
       pip-minor-patch:
-        update-types:
-          - minor
-          - patch
+        patterns:
+          - "*"
   - package-ecosystem: docker
     directory: /
     schedule:
