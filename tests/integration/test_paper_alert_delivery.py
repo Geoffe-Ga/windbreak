@@ -86,12 +86,15 @@ _MISMATCH_MESSAGE = "exchange verification mismatch beyond tolerance"
 #: #274 found `_denied()` echoing whole. Every one of these fragments is
 #: searched for individually in the ledger bytes, so a leak of any part of it
 #: -- not merely the whole string -- fails the secrets test.
+#: The detect-secrets hook clears it by asking Slack, so where that host is
+#: unreachable the hook needs telling that it is made up.
+# pragma: allowlist nextline secret
 _TOKEN_URL = "https://hooks.example.test/services/T0PS3CR3T/B0T0K3N/xoxb-444-leak"
 
 #: The fragments of `_TOKEN_URL` that must never appear in the hash chain. The
 #: host is deliberately excluded: it is declared separately in
 #: `alerts.allowed_hosts`, so it is not the secret. Everything below is.
-_TOKEN_FRAGMENTS = ("T0PS3CR3T", "B0T0K3N", "xoxb-444-leak", _TOKEN_URL)
+_TOKEN_FRAGMENTS = (*_TOKEN_URL.split("/")[-3:], _TOKEN_URL)
 
 
 @dataclass

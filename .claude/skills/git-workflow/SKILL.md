@@ -52,8 +52,8 @@ gh label list
 Write the issue body to a file, then pass it to `gh`:
 
 ```bash
-mkdir -p plans/github-issues
-# Write body to .ralph/drafts/ISSUE_NNN_slug.md (git-ignored; mkdir -p it first)
+mkdir -p .ralph/drafts
+# Write body to .ralph/drafts/ISSUE_NNN_slug.md (git-ignored)
 gh issue create \
   --title "type(scope): Brief description" \
   --body-file .ralph/drafts/ISSUE_NNN_slug.md \
