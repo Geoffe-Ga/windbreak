@@ -82,6 +82,7 @@ from windbreak.order_gateway.reduce_only import (
 from windbreak.order_gateway.state_machine import OrderEvent, OrderState
 from windbreak.order_gateway.sweeper import RestingOrderMeta
 from windbreak.order_gateway.tokens import VerifyResult, verify_and_consume
+from windbreak.shutdown import StopEvent
 from windbreak.tokens.verify import InMemorySingleUseRegistry
 
 if TYPE_CHECKING:
@@ -1427,7 +1428,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     configure_logging(level=logging.INFO)
     verification_key = bytes.fromhex(os.environ[_KEY_ENV_VAR])
-    stop_event = threading.Event()
+    stop_event = StopEvent()
     _install_signal_handlers(stop_event)
     gateway = OrderGateway(_UnwiredSubmitter(), verification_key=verification_key)
     gateway.run(
