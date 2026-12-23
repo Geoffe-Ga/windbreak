@@ -1,14 +1,18 @@
 # SPEC_v3.md — Open-Source, Locally Hosted, Always-On AI Forecast Trader
 
 **Codename:** `windbreak`
-**Status:** Draft v3.0 — implementation-ready, supersedes v1 and v2
+**Status:** v3.1 (2026-12-23), amends v3.0 with the owner's scope decisions. Where §1.3 and an older section disagree, §1.3 wins
 **License target:** Apache-2.0
 **Audience:** an autonomous coding agent (decomposition into epics/issues), plus maintainer, security reviewer, and operator.
-**Primary design goal:** prove whether an AI-assisted forecasting pipeline has measurable edge, while making capital loss bounded, auditable, and deliberately boring. The default outcome should be humility: discovering *no durable edge* and stopping at paper trading is a success state of the design, not a failure of the software.
+**Primary design goal:** let one person send $100 of each paycheck to an always-on bot that bets on Kalshi with real AI forecasting, reinvests what it wins, and can be left alone (§1.3). It must limit how much the bot can lose at each step, and show plainly whether it's working. *All of the money can be lost, and this is not savings.* Discovering *no durable edge* and stopping is still a success state of the design, not a failure of the software.
 
 ---
 
 ## 0. Provenance & Change Log
+
+**Changed in v3.1 (owner decisions, 2026-12-23; evidence in [`plan/2026-12-23_SCOPE_SLIDER.md`](../plan/2026-12-23_SCOPE_SLIDER.md)):** the savings-plan story and its money rules added as §1.3; invariants 1 and 4 restated in §1.1; the promotion ladder of §10.9 replaced by a short gate and an owner's switch; the 24 pre-trade checks of §10.3 trimmed to eight money rules, with the rest parked; four processes reduced to two (§5.1); floor governance (§10.7), pre-registration and dual-path metrics (§13.6), and the mutation-score floor (§17.6) parked until other people use the software; research spend capped per month (§16.2); milestones M9 to M12 added (§18).
+
+"Parked" means the code stays in place, unchanged and switched off. Sections describing parked mechanisms are kept because they're the plan for Stop 5, when other people's money is involved. **Until the M9 to M12 work lands, the shipped code still behaves as v3.0 describes.**
 
 v3 is a synthesis. To prevent regressions during implementation, the origin of each major decision is recorded here; do not remove a mechanism without consulting this table.
 
@@ -26,21 +30,57 @@ v3 is a synthesis. To prevent regressions during implementation, the origin of e
 
 `windbreak` is a local-first, always-on daemon that (1) screens prediction markets for questions where careful research can plausibly beat the crowd, (2) uses an LLM "superforecaster" scaffold to produce calibrated probability estimates with verified citations, (3) compares those estimates against live executable order books, and (4) may create order intents — none of which can reach an exchange unless approved by an independent, veto-holding **Risk Kernel** and submitted through a token-verifying, credential-isolated **Order Gateway**.
 
-The design descends from publicly documented AI-forecasting pipelines (screen by volume → exclude information-disadvantaged categories → deep LLM research → trade only where forecast and executable price disagree beyond fees). It deliberately does **not** assume the headline results around those pipelines are reproducible: the widely cited "beating the market by 25%" figure was a *paper* portfolio with no commissions, borrow costs, or dividends; the "$35 → $2M" figure is a self-reported anecdote whose author states the edge is already competed away. Accordingly, v1's success metric is **demonstrated forecast calibration and provable capital safety**, not profit. Live trading is a privilege earned through gated promotion.
+The design descends from publicly documented AI-forecasting pipelines (screen by volume → exclude information-disadvantaged categories → deep LLM research → trade only where forecast and executable price disagree beyond fees). It deliberately does **not** assume the headline results around those pipelines are reproducible: the widely cited "beating the market by 25%" figure was a *paper* portfolio with no commissions, borrow costs, or dividends; the "$35 → $2M" figure is a self-reported anecdote whose author states the edge is already competed away. Success is measured in this order: the bot runs a month alone, its forecasts blended with the price are at least as good as the price, and real results after fees beat leaving the money in savings. Every report shows results before and after the AI bill. A small amount of real money opens on a short gate and the owner's word. Larger amounts are earned with evidence (§1.3).
 
 ### 1.1 Non-negotiable product invariants
 
-1. **Floor Invariant.** At all times, `worst_case_equity ≥ configured_floor`, computed conservatively (§10.4) from exchange-verified balances, open positions, open orders, pending approvals, fee upper bounds, and a reconciliation-uncertainty buffer. Enforced pre-trade, per order, by an independent process. If any input to this computation is unprovable, the system halts.
+1. **Floor Invariant.** At all times, `worst_case_equity ≥ configured_floor`, computed conservatively (§10.4) from exchange-verified balances, open positions, open orders, pending approvals, fee upper bounds, and a reconciliation-uncertainty buffer. Enforced pre-trade, per order, outside the process that reads the web. If any input to this computation is unprovable, no new order is placed. In the savings plan the floor is everything outside the bot's pocket, so the bot can never use more than the pocket holds (§1.3).
 2. **Bounded-loss instruments only.** v1 trades only fully collateralized binary event contracts whose maximum loss is exactly known at order time. Margin, perps, leverage, shorting-to-open, options, equities, crypto spot/derivs, and borrowed funds are forbidden — not configurable — and the connector must refuse to normalize such products into tradeable instruments even if the exchange API exposes them.
 3. **No trade credentials outside the Order Gateway.** Research, forecasting, screening, selection, dashboard, and the main daemon never possess trade-capable credentials. The Risk Kernel holds read-only credentials for independent verification. Withdrawal-capable credentials are forbidden system-wide; startup fails if detected.
-4. **Evidence-gated autonomy.** `RESEARCH → PAPER → LIVE_MICRO → LIVE`, promotion by quantitative, *pre-registered* gates only; demotion and halting are automatic; the operator's `mode_ceiling` can never be exceeded by the system.
+4. **The owner opens every step.** Real money starts only when the owner turns it on, after the short gate in §1.3. The software shows the evidence and may offer the next step. It never raises its own limit. Stopping is automatic, and the operator's `mode_ceiling` can never be exceeded by the system.
 5. **Research/execution firewall.** Web content, model output, citations, and free-form rationale may influence only the probability fields of a forecast record — never config, credentials, routing, tool calls, limits, mode, or control flow.
 6. **Temporal integrity.** Only forecasts made in real time, after deployment, on then-unresolved questions count toward any gate or headline metric. Backtests against historically resolved markets are forbidden as promotion evidence, because LLMs may know outcomes from training data.
 7. **Append-only auditability.** Every snapshot, forecast, vote, decision, veto, approval, order transition, reconciliation, config change, and mode transition is written to a hash-chained ledger sufficient to reconstruct what the bot believed, why, what it tried to do, and what the exchange actually did.
 
 ### 1.2 Out of scope (v1)
 
-Hosted/multi-user operation; automatic withdrawals or transfers; market making, HFT, or latency races; sports (blocked by default; unblocking requires explicit config plus a ledgered legal-risk acknowledgement); celebrity/insider-dependent markets; strategy-driven early exits (§9.8); portfolio optimization across non-whitelisted instruments; tax logic beyond record export.
+Hosted/multi-user operation; anyone else's money; automatic withdrawals or transfers (each payday deposit is started by the owner, §1.3); market making, HFT, or latency races; sports (blocked by default; unblocking requires explicit config plus a ledgered legal-risk acknowledgement); celebrity/insider-dependent markets; strategy-driven early exits (§9.8); portfolio optimization across non-whitelisted instruments; tax logic beyond record export.
+
+### 1.3 The savings plan (normative, v3.1)
+
+> As a strapped for cash, financially naive investor, I put $100 of each paycheck into an always-on Kalshi bot. It uses real AI forecasting, reinvests its own earnings, and I can set it and forget it.
+
+This is Stop 4 of the scope slider, for one household: the owner's.
+
+**What the user must be told.** At setup, before real money opens, and on every statement, in these words or plainer ones:
+
+> You can lose all of this money. This is not savings. Most AI traders tested in public have lost money.
+
+**Two parts of one Kalshi account.**
+
+- **The war chest.** All $100 of each paycheck lands here. The bot can't reach it.
+- **The pocket.** The part the bot can bet with. Its key works only here, can't move money, and can't withdraw.
+
+Winnings stay in the pocket and are bet again. They don't count against the limit below, which covers only money moved in from the war chest.
+
+| Step | Moved into the pocket, at most | Opens when all of these are true |
+|---|---|---|
+| **Paper** | $0. Paydays, bets and payouts are pretend | Now |
+| **First money** | $200 | 30 days in a row with no help, including a payday and a payout · at least 100 forecasts scored · AI blended with the price scores at least as well as the price alone · the owner has confirmed they're allowed to trade where they live · the owner turns it on |
+| **Bigger pocket** | $600 | At least 6 months of real bets and 200 of them settled · still ahead after fees with the three best wins removed · the blend beats the price on at least 300 forecasts by more than luck explains (§13.5, 95%) · no unexplained balance difference in the last 90 days · the owner says yes |
+| **Each later step** | Double the last, up to half of everything paid in | At least 3 more months and 100 more settled bets · still ahead after fees over the whole record, with the three best wins removed · the blend still beats the price · the owner says yes |
+
+**Rules that hold at every step.**
+
+- The limit never rises by itself. An offer that's ignored changes nothing.
+- One bet uses at most 5% of the pocket, so $10 at $200. Bets that depend on the same thing use at most 15% together.
+- If the pocket falls to half of what was moved in, the bot places no new bets until the owner restarts it. Lost money isn't topped up without the owner's yes.
+- With no AI available, or no evidence found, there's no forecast and no bet. Nothing stands in for the AI.
+- The AI bill is the project's cost, stopped at $30 a month. Results are always shown before and after it.
+
+**What the pocket does and doesn't protect.** The pocket limits what bets and software mistakes can lose. It doesn't protect the war chest from Kalshi failing, freezing the account or being blocked in the user's state.
+
+**Done means:** everything in Stop 4 works with $200 in the pocket. The larger steps are earned afterwards and don't hold up the release.
 
 ---
 
@@ -140,7 +180,9 @@ flowchart LR
   LG --> EVAL --> DASH
 ```
 
-**Process isolation is mandatory:** killing Process A must not kill B or C, and vice versa. The preferred docker-compose/systemd deployment runs A, B, C, D as separate services sharing only the ledger volume and localhost sockets.
+**Two processes (v3.1).** The part that reads the web and talks to AI models never holds a Kalshi trading key. The part that holds the key never reads the web: it applies the money rules, places orders and keeps the books. Killing one must not kill the other. The dashboard is optional.
+
+The four-service layout drawn above is what v3.0 shipped. It returns at Stop 5.
 
 ### 5.2 Credential boundaries
 
@@ -320,6 +362,8 @@ question normalization → resolution-criteria extraction
 → schema-validated ForecastRecord
 ```
 
+**Real AI or nothing (v3.1).** Finding the base rate, breaking the question down, researching it and arguing the other side are each done by an AI model reading real sources. A stage that couldn't run is recorded as not done. Fixed text, keyword rules and the market price never stand in for a stage, and a forecast missing its research abstains.
+
 ### 8.3 Research tool boundary (enforced structurally, not by prompt)
 
 Allowed: `search`, `fetch`, citation verification. Forbidden: ledger queries, config reads, balance/position reads, order-book reads after the baseline snapshot, risk APIs, order APIs, filesystem outside the research cache, shell, and any network destination outside the allowlist. Enforced by process/namespace isolation.
@@ -424,9 +468,26 @@ RESEARCH → PAPER → LIVE_MICRO → LIVE
 any mode → PAUSED | HALT | KILLED
 ```
 
+**v3.1:** the four modes map onto §1.3 as follows. `PAPER` is the paper step and `LIVE_MICRO` is every real-money step, with `micro_cap_micros` holding the current pocket limit. `LIVE` isn't used before Stop 5.
+
 `KILLED` requires manual re-arm with typed confirmation. `mode_ceiling` bounds all promotion. LIVE_MICRO caps deployed capital at `micro_cap_micros` regardless of all other settings.
 
 ### 10.3 Per-order checks (all must pass; any check *error* fails closed)
+
+**v3.1 keeps eight money rules on.** The 24 checks below stay in the code. The 15 named here run, and the other nine are parked.
+
+| Rule | Checks that enforce it |
+|---|---|
+| Fully paid contracts only, nothing borrowed | instrument whitelist, reduce-only provable |
+| Only markets the owner has said they may trade | jurisdiction/product eligibility |
+| Never more than the pocket, and stop at half | floor invariant, trailing drawdown |
+| Small bets | concentration limits (5% per bet, 15% related) |
+| Known fees and a fresh price, on an open exchange | fee upper bound, quote freshness, exchange status |
+| Our books match Kalshi's, with paydays and payouts expected | balance, position and open-order reconciliation |
+| Never the same order twice | approval-token uniqueness, idempotency-key uniqueness |
+| The off switch and the owner's ceiling win | mode permission + ceiling |
+
+Parked: settlement-fee bound, daily loss limit, velocity limits, forecast freshness, price bands, participation cap, human acknowledgement, clock skew, pipeline heartbeat. Price bands, participation and forecast age still shape which bets the selector proposes (§9). They're no longer checked a second time here.
 
 ```text
 instrument whitelist            jurisdiction/product eligibility
@@ -475,6 +536,8 @@ HMAC/signature over the canonical serialization of `{intent_id, market_ticker, o
 
 ### 10.7 Floor governance (T7)
 
+**Parked in v3.1.** The pocket limit of §1.3 replaces the configured floor, and only the owner can raise it. The profit-sweep advisory survives as a line on the monthly statement.
+
 Raising `floor_micros` applies immediately, from CLI or dashboard. Lowering requires: CLI request → ledgered pending change → 48h cool-off → second CLI confirmation with challenge nonce → alert → demotion to PAPER until the next full reconciliation passes. The dashboard can never lower the floor. **Optional ratchet:** `floor_ratchet_ppm_of_new_profits` (default 500000 = 50%) automatically raises the floor to lock in that fraction of each new equity high-water mark — raising is always allowed, so the ratchet needs no governance delay. **Profit-sweep advisory:** when equity exceeds the high-water mark by `profit_sweep_threshold`, alert the operator to withdraw profits (the system cannot and must not move funds itself), ratcheting the *external* floor up.
 
 ### 10.8 Human-ack thresholds
@@ -482,6 +545,8 @@ Raising `floor_micros` applies immediately, from CLI or dashboard. Lowering requ
 In live modes, orders with `worst_case_cost > require_human_ack_above_micros` (config; may be null in PAPER) are held pending explicit operator acknowledgement via dashboard or CLI, with an expiry after which the approval lapses. Ack events are ledgered.
 
 ### 10.9 Promotion gates (defaults; all pre-registered per §13.6)
+
+**Replaced in v3.1 by the steps in §1.3.** The gates below are parked with the rest of the ladder and describe Stop 5.
 
 ```text
 RESEARCH → PAPER
@@ -579,6 +644,8 @@ Multiple forecasts per market are handled by declared windows: first-per-market,
 Paired comparisons vs. baseline; bootstrap CIs **clustered by event/correlation group** so related markets don't masquerade as independent observations; Brier, log score, Brier skill score, expected calibration error, calibration slope/intercept, reliability diagrams, sharpness; per-price-bucket calibration and PnL (§9.4); edge-bucket performance; slippage by market/category; research cost per resolved forecast and per profitable trade; cost-adjusted expectancy. A documented power analysis states the minimum detectable Brier skill at N=300 with observed clustering, so nobody mistakes an underpowered pass for proof.
 
 ### 13.6 Pre-registration (anti-Goodhart, T15)
+
+**Parked in v3.1**, together with the second SQL computation. The conditions in §1.3 are fixed in this document instead, and a change to them needs the owner's word and a changelog line in §0.
 
 At PAPER entry, the complete gate definition (metrics, windows, thresholds, baselines, clustering scheme) is canonically serialized, hashed, and ledgered. Any change to the gate plan resets the PAPER evaluation clock and re-registers. Gate computations are dual-pathed (SQL + Python) and validated against synthetic known-answer datasets (T12). Unresolved markets can never enter a headline metric (enforced in code, tested).
 
@@ -700,6 +767,20 @@ Consequences that bind the implementation:
 - `ensemble_size × retry.max_cost_micros` is a true bound, not an estimate. `RetryingProvider` checks accrued spend against `max_cost_micros` before every attempt and re-checks the total on success, so a member's booked spend cannot exceed it however the price table is configured. At the default price table the realistic worst case is lower (60,000 + 3,000,000 + 2,100,000 = 5,160,000); the ceiling is set by the enforced policy bound, because the price table is operator-editable and the bound is not.
 - `screener.max_candidates_per_tick` is derived from this ceiling as `per_day_micros // per_forecast_micros` (= 3). It is *stored* as a literal so a change forces someone to look at it, and a test pins the equality. **Raising either money ceiling changes what a tick may attempt** — never the reverse.
 
+### 16.2 Values the savings plan needs (v3.1)
+
+The block above is what the code ships today. M9 to M12 move it to these values, each in the issue that changes the behaviour:
+
+| Setting | Today | Savings plan |
+|---|---|---|
+| Money the bot can't touch (`capital.floor_micros`) | $1,000, fixed | Everything outside the pocket |
+| Pocket limit (`capital.micro_cap_micros`) | $100 | $0 on paper, then the steps in §1.3 |
+| One bet (`risk.max_pos_market_pct_ppm`) | 2% | 5% of the pocket |
+| Related bets (`risk.max_pos_bucket_pct_ppm`) | 10% | 15% of the pocket |
+| Stop for review (`risk.max_drawdown_pct_ppm`) | 10% | 50% of the money moved in |
+| Weight on the price (`forecast.shrink_to_market_lambda_ppm`) | 25% | 67% to start, then fitted to our own results |
+| AI spending | $20 a day | $30 a calendar month, plus a limit set with each provider |
+
 ---
 
 ## 17. Testing Strategy (CI-gating)
@@ -726,6 +807,8 @@ Synthetic and recorded scenarios: flash moves mid-intent; books that vanish betw
 
 ### 17.6 Coverage & mutation floors
 
+**v3.1:** the coverage floors stand. The mutation-score floor is parked until Stop 5.
+
 85% coverage overall; 100% branch coverage on `riskkernel`, fixed-point accounting, and token verification; **mutation-testing score ≥ 90%** (e.g., mutmut) on those same three packages — branch coverage alone demonstrably passes buggy comparators.
 
 ---
@@ -750,7 +833,9 @@ Synthetic and recorded scenarios: flash moves mid-intent; books that vanish betw
 
 **M8 — Post-v1 (separate epics).** Polymarket read-only adapter; local-model ensemble member; source-reliability scoring; strategy-driven early exits; dutch-book/coherence arbitrage detector; child-order slicing; human review queue enhancements; formal verification of the accounting core; tax-export improvements.
 
-**Dependency order:** M0 → M1 → {M2 ∥ M3} → M4 → M5 → M6 → M7. M3 gates all real-exchange code; M6 gates any live promotion.
+**M9 to M12 — The savings plan (v3.1).** M9 forecast notebook, M10 paper savings plan, M11 first real money, M12 set it and forget it. Order, dependencies and issue drafts are in [`plan/2026-12-23_BUILD_PLAN.md`](../plan/2026-12-23_BUILD_PLAN.md). *Done:* everything in §1.3 works with $200 in the pocket.
+
+**Dependency order:** M0 → M1 → {M2 ∥ M3} → M4 → M5 → M6, then M9 → M10 → M11 → M12. M3 gates all real-exchange code. What's left of M7 is absorbed into M11, and the short gate in §1.3 replaces M6 as the condition for first money.
 
 ---
 
@@ -758,7 +843,7 @@ Synthetic and recorded scenarios: flash moves mid-intent; books that vanish betw
 
 `README.md`, `SECURITY.md`, `RUNBOOK.md`, `ARCHITECTURE.md`, `ACCOUNTING.md`, `EVALUATION.md`, `LEGAL_AND_COMPLIANCE.md`, `OPERATOR_WARNINGS.md`.
 
-The README must state plainly: this is not investment advice; most operators should expect *no durable edge* — the inspiring public claims were a paper portfolio and an unaudited anecdote, and documented edges decay; paper failure is a valid success state; live trading is disabled by default; only bounded-loss event contracts are in scope; legal eligibility varies by jurisdiction and product; the truest floor is money never deposited into any exchange.
+The README must state plainly: you can lose all of the money and this is not savings; this is not investment advice; most operators should expect *no durable edge* — the inspiring public claims were a paper portfolio and an unaudited anecdote, and documented edges decay; paper failure is a valid success state; live trading is disabled by default; only bounded-loss event contracts are in scope; legal eligibility varies by jurisdiction and product; the truest floor is money never deposited into any exchange.
 
 The RUNBOOK covers: start/stop/pause/kill/re-arm; restore from backup; rotate keys; raise floor; request floor lowering; respond to reconciliation mismatch, canary drift, and schema-anomaly halts; export audit bundle; export tax records.
 
