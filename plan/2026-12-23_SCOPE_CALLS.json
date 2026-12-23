@@ -1,0 +1,240 @@
+{
+ "id": "2026-12-23-windbreak-scope",
+ "title": "Windbreak scope calls",
+ "prompt": "I'd like to see a scope-slider document describing what we might aspire to accomplish with it and what is a reasonable MVP. Build a decide sheet for me in that repo.",
+ "context": "Seven choices that set what windbreak becomes. The evidence behind them is in the scope slider next to this sheet (plan/2026-12-23_SCOPE_SLIDER.md). Nothing here turns on live trading, spends money or closes an issue: each of those would still need its own yes. Build sizes and dollar outcomes are estimates.",
+ "created": "2026-12-23",
+ "decisions": [
+  {
+   "id": "mvp-stop",
+   "title": "Where the MVP stops",
+   "question": "Which stop on the slider is the first version we call done?",
+   "summary": "Today the project is below Stop 1: it can't place a real order, and a $100 account can't place a paper one. This choice sets what gets built, what gets parked and which issues matter. The other six follow from it.",
+   "options": [
+    {"id": "stop-1", "label": "Stop 1: notebook", "summary": "Real AI forecasts on live markets, scored against the price. No betting.", "pros": ["Cheapest way to see if there's any edge", "Useful alone"], "cons": ["Doesn't touch the savings story"]},
+    {"id": "stop-2", "label": "Stop 2: paper plan", "summary": "The full story in pretend money: paydays, bets, payouts, reinvestment.", "pros": ["Tells the whole story", "Nothing at risk but the AI bill"], "cons": ["Paper fills flatter a bot", "Leaves the real question open"]},
+    {"id": "stop-3", "label": "Stop 3: $200 pocket", "summary": "Stop 2 plus real orders for the owner only, capped at $200 for life.", "pros": ["Real answers on fees, spreads and missed orders", "Loss is capped by the deposit"], "cons": ["The $200 may be lost", "Needs order placement built"]},
+    {"id": "stop-4", "label": "Stop 4: set and forget", "summary": "The full household product, with a rising cap and simple setup.", "pros": ["Matches the story most closely"], "cons": ["Raises the stakes before the evidence exists", "Largest build"]}
+   ],
+   "recommended": "stop-3",
+   "recommendation_reason": "It's the smallest version that carries the story and tests it with real money. Stops 1 and 2 come first inside it, so a clear \"no edge\" can still end the project cheaply.",
+   "tradeoffs": [
+    {"dimension": "What the user has at the end", "values": {"stop-1": "A weekly scorecard", "stop-2": "A pretend savings plan", "stop-3": "A real, tiny savings plan", "stop-4": "A product to live with"}},
+    {"dimension": "What it proves", "values": {"stop-1": "Whether the AI out-forecasts the price", "stop-2": "Whether bets would have paid", "stop-3": "Whether they really do, in small size", "stop-4": "Little more than Stop 3 at first"}},
+    {"dimension": "Real money at risk", "values": {"stop-1": "None", "stop-2": "None", "stop-3": "Up to $200", "stop-4": "Grows with the cap"}},
+    {"dimension": "Fit with the story", "values": {"stop-1": "Low", "stop-2": "Medium", "stop-3": "High, for one person", "stop-4": "Highest"}}
+   ],
+   "costs": [
+    {"item": "Build (pull requests, total)", "values": {"stop-1": "8 to 12", "stop-2": "18 to 26", "stop-3": "26 to 38", "stop-4": "41 to 63"}},
+    {"item": "Running cost", "values": {"stop-1": "$10 to $30 a month for AI", "stop-2": "Same", "stop-3": "Same, plus the $200", "stop-4": "Same or more"}},
+    {"item": "Shortest wait for evidence", "values": {"stop-1": "About 1 month", "stop-2": "About 2 months", "stop-3": "About 8 months", "stop-4": "About 20 months"}},
+    {"item": "Changing your mind later", "values": {"stop-1": "Easy", "stop-2": "Easy", "stop-3": "Easy, less any losses", "stop-4": "Harder once habits and money are in it"}}
+   ],
+   "risks": [
+    {"risk": "The AI has no edge after fees, as most public trials found", "severity": "high", "mitigation": "Score every forecast against the price from day one, and be willing to stop at Stop 2"},
+    {"risk": "Good paper results that real orders don't repeat", "severity": "medium", "mitigation": "Run paper beside real money and compare fills", "options": ["stop-2"]},
+    {"risk": "A lucky early run tempts a bigger pocket", "severity": "high", "mitigation": "Judge results with the three best wins removed", "options": ["stop-3", "stop-4"]}
+   ],
+   "examples": [
+    {"title": "A $200 live Kalshi account run by AI, 2026", "detail": "Grew to $361 in 45 days. About 65% of the profit was still on paper, three markets made the difference, and the authors warn it isn't proof.", "url": "https://arxiv.org/pdf/2607.06166"},
+    {"title": "Prediction Arena, 2026", "detail": "Six AI models with $10,000 of real money each. All lost 16% to 31% on Kalshi in 57 days.", "url": "https://arxiv.org/abs/2604.07355"}
+   ]
+  },
+  {
+   "id": "paycheck-split",
+   "title": "How each $100 is split",
+   "question": "How much of each paycheck should the bot be allowed to use?",
+   "summary": "The story puts all $100 into the bot. The evidence doesn't support doing that with a cash-strapped person's savings. The split shapes the statement, the cap and what we can honestly say. On paper it costs nothing to change.",
+   "options": [
+    {"id": "all-bot", "label": "$100 to the bot", "summary": "The story as written.", "pros": ["Biggest upside", "Pocket outgrows the AI bill soonest"], "cons": ["The user's whole savings can be lost"]},
+    {"id": "ninety-ten", "label": "$90 saved, $10 bot", "summary": "Most goes to ordinary savings. The bot gets a pocket that can go to zero.", "pros": ["A total loss still leaves about $2,390 of $2,600", "Honest to describe"], "cons": ["Too small to pay its own AI bill"]},
+    {"id": "user-picks", "label": "User picks, up to $20", "summary": "A dial from $0 to $20 of each $100, starting at $10.", "pros": ["Respects the user's choice", "Room for a bigger pocket"], "cons": ["One more decision for someone who wants none"]},
+    {"id": "interest-only", "label": "Only the interest", "summary": "Save all $100. The bot plays with the interest earned.", "pros": ["Savings are never at risk"], "cons": ["About $56 in the first year, too little to trade with"]}
+   ],
+   "recommended": "ninety-ten",
+   "recommendation_reason": "It keeps the savings promise true whatever the bot does. The share can rise when results earn it.",
+   "tradeoffs": [
+    {"dimension": "Year one if the pocket is lost (before the AI bill)", "values": {"all-bot": "$0 left", "ninety-ten": "About $2,390 left", "user-picks": "$2,125 to $2,656 left", "interest-only": "$2,600 left"}},
+    {"dimension": "Year one if the pocket gains 30% (before the AI bill)", "values": {"all-bot": "$3,380", "ninety-ten": "About $2,730", "user-picks": "$2,656 to $2,800", "interest-only": "About $2,670"}},
+    {"dimension": "Plain savings at 4.2%, for comparison", "values": {"all-bot": "$2,656", "ninety-ten": "$2,656", "user-picks": "$2,656", "interest-only": "$2,656"}},
+    {"dimension": "Can we say it honestly?", "values": {"all-bot": "Not as \"savings\"", "ninety-ten": "Yes: savings with a side bet", "user-picks": "Yes, with a warning on the dial", "interest-only": "Yes"}}
+   ],
+   "costs": [
+    {"item": "Build", "values": {"all-bot": "None extra", "ninety-ten": "Small", "user-picks": "Small, plus a setting", "interest-only": "Medium: needs the savings balance"}},
+    {"item": "Running cost", "values": {"all-bot": "Same AI bill", "ninety-ten": "Same AI bill", "user-picks": "Same AI bill", "interest-only": "Same AI bill, bigger than the pocket"}},
+    {"item": "Complexity for the user", "values": {"all-bot": "Lowest", "ninety-ten": "Low", "user-picks": "One choice", "interest-only": "Low"}},
+    {"item": "Changing your mind later", "values": {"all-bot": "Easy to change, losses stay lost", "ninety-ten": "Easy", "user-picks": "Easy", "interest-only": "Easy"}}
+   ],
+   "risks": [
+    {"risk": "Someone short of cash loses money they needed", "severity": "high", "mitigation": "Keep the pocket small, and suggest an emergency fund first", "options": ["all-bot"]},
+    {"risk": "Reads as investment advice when others use it", "severity": "medium", "mitigation": "Ask a lawyer before Stop 5"}
+   ],
+   "examples": [
+    {"title": "Average results on Kalshi through April 2025", "detail": "The average contract bought at the listed price lost about 31% after fees.", "url": "https://www2.gwu.edu/~forcpgm/2026-001.pdf"},
+    {"title": "Core and satellite investing", "detail": "A common approach: most money in something dull, a small slice in something risky."}
+   ]
+  },
+  {
+   "id": "real-money-gate",
+   "title": "What unlocks real money",
+   "question": "What has to be true before the first real dollar goes in?",
+   "summary": "Only matters if you pick Stop 3 or 4. Today's rule asks for 300 settled forecasts, 100 separate events, a statistical win and 90 profitable paper days, all to risk $100. Nothing in the program ever checks it.",
+   "options": [
+    {"id": "keep-gate", "label": "Keep today's gate", "summary": "300 settled forecasts, 100 events, a statistical win, 90 paper days in profit.", "pros": ["Strong evidence before any loss"], "cons": ["Costs more in time and AI than the money it protects", "May never pass"]},
+    {"id": "short-gate", "label": "Short gate, your switch", "summary": "30 untouched days with a payday and a payout, 100 scored forecasts, AI plus price at least as good as price. Then you decide.", "pros": ["Proves it runs before it spends", "You stay in charge"], "cons": ["Too few results to prove an edge"]},
+    {"id": "now", "label": "As soon as orders work", "summary": "Skip the wait and learn with real money, still capped at $200.", "pros": ["Fastest answers"], "cons": ["Real losses from ordinary bugs", "No baseline to compare with"]}
+   ],
+   "recommended": "short-gate",
+   "recommendation_reason": "With the loss capped at $200, the first thing to prove is that the bot survives a month alone. Proof of an edge should guard raising the cap.",
+   "tradeoffs": [
+    {"dimension": "Protects against bugs", "values": {"keep-gate": "Yes", "short-gate": "Yes", "now": "Little"}},
+    {"dimension": "Proves an edge first", "values": {"keep-gate": "Partly", "short-gate": "No", "now": "No"}},
+    {"dimension": "Most that can be lost", "values": {"keep-gate": "$100 cap today", "short-gate": "$200", "now": "$200"}}
+   ],
+   "costs": [
+    {"item": "Build", "values": {"keep-gate": "Large: the gate isn't connected", "short-gate": "Small", "now": "None"}},
+    {"item": "AI bill before the first real bet", "values": {"keep-gate": "Perhaps $75 to $900", "short-gate": "Perhaps $25 to $60", "now": "Close to zero"}},
+    {"item": "Complexity", "values": {"keep-gate": "High", "short-gate": "Low", "now": "Lowest"}},
+    {"item": "Changing your mind later", "values": {"keep-gate": "Easy", "short-gate": "Easy", "now": "Any losses stay lost"}}
+   ],
+   "risks": [
+    {"risk": "A pass is read as proof the bot works", "severity": "medium", "mitigation": "Name it \"ready to try\", not \"proven\"", "options": ["short-gate"]},
+    {"risk": "The project stalls in paper for good", "severity": "medium", "options": ["keep-gate"]},
+    {"risk": "A bug places wrong or repeated orders", "severity": "high", "mitigation": "$10 per bet, limit orders only, one off switch", "options": ["now"]}
+   ],
+   "examples": [
+    {"title": "FutureSearch's Kalshi accounts", "detail": "Ran on paper from February 2026, then opened a real account in June. Self-reported.", "url": "https://markets.futuresearch.ai/"},
+    {"title": "Luck takes a long time to rule out", "detail": "At 45 cents a contract, a 5-cent edge needs roughly 400 independent bets to stand out."}
+   ]
+  },
+  {
+   "id": "safety-machinery",
+   "title": "How much safety machinery",
+   "question": "What do we do with the risk code that's already built?",
+   "summary": "About 7,500 lines cover the risk kernel, order gateway, ledger, preflight and drills. Some protects the money. Some guards against rare software faults at a scale you don't have. As built, a payday deposit or a winning payout shuts the bot down.",
+   "options": [
+    {"id": "keep-all", "label": "Keep all of it", "summary": "Fix the parts that block the story, leave the rest running.", "pros": ["Nothing thrown away", "Strongest guard against bugs"], "cons": ["Every new feature must pass through all of it"]},
+    {"id": "trim", "label": "Trim to money rules", "summary": "Keep about eight rules that limit loss. Park the rest, untouched, until other people use it.", "pros": ["Faster to build on", "Easy to explain"], "cons": ["Some fine work sits unused"]},
+    {"id": "start-over", "label": "Start fresh", "summary": "A small new program that borrows pieces of this one.", "pros": ["Cleanest result"], "cons": ["Loses tested code for prices, fees and orders", "Slowest first month"]}
+   ],
+   "recommended": "trim",
+   "recommendation_reason": "Caps, limit orders, fresh prices, a key that can't withdraw, an AI budget and a kill switch do most of the protecting. The rest earns its place at Stop 5.",
+   "tradeoffs": [
+    {"dimension": "Limits the user's loss", "values": {"keep-all": "Yes", "trim": "Yes", "start-over": "Yes, once rebuilt"}},
+    {"dimension": "Survives odd software faults", "values": {"keep-all": "Best", "trim": "Good", "start-over": "Unknown at first"}},
+    {"dimension": "Speed of later work", "values": {"keep-all": "Slow", "trim": "Good", "start-over": "Good after a slow start"}}
+   ],
+   "costs": [
+    {"item": "Build", "values": {"keep-all": "4 to 6 PRs to unblock the story", "trim": "5 to 8 PRs", "start-over": "20 or more PRs"}},
+    {"item": "Running cost", "values": {"keep-all": "Four processes", "trim": "One or two", "start-over": "One"}},
+    {"item": "Complexity", "values": {"keep-all": "High", "trim": "Medium", "start-over": "Low"}},
+    {"item": "Changing your mind later", "values": {"keep-all": "Easy", "trim": "Easy: the code stays in place", "start-over": "Hard"}}
+   ],
+   "risks": [
+    {"risk": "Something parked turns out to matter", "severity": "medium", "mitigation": "Park rather than delete, and list what's off", "options": ["trim"]},
+    {"risk": "Work keeps going into guards instead of forecasts", "severity": "high", "options": ["keep-all"]},
+    {"risk": "Old bugs come back", "severity": "medium", "mitigation": "Bring the tests across first", "options": ["start-over"]}
+   ],
+   "examples": [
+    {"title": "windbreak itself", "detail": "On simulated money, a $100 deposit halted the bot on the next beat and set off the kill switch two beats later."},
+    {"title": "Knight Capital, 2012", "detail": "Lost over $400 million in under an hour from a bad software release. The case for a hard cap and a working off switch."}
+   ]
+  },
+  {
+   "id": "forecast-engine",
+   "title": "Who does the forecasting",
+   "question": "Build our own AI research, buy it, or test both?",
+   "summary": "The current research steps are templates, so they need replacing whichever way you go. Two finished pull requests (#566, #567) connect FutureSearch, but its listed price has risen well past the plan those were built on.",
+   "options": [
+    {"id": "own", "label": "Our own AI", "summary": "Claude and GPT models that search the web, argue both sides and give a probability.", "pros": ["We control cost and method", "Fixes the half-built steps for real"], "cons": ["No track record yet", "Ours to keep good"]},
+    {"id": "hosted", "label": "FutureSearch", "summary": "Pay per forecast through the connection already built.", "pros": ["Best public results of any option here, though self-reported", "Quickest to switch on"], "cons": ["$0.25 to $3 each, more for high effort", "Hard to check for drift (#563)"]},
+    {"id": "both", "label": "Own, then compare", "summary": "Build ours first. Then buy about 50 FutureSearch forecasts on the same questions and keep the winner.", "pros": ["A fair test on our own markets", "One bill at a time"], "cons": ["Slower final answer", "Extra spending for the test"]}
+   ],
+   "recommended": "both",
+   "recommendation_reason": "Ours should cost less per forecast, which decides whether a small pocket can ever work. The test tells us what we give up. The purchase would need its own yes.",
+   "tradeoffs": [
+    {"dimension": "Evidence it works", "values": {"own": "None yet", "hosted": "Vendor's own accounts and benchmarks", "both": "We'd make our own"}},
+    {"dimension": "Cost per forecast", "values": {"own": "Perhaps $0.15 to $0.50 (estimate)", "hosted": "$0.25 to $3 low effort, $2 to $5 high (listed)", "both": "Ours, plus one test"}},
+    {"dimension": "Depends on one company", "values": {"own": "No, models can be swapped", "hosted": "Yes", "both": "No"}}
+   ],
+   "costs": [
+    {"item": "Build", "values": {"own": "4 to 6 PRs", "hosted": "2 open PRs, plus about 3 more", "both": "6 to 9 PRs"}},
+    {"item": "100 forecasts a month", "values": {"own": "$15 to $50 (estimate)", "hosted": "$25 to $300 at low effort", "both": "$15 to $50, plus $13 to $150 once"}},
+    {"item": "Complexity", "values": {"own": "Medium", "hosted": "Low", "both": "Medium"}},
+    {"item": "Changing your mind later", "values": {"own": "Easy", "hosted": "Easy", "both": "Easy"}}
+   ],
+   "risks": [
+    {"risk": "Our own forecasts are worse than the price", "severity": "high", "mitigation": "Blend with the price, trusting the price more to begin with", "options": ["own", "both"]},
+    {"risk": "The vendor's price or model changes under us", "severity": "medium", "mitigation": "Keep a hard monthly limit", "options": ["hosted"]}
+   ],
+   "examples": [
+    {"title": "AIA Forecaster, Bridgewater, 2025", "detail": "On busy markets the AI alone trailed the price. One third AI and two thirds price beat both.", "url": "https://arxiv.org/html/2511.07678v1"},
+    {"title": "FutureSearch pricing", "detail": "Read Dec 23, 2026.", "url": "https://futuresearch.ai/pricing"}
+   ]
+  },
+  {
+   "id": "ai-bill",
+   "title": "Who carries the AI bill",
+   "question": "How do we count and limit the cost of forecasting?",
+   "summary": "At $10 a paycheck, a pocket that gains 30% in its first year makes about $78. A $10 monthly AI bill costs $120. Today's default would allow $20 a day. This sets the hard limit and whether results are shown before or after the bill.",
+   "options": [
+    {"id": "pocket-pays", "label": "The pocket pays", "summary": "The AI bill comes out of the bot's own money, as it would for a real user.", "pros": ["The most honest result"], "cons": ["Drains a small pocket within months"]},
+    {"id": "project-pays", "label": "Project cost, $30 cap", "summary": "Counted as development cost, stopped at $30 a month, and printed beside every result.", "pros": ["Lets us learn whether there's an edge", "Keeps the cost in plain sight"], "cons": ["Results look better than a user would get"]},
+    {"id": "bigger-budget", "label": "Project cost, $100 cap", "summary": "The same, with more forecasts each month.", "pros": ["Evidence arrives about three times sooner"], "cons": ["Up to $1,200 a year to test a $200 pocket"]}
+   ],
+   "recommended": "project-pays",
+   "recommendation_reason": "The first question is whether an edge exists. Showing results both before and after the bill keeps that honest.",
+   "tradeoffs": [
+    {"dimension": "Forecasts a month at $0.25 to $0.50 each", "values": {"pocket-pays": "Whatever the pocket affords", "project-pays": "60 to 120", "bigger-budget": "200 to 400"}},
+    {"dimension": "Time to 100 scored forecasts", "values": {"pocket-pays": "Many months", "project-pays": "About 2 months", "bigger-budget": "About 1 month"}},
+    {"dimension": "Shows what a real user would get", "values": {"pocket-pays": "Yes", "project-pays": "Yes, on the \"after AI\" line", "bigger-budget": "Yes, on the \"after AI\" line"}}
+   ],
+   "costs": [
+    {"item": "Most it can cost in a year", "values": {"pocket-pays": "The pocket", "project-pays": "$360", "bigger-budget": "$1,200"}},
+    {"item": "Build", "values": {"pocket-pays": "Small", "project-pays": "Small", "bigger-budget": "Small"}},
+    {"item": "Complexity", "values": {"pocket-pays": "Low", "project-pays": "Low", "bigger-budget": "Low"}},
+    {"item": "Changing your mind later", "values": {"pocket-pays": "Easy", "project-pays": "Easy", "bigger-budget": "Easy, though spent money is spent"}}
+   ],
+   "risks": [
+    {"risk": "An edge that's real but too small to pay for its own research", "severity": "high", "mitigation": "Print the break-even pocket size on every statement"},
+    {"risk": "The bill passes the limit", "severity": "medium", "mitigation": "Set limits with the AI providers too, not only in our code"}
+   ],
+   "examples": [
+    {"title": "Break-even sizes", "detail": "A $10 monthly bill needs a $600 pocket earning 20% a year, or $1,200 earning 10%."},
+    {"title": "Today's defaults", "detail": "$3.00 booked per forecast and a $20 daily ceiling, about $7,300 a year, beside $2,600 of paychecks."}
+   ]
+  },
+  {
+   "id": "backlog",
+   "title": "The 155 open issues",
+   "question": "What happens to the backlog once the scope is set?",
+   "summary": "90 of the 155 are findings filed by automatic scans, mostly test coverage, speed and complexity. Many polish code this plan would park, and a drain started now would spend its time there. No issue has been changed.",
+   "options": [
+    {"id": "close-scans", "label": "Close scans, keep rest", "summary": "Close scan findings on parked code as \"not now\", batch the others, pause new scans, rewrite the three epics.", "pros": ["The list matches the plan", "Agents work on what matters"], "cons": ["A few real findings wait longer"]},
+    {"id": "label", "label": "Label, close nothing", "summary": "Mark each issue MVP, later or parked. Agents only pick up MVP.", "pros": ["Nothing lost", "Easy to undo"], "cons": ["Still 155 open issues"]},
+    {"id": "drain-first", "label": "Drain it all first", "summary": "Clear the backlog, then change direction.", "pros": ["Clean slate"], "cons": ["Weeks of work on code we'd park"]}
+   ],
+   "recommended": "close-scans",
+   "recommendation_reason": "Closed issues can be reopened, and the scans can find these again when that code matters.",
+   "tradeoffs": [
+    {"dimension": "Open issues afterwards", "values": {"close-scans": "Roughly 60 to 70", "label": "155", "drain-first": "Near zero, later"}},
+    {"dimension": "Helps the MVP", "values": {"close-scans": "Yes", "label": "Yes", "drain-first": "Little"}},
+    {"dimension": "Chance of losing something useful", "values": {"close-scans": "Low", "label": "None", "drain-first": "None"}}
+   ],
+   "costs": [
+    {"item": "Work", "values": {"close-scans": "An hour or two of agent time", "label": "About the same", "drain-first": "Weeks"}},
+    {"item": "Running cost", "values": {"close-scans": "Lower: scans paused", "label": "Scans keep filing", "drain-first": "Highest"}},
+    {"item": "Complexity", "values": {"close-scans": "Low", "label": "Low", "drain-first": "High"}},
+    {"item": "Changing your mind later", "values": {"close-scans": "Easy: reopen", "label": "Easy", "drain-first": "The time is gone"}}
+   ],
+   "risks": [
+    {"risk": "A closed finding was a real bug", "severity": "low", "mitigation": "Read each title before closing, and keep any that name wrong behaviour", "options": ["close-scans"]},
+    {"risk": "Agents pick up parked work anyway", "severity": "medium", "mitigation": "Limit the drain to the MVP label", "options": ["label"]}
+   ],
+   "examples": [
+    {"title": "The scan findings today", "detail": "33 coverage, 20 speed, 12 complexity, 8 mutation, 8 types, 6 docs, 3 dependencies."},
+    {"title": "The issues that block the story", "detail": "#559 (eligibility), #560 (stale prices), #561 (missing rules text) and #542 (a ladder nothing calls)."}
+   ]
+  }
+ ]
+}
