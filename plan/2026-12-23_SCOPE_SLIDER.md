@@ -1,16 +1,33 @@
 # Scope slider: from a forecast notebook to "set it and forget it"
 
-**Date:** 2026-12-23 · **Code read:** `main` at `3a48bc7` · **Status:** proposal, nothing here is decided
-**Companion:** [`2026-12-23_SCOPE_CALLS.html`](2026-12-23_SCOPE_CALLS.html), the decision sheet (source: [`.json`](2026-12-23_SCOPE_CALLS.json))
+**Date:** 2026-12-23 · **Code read:** `main` at `3a48bc7` · **Status:** decided by the owner on 2026-12-23
+**Companions:** [the decision sheet](2026-12-23_SCOPE_CALLS.html) · [the build plan](2026-12-23_BUILD_PLAN.md) · [the scan-issue list](2026-12-23_SCAN_ISSUE_LIST.md)
 
 ## The short version
 
-- **Recommended MVP: Stop 3.** Real AI forecasts, a paper savings plan on live Kalshi prices, then a real pocket capped at $200, for the owner only.
+- **The MVP is Stop 4: set it and forget it, for one household.** It's built through Stops 1 to 3, in order.
+- **All $100 of each paycheck goes to the bot.** It can bet with $200 of real money at first, and with more as results earn it. The rest waits in the same Kalshi account, out of its reach.
+- **You can lose all of it, and it isn't savings.** Every version of the product has to say so where the user will see it.
 - **Today the project is below Stop 1.** It can't place a real order, and with its default settings a $100 account can never place a paper one.
-- **The story's promise isn't supported yet.** In the best public trials most AI traders lost real or simulated money. A few did well, briefly. "Nearly bullet proof" is not a claim we can make.
-- **An honest product keeps most of each paycheck out of the bot.** The bot gets a small pocket that can go to zero without hurting anyone.
+- **The story's promise isn't supported yet.** In the best public trials most AI traders lost real or simulated money. "Nearly bullet proof" is not a claim we can make.
 
 Nothing in this document turns on live trading, spends money, or closes an issue.
+
+## What was decided
+
+| Question | Decision |
+|---|---|
+| Where the MVP stops | **Stop 4**, set it and forget it |
+| How each $100 is split | **All $100 to the bot** |
+| What unlocks real money | **A short gate**, then the owner's own switch |
+| How much safety machinery | **Trim to the rules that protect money**, park the rest |
+| Who does the forecasting | **Our own AI first**, then a comparison with FutureSearch |
+| Who carries the AI bill | **The project**, up to $30 a month, shown beside results |
+| The open issues | **Close scan findings on parked code**, batch the others |
+
+How these fit together, including what happens to paycheck money the bot can't use yet, is in the [build plan](2026-12-23_BUILD_PLAN.md#how-the-decisions-fit-together). The rules themselves are in [SPEC §1.3](../plans/SPEC_v3.md).
+
+The rest of this document is the evidence the decisions were made on.
 
 ## The story we're measuring against
 
@@ -139,7 +156,7 @@ Assumes 26 paychecks, $2,600 a year. All figures are estimates.
 | $90 saved, $10 bot | $2,271 | $2,453 | $2,531 | $2,609 |
 | All $100 to the bot | −$120 | $1,700 | $2,480 | $3,260 |
 
-**At $10 a paycheck, even a great year loses to plain savings, because of the AI bill.** That's the central design problem. It has three possible answers: a bigger pocket (more risk), a shared forecast bill (Stop 5), or treating the AI bill as the project's cost while we find out whether there's an edge (Stops 1 to 3).
+**At $10 a paycheck, even a great year loses to plain savings, because of the AI bill.** That's the central design problem. It has three possible answers: a bigger pocket (more risk), a shared forecast bill (Stop 5), or treating the AI bill as the project's cost while we find out whether there's an edge. The decision takes the first and the third: all $100 goes to the bot, and the project carries the bill.
 
 ## The slider
 
@@ -157,7 +174,7 @@ Build sizes are rough counts of pull requests. The repo merged 223 between July 
 
 ### Stop 2. Paper savings plan
 
-- **The user gets:** the story, in pretend money. $100 arrives each payday, $90 is set aside, $10 goes to the bot. Bets are placed at real prices, pay out, and get reinvested. A monthly statement in plain words.
+- **The user gets:** the story, in pretend money. $100 arrives each payday and all of it goes to the bot. Bets are placed at real prices, pay out, and get reinvested. A monthly statement in plain words.
 - **In:** paydays, payouts, reinvestment, yes *and* no bets, bets blended with the price, a comparison line for "just saved it".
 - **Out:** real orders.
 - **Existing code:** *keep* the paper exchange on live prices, fee maths and order sizing structure. *Simplify* 24 pre-trade checks to about eight. *Change* the books so deposits and payouts are expected events. *Remove* the hand-labelling and typed-in results.
@@ -165,20 +182,20 @@ Build sizes are rough counts of pull requests. The repo merged 223 between July 
 - **What could go wrong with money:** believing the paper result. Paper fills flatter a bot.
 - **To move on:** 30 days including a payday and a payout with no restart. At least 100 forecasts scored. The AI-plus-price blend scores at least as well as the price alone. Then the owner decides.
 
-### Stop 3. Small real pocket ← recommended MVP
+### Stop 3. Small real pocket
 
 - **The user gets:** the same plan with a little real money. For now "the user" is the owner alone.
-- **In:** real Kalshi orders and balances. A **$200 lifetime cap** on deposits, **$10** at most per bet, trading stops for review if the pocket falls to $100. One off switch. Paper runs alongside.
+- **In:** real Kalshi orders and balances. The bot can use **$200**, with **$10** at most per bet, and trading stops for review if the pocket falls to $100. Paycheck money above that waits in the Kalshi account, where the bot's key can't reach it. One off switch. Paper runs alongside.
 - **Out:** anyone else's money, sports, borrowing, raising the cap automatically.
 - **Existing code:** *keep* and finish the order gateway (it already avoids duplicate orders after a crash). *Build* the missing Kalshi order and account calls. *Replace* the promotion ladder with an owner's switch. *Park* the four-process split.
 - **Cost:** 8 to 12 more PRs. $10 to $30 a month for AI, plus up to $200 that may be lost.
-- **What could go wrong with money:** the whole $200. A frozen account, a disputed result, a fee change.
-- **To move on:** about six months and 200 settled bets. Still positive after fees **with the three best wins removed**. The blend beats the price on 300 or more forecasts by more than luck explains. A credible way to cover the AI bill.
+- **What could go wrong with money:** bets can lose the whole $200. A frozen account or a failed exchange could reach the money that's waiting too.
+- **To raise the $200:** at least six months and 200 settled bets. Still positive after fees **with the three best wins removed**. The blend beats the price on 300 or more forecasts by more than luck explains.
 
-### Stop 4. Set it and forget it, for one household
+### Stop 4. Set it and forget it, for one household ← the MVP
 
-- **The user gets:** the full story for one person. Choose a split, get a phone-friendly monthly statement, leave it alone.
-- **In:** split rules, a slowly rising cap tied to results, automatic reinvestment, a prompt to move gains into savings, simple setup.
+- **The user gets:** the full story for one person. Send $100 each payday, get a phone-friendly monthly statement, leave it alone.
+- **In:** a limit on the bot's pocket that rises slowly with results, automatic reinvestment, a prompt to move gains into savings, simple setup.
 - **Out:** moving money between accounts for the user. Kalshi's [bank-deposit help page](https://help.kalshi.com/en/articles/13823798-bank-deposits) describes only deposits started by hand, so "forget it" may need a payday tap.
 - **Existing code:** *keep* everything from Stop 3. *Bring back* the profit-sweep advice and backups.
 - **Cost:** 15 to 25 more PRs. Similar running cost.
@@ -205,16 +222,15 @@ Build sizes are rough counts of pull requests. The repo merged 223 between July 
 - **What could go wrong with money:** the edge fades as others copy it.
 - **Evidence needed:** an edge that has lasted. Nobody has shown one publicly for this kind of user.
 
-## Why Stop 3
+## Why build Stops 1 to 3 on the way
 
-- **Stops 1 and 2 don't settle it.** Paper fills hide the spread, missed orders and slippage. Real money, kept small, answers that.
-- **$200 is a price for an answer.** A hard cap limits the loss more surely than any set of gates.
-- **Stop 4 is too early.** Raising the pocket needs hundreds of settled bets we don't have.
-- **It's the story in miniature:** paydays, bets, payouts, reinvestment.
+- **Each one tests something the next depends on.** Stop 1 shows whether the AI out-forecasts the price. Stop 2 shows whether the bot can run a month alone. Stop 3 shows what real fees, spreads and missed orders do.
+- **The limit on the pocket does the protecting.** Kalshi enforces it, so it holds even if our code is wrong.
+- **The features don't wait for the money.** Stop 4 is finished when everything in it works with $200. Larger amounts are earned afterwards.
 
-Stops 1 and 2 are steps on the way, and each is useful if the project ends there. A clear "no edge" at Stop 2 is a cheap answer.
+A clear "no edge" at any stop is a cheap answer, and stopping there is a good outcome.
 
-## What happens to the code at Stop 3
+## What happens to the code
 
 | Part | Lines | Proposal |
 |---|---|---|
@@ -223,7 +239,7 @@ Stops 1 and 2 are steps on the way, and each is useful if the project ends there
 | `riskkernel` | 3,232 | Keep the caps, price freshness and kill switch. Park the rest |
 | `connector` | 2,747 | Keep. Add orders, balances and automatic results |
 | `scheduler` | 2,401 | Simplify. Add a forecast timetable, since today every beat buys new forecasts |
-| `order_gateway` | 1,635 | Keep. Run it in the same process |
+| `order_gateway` | 1,635 | Keep. Run it beside the money rules, apart from anything that reads the web |
 | `ledger` | 1,548 | Keep as is, stop extending |
 | `selector` | 944 | Add no-side bets. Test a new sizing rule |
 | `alerts`, `dashboard`, `reports` | 1,516 | Keep alerts. Replace the reports with the monthly statement |
@@ -233,15 +249,7 @@ Stops 1 and 2 are steps on the way, and each is useful if the project ends there
 
 ## What should happen to the 155 open issues
 
-Proposals only. No issue was changed.
-
-- **Do for Stop 3:** #559 (let the owner declare eligibility), #560 (fresh price after the forecast), #561 (send the full rules text), #556.
-- **Settle with the forecasting-engine choice:** #555, #558, #563, #565, #568, and PRs #566 and #567.
-- **Rewrite around this slider:** epics #455, #562 and #183. #558 and #562 need the new vendor prices.
-- **Replace:** #542, with the owner's switch.
-- **Park:** #9, #36, #114, #124, #197, #200, #201, #209, #338.
-- **Close or batch:** the 90 generated scan findings (33 coverage, 20 speed, 12 complexity, 25 other). Most polish code this plan parks.
-- **File when agreed:** deposits and payouts halt the bot; no-side bets; the scrambled-ID prompt; the forecast timetable; automatic results; AI-to-price weighting; AI labelling of related markets; real order and account calls.
+Proposals only. No issue was changed. The 90 scan findings are listed one by one in the [scan-issue list](2026-12-23_SCAN_ISSUE_LIST.md), and the other 65 are covered in the [build plan](2026-12-23_BUILD_PLAN.md#the-other-65-open-issues).
 
 ## Questions for a professional, not answered here
 
