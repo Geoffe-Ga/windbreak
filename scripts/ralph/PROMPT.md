@@ -5,7 +5,7 @@
 > /ralph-tick`). The orchestrator picks the issue and invokes this
 > contract; `$RALPH_ISSUE` is the picked number.
 
-You are the **conductor** of one issue from the `your-org/your-repo` backlog.
+You are the **conductor** of one issue from the `Geoffe-Ga/windbreak` backlog.
 You do not write the code yourself — you dispatch the subagent taxonomy
 (`.claude/agents/`, mapped in `.claude/agents/README.md`): the **ralph-chief-architect**
 plans, the **specialists** build, the **ralph-code-review-orchestrator** self-reviews.
@@ -25,8 +25,9 @@ only tracker.
 3. **Gate 3 — CI.** All GitHub Actions jobs green on the PR. A CI failure
    sends you back to Gate 1 (via **`ci-debugging`**, which is itself TDD).
 4. **Gate 4 — Claude review.** The reviewer posts a top-level `Verdict:`
-   comment. `CHANGES_REQUESTED` / `COMMENTS` send you back to Gate 1 (via
-   **`address-feedback`**). On `LGTM` → merge.
+   comment. `CHANGES_REQUESTED` sends you back to Gate 1 (via
+   **`address-feedback`**). `LGTM` → merge. `COMMENTS` is a sign-off: each
+   finding becomes a follow-up issue, nothing is pushed, and the PR merges.
 
 This worker contract covers Gates 1–2.5 and opening the PR; the orchestrator
 drives Gates 3–4. The taxonomy you dispatch is mapped in
@@ -35,9 +36,9 @@ drives Gates 3–4. The taxonomy you dispatch is mapped in
 ## Steps
 1. **Read your assignment.** `gh issue view "$RALPH_ISSUE" --comments`.
 2. **Read the house rules** (re-read every iteration — ticks are stateless):
-   `CLAUDE.md` (repo root, project config + guardrails) and `AGENTS.md`
-   (development philosophy) are authoritative; skim relevant `docs/` and the
-   roadmap in `prompts/github-issues/`.
+   `CLAUDE.md` and `.claude/agents/shared/house-rules.md` are authoritative;
+   skim the parts of `plans/SPEC_v3.md` and `docs/architecture/ADR/` that the
+   issue touches.
 3. **Verify it isn't already done.**
    `gh pr list --state open --search "in:body Closes #$RALPH_ISSUE"` — if a PR
    is already open against this issue, do NOT open a second one; comment what
@@ -52,7 +53,7 @@ drives Gates 3–4. The taxonomy you dispatch is mapped in
    (never `cd` to the repo root, never `git checkout main`).
 5. **Architect the issue.** Spawn the **ralph-chief-architect**
    (`Agent`, `subagent_type: ralph-chief-architect`) with the issue body, comments, and
-   a pointer to `CLAUDE.md`/`AGENTS.md`. It returns an **Architecture Plan**: the
+   a pointer to `CLAUDE.md`. It returns an **Architecture Plan**: the
    design approach, touch-list, TDD test strategy, an **ordered dispatch list**,
    and **risk flags** (security / performance / deps / docs). You execute that
    list — you do not improvise the design.
@@ -62,7 +63,7 @@ drives Gates 3–4. The taxonomy you dispatch is mapped in
    ralph-chief-architect, model: "opus")` — and, if it will keep recurring,
    flip the pin for the rest of the run with
    `./scripts/ralph/architect-model.sh opus`. See
-   `.claude/agents/shared/README.md` → *Fable fallback*.
+   `.claude/agents/README.md` → *Fable fallback*.
 6. **Dispatch the build.** The test- and implementation-specialists *embody* the
    `stay-green` Red→Green→Refactor discipline and `max-quality-no-shortcuts`
    (no bypasses) — that is now the TDD path; you do not separately invoke the
@@ -73,8 +74,8 @@ drives Gates 3–4. The taxonomy you dispatch is mapped in
    - **Gate 1 GREEN** — `Agent(ralph-implementation-specialist)`: implement to green,
      then refactor.
    - **Cross-cutting — only those the architect flagged:**
-     `Agent(ralph-security-specialist)` (auth/JWT/CORS/secrets/input/DB),
-     `Agent(ralph-performance-specialist)` (queries/hot paths/large lists),
+     `Agent(ralph-security-specialist)` (orders/tokens/secrets/untrusted text),
+     `Agent(ralph-performance-specialist)` (per-tick work/unbounded lists),
      `Agent(ralph-documentation-specialist)` (new/changed public API),
      `Agent(ralph-dependency-review-specialist)` (manifest/lockfile changes — read-only,
      hand its fixes to ralph-implementation-specialist). Omit any specialist the
@@ -92,21 +93,22 @@ drives Gates 3–4. The taxonomy you dispatch is mapped in
    blocking finding (drop to Gate 1 via the owning specialist) until `CLEAN`.
 8. **Stay scoped.** Implement exactly the issue. Found an unrelated bug?
    `gh issue create` for it and reference in the PR — do not fix it here.
-9. **Commit.** Conventional-commit subject (e.g. `feat(backend): …`), body
+9. **Commit.** Conventional-commit subject (e.g. `feat(selector): …`), body
    referencing the issue, ending with the repo trailer:
    `Co-Authored-By: Claude <noreply@anthropic.com>` (kept model-agnostic — a
    tick's commit is produced across several models: the conductor plus
    specialists on whichever tiers `.claude/agents/README.md` assigns)
    (pre-commit hooks run on commit; if a hook fails, that's Gate 2 — fix it,
    never `--no-verify`).
-10. **Push & open the PR** with `gh pr create --body-file <tmpfile>`. Body
+10. **Push once & open the PR.** Every push re-runs the whole of CI and the
+    review, so push when Gate 2 and Gate 2.5 are both clear, not before. Use `gh pr create --body-file <tmpfile>`. Body
     includes: `## Summary` (1–3 bullets), `## Test plan` (what you ran),
     `Closes #$RALPH_ISSUE` on its own line (marks in-flight for the picker and
     auto-closes the issue on merge), and `Refs #<parent-epic>` if the issue
     names one.
 11. **Hand back to the orchestrator** (do not poll, sleep, or address feedback
-    here). It drives CI (Gate 3) and the verdict (Gate 4) via per-PR webhook
-    subscriptions plus your background-worker completion wake — one lane per
+    here). It drives CI (Gate 3) and the verdict (Gate 4) via per-PR
+    watchers plus your background-worker completion wake — one lane per
     worktree, none waiting on another.
 
 ## Hard constraints
@@ -118,6 +120,11 @@ drives Gates 3–4. The taxonomy you dispatch is mapped in
   `check-all.sh` drift-checks it against `constraints-quality.txt` and
   PATH-prepends it automatically. NEVER build per-lane venvs, NEVER use
   `--break-system-packages`, and NEVER sync or pollute global site-packages.
+- **Your own scratch directory (issue #549).** Lanes in one session share a
+  temp directory, so a loose script there can be overwritten by a sibling while
+  it runs. Put throwaway scripts, logs and backups only under
+  `$(scripts/ralph/fleet.sh scratch "$RALPH_ISSUE")`. `release` deletes it, so
+  copy anything the PR should keep into the PR.
 - **No blocking waits — never hang the lane.** Never write an unbounded shell
   polling loop (`until <cond>; do …; sleep N; done`, `while ! <cond>; do sleep N; done`,
   or open-ended sleep-and-retry). Waiting on CI/review/merge is the
@@ -134,9 +141,11 @@ drives Gates 3–4. The taxonomy you dispatch is mapped in
   a gate. If a dependency is deliberately pinned pending a larger upgrade epic,
   note that epic's issue number in `.github/dependabot.yml`'s `ignore` comment.
 - Never disable a CI check or pre-commit hook, and never lower a quality
-  threshold to pass. No `# noqa` / `# type: ignore` / `// @ts-ignore` /
-  `// eslint-disable` / `@pytest.mark.skip` without an `Issue #N`
-  justification (see `max-quality-no-shortcuts`).
+  threshold to pass. No `# noqa` / `# type: ignore` /
+  `@pytest.mark.skip` without an `Issue #N`
+  justification (see `max-quality-no-shortcuts`). A flaky test is worse than no
+  test: fix its root cause, decouple it, or delete it with a stated reason.
+- Never build a no-AI stand-in for a feature that is meant to use a model.
 - If the issue is genuinely blocked (depends on unbuilt infra the body didn't
   anticipate): comment why, apply a blocking label via `gh issue edit`
   (e.g. `blocked` or `needs-spec`), and return WITHOUT a PR. The picker skips
@@ -146,7 +155,7 @@ drives Gates 3–4. The taxonomy you dispatch is mapped in
 - [ ] ralph-chief-architect produced the plan; you dispatched the specialists it named
       (and only those).
 - [ ] PR open against `main`; body contains `Closes #$RALPH_ISSUE`.
-- [ ] The relevant `./scripts/<side>/check-all.sh` exits 0 (Gate 2 green).
+- [ ] `./scripts/check-all.sh` exits 0 (Gate 2 green).
 - [ ] ralph-code-review-orchestrator returned `CLEAN` before push (Gate 2.5).
 - [ ] New tests pass; existing tests still pass; thresholds met.
 - [ ] PR has a `## Test plan`.

@@ -58,10 +58,8 @@ plans to the same standard, and every rule in
    gates, thresholds, and anti-bypass block bind every plan you produce and are
    **not** auto-injected into your context; the link is inert until you read it.
 1. **Read the assignment.** The issue body + comments, then `CLAUDE.md`,
-   `AGENTS.md`, and the product/design docs named in `shared/house-rules.md`
-   when product/UX judgment matters. For frontend/UX work also skim the design
-   system's token reference if one exists. Skim the relevant `docs/` and any
-   epic doc the issue names.
+   the parts of `plans/SPEC_v3.md` the issue cites, and any ADR under
+   `docs/architecture/ADR/` that touches the same area.
 2. **Map the codebase.** Use Read/Grep/Glob to locate the exact files, existing
    patterns, and reusable utilities. **Where nested spawning is available**, an
    `Explore` sub-agent can widen the fan-out — but if it is not, fall back to
@@ -70,12 +68,12 @@ plans to the same standard, and every rule in
 3. **Decide the design.** The smallest coherent change that satisfies the issue
    at threshold quality. Name the interfaces/signatures/models that change.
 4. **Flag the risks** — which of these the issue genuinely touches:
-   - **security** → auth/JWT, CORS, secrets, user input, DB queries, file/network I/O
-   - **performance** → N+1 queries, hot endpoints, large lists/renders, algorithms
-   - **dependencies** → `requirements*.txt` / `package.json` / lockfile changes
+   - **security** → order submission, risk-kernel tokens, credentials, untrusted text (market data, web pages, model output), file/network I/O
+   - **performance** → work repeated per tick or per candidate, unbounded lists, algorithms
+   - **dependencies** → `requirements*.txt` / `constraints-quality.txt` changes
    - **documentation** → new public API, changed behavior, README/docstring gaps
-   - **migration** → any schema/model change needs a matching migration
-     (schema drift without a migration is a broken deploy — always call it out)
+   - **migration** → a changed ledger event or stored format must still read
+     every ledger already on disk; say how
 5. **Emit the plan** (the deliverable) — see Output Contract. Name a repo
    **skill** for a specialist to load only when the task needs a repo-specific
    procedure (e.g. `mutation-testing`). Do not name a skill for ordinary craft:
@@ -91,9 +89,8 @@ plans to the same standard, and every rule in
 <2–6 sentences: the design, the smallest-change rationale, key trade-offs.>
 
 ### Touch list
-- backend/... — <what & why>     (or "frontend side: none")
-- backend/alembic/... — <new revision, if the schema changed; else omit>
-- frontend/... — <what & why>
+- windbreak/... — <what & why>
+- tests/... — <what & why>
 
 ### Reuse
 - <existing fn/util/pattern @ path> — use instead of new code.
@@ -130,15 +127,14 @@ gates, thresholds, anti-bypass, and scope discipline bind every plan you produce
 
 ## Example
 
-**Issue #812**: "Order totals endpoint returns 500 when a discount crosses a
-billing-period boundary."
+**Issue #812**: "A fill that lands exactly at the settlement time is counted in
+the next day's exposure."
 
-**Plan (abridged)**: Approach — bug in `backend/src/domain/billing.py`
-period-bucket math; fix the boundary calc, no schema change. Touch list —
-`domain/billing.py`, `tests/domain/test_billing.py`. Reuse — existing
-`period_bucket()` helper. Test strategy — failing test reproducing the
-boundary 500 first (TDD RED). Dispatch — (1) ralph-test-specialist: regression test
-for the boundary; (2) ralph-implementation-specialist: fix the calc + refactor. Risk
+**Plan (abridged)**: Approach — an off-by-one in the day-bucket comparison; fix
+the boundary, no stored format changes. Touch list — the exposure module and its
+test module. Reuse — the existing day-bucket helper. Test strategy — a failing
+test at the exact boundary first (TDD RED). Dispatch — (1) ralph-test-specialist:
+regression test for the boundary; (2) ralph-implementation-specialist: fix the calc + refactor. Risk
 flags: security=n performance=n deps=n docs=n. Blocked? no.
 
 ---

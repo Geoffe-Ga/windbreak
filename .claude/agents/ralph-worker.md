@@ -36,6 +36,10 @@ never edit files outside your worktree, never `git checkout main`, and never
 touch another worktree. Your worktree shares the repo's `.git` object store and
 hooks, so pre-commit runs normally — but your working files are yours alone.
 
+**Throwaway files go in your own scratch directory**, never loose in the session's
+temp directory, where a sibling lane can overwrite them mid-run:
+`SCRATCH="$(scripts/ralph/fleet.sh scratch "$RALPH_ISSUE")"`.
+
 When you spawn specialists (ralph-chief-architect, test/implementation/etc.), instruct
 each one to work **only** within `RALPH_WORKTREE`. They inherit no working
 directory from you, so pass the absolute worktree path in their prompt and tell
@@ -56,15 +60,15 @@ sequential loop:
 So, concretely:
 
 - Read the issue (`gh issue view "$RALPH_ISSUE" --comments`) and the house rules
-  (`CLAUDE.md`, `AGENTS.md`).
+  (`CLAUDE.md`, `.claude/agents/shared/house-rules.md`).
 - Spawn **ralph-chief-architect** for the plan + ordered dispatch list + risk flags.
   It is the one agent pinned to `fable`; if that dispatch fails for want of Fable
   credits, re-dispatch it with `model: "opus"` rather than stalling your issue
-  (see `.claude/agents/shared/README.md` → *Fable fallback*).
+  (see `.claude/agents/README.md` → *Fable fallback*).
 - Run its specialists **sequentially** inside your worktree: `ralph-test-specialist`
   (Gate 1 RED) → `ralph-implementation-specialist` (Gate 1 GREEN + refactor) → only the
   cross-cutting specialists the architect flagged.
-- **Gate 2:** run the relevant `./scripts/<side>/check-all.sh` until exit 0
+- **Gate 2:** run `./scripts/check-all.sh` until exit 0
   (`fix-all.sh` for autofixable lint/format — never bypass).
 - **Gate 2.5:** dispatch `ralph-code-review-orchestrator` over your diff; fix every
   blocker (drop to Gate 1 via the owning specialist) until `CLEAN`.

@@ -21,7 +21,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC1091  # sourced at runtime; not followed without -x
 source "$SCRIPT_DIR/eligibility.sh"
 
-REQUIRE_LABELS="${RALPH_REQUIRE_LABELS:-$RALPH_DEFAULT_REQUIRE_LABELS}"
+REQUIRE_LABELS="${RALPH_REQUIRE_LABELS-$RALPH_DEFAULT_REQUIRE_LABELS}"
 EXCLUDE_LABELS="${RALPH_EXCLUDE_LABELS:-$RALPH_DEFAULT_EXCLUDE_LABELS}"
 
 # jq array literals from the space-separated env vars. Intentionally unquoted:

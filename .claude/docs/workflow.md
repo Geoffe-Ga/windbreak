@@ -1,6 +1,6 @@
 # Development Workflow
 
-**Navigation**: [← Back to CLAUDE.md](../CLAUDE.md) | [← Quality Standards](quality-standards.md) | [Testing →](testing.md)
+**Navigation**: [← Back to CLAUDE.md](../../CLAUDE.md) | [← Quality Standards](quality-standards.md) | [Testing →](testing.md)
 
 ---
 
@@ -71,7 +71,7 @@ For those committed to maximum quality engineering:
 
 ## 2. Stay Green Workflow
 
-**Policy**: Never request review with failing checks. Never merge without LGTM.
+**Policy**: Never request review with failing checks. Never merge without a sign-off: LGTM, or COMMENTS with every finding filed as a follow-up issue.
 
 The Stay Green workflow enforces iterative quality improvement through **3 sequential automated gates**, plus a manual mutation gate reserved for the pre-v1.0.0 release. Each gate must pass before proceeding to the next.
 
@@ -81,7 +81,10 @@ The Stay Green workflow enforces iterative quality improvement through **3 seque
    - Run `./scripts/check-all.sh`
    - Fix all formatting, linting, types, complexity, security issues
    - Fix tests and coverage (90%+ required)
-   - Only push when all local checks pass (exit code 0)
+   - Only push when all local checks pass (exit code 0), and push once: every
+     push re-runs the whole of CI and the review
+   - A flaky test is worse than no test: fix its root cause, decouple what it
+     tests, or delete it with a stated reason. Never retry, quarantine or skip it
 
 2. **Gate 2: CI Pipeline** (Iterate Until Green)
    - Push to branch: `git push origin feature-branch`
@@ -89,11 +92,13 @@ The Stay Green workflow enforces iterative quality improvement through **3 seque
    - If CI fails: fix locally, re-run Gate 1, push again
    - Only proceed when all CI jobs show ✅
 
-3. **Gate 3: Code Review** (Iterate Until LGTM)
-   - Wait for code review (AI or human)
-   - If feedback provided: address ALL concerns
-   - Re-run Gate 1, push, wait for CI
-   - Only merge when review shows LGTM with no reservations
+3. **Gate 3: Code Review** (Iterate Until Signed Off)
+   - Wait for the verdict on the current head commit: `./scripts/ralph/pr-ready.sh <PR>`
+     checks who posted it and what it reviewed
+   - `CHANGES_REQUESTED`: address every concern test-first, re-run Gate 1, push once
+   - `COMMENTS`: never iterate. File each finding as a `P0`–`P3` follow-up issue,
+     push nothing, and merge on green CI
+   - `LGTM`: merge on green CI
 
 ### 2.1a Manual Pre-Release Gate: Mutation Testing (≥80%)
 
@@ -114,7 +119,7 @@ Before creating/updating a PR:
 - [ ] Gate 1: `./scripts/check-all.sh` passes locally (exit 0)
 - [ ] Push changes: `git push origin feature-branch`
 - [ ] Gate 2: All CI jobs show ✅ (green)
-- [ ] Gate 3: Code review shows LGTM
+- [ ] Gate 3: Code review shows LGTM, or COMMENTS with every finding filed
 - [ ] Ready to merge!
 
 Before a v1.0.0 release only:
@@ -126,7 +131,8 @@ Before a v1.0.0 release only:
 ❌ **Don't** skip local checks (`git commit --no-verify`)
 ❌ **Don't** lower quality thresholds to pass
 ❌ **Don't** ignore review feedback
-❌ **Don't** merge without LGTM
+❌ **Don't** merge without LGTM, or COMMENTS with every finding filed
+❌ **Don't** push again to polish a PR that is already signed off
 
 ### 2.4 Exception: checks whose subject is live repository state
 
@@ -199,8 +205,8 @@ switch that turns the guard off, held green by whoever remembers to remove it.
    ```bash
    git checkout main
    git pull origin main
-   git checkout -b feature/<issue-number>-<description>
-   # Example: feature/6-add-authentication
+   git checkout -b issue/<issue-number>-<slug>
+   # Example: issue/532-picker-sees-every-lane
    ```
 
 2. **Implement Changes**
@@ -226,28 +232,27 @@ switch that turns the guard off, held green by whoever remembers to remove it.
 4. **Commit with Conventional Commits**
    ```bash
    git add .
-   git commit -m "feat(auth): implement authentication (#6)"
-   # Or: fix(api): handle edge case in validation (#15)
+   git commit -m "feat(selector): cap exposure per event (#6)"
+   # Or: fix(ledger): handle an empty segment (#15)
    # Or: docs: update README with setup instructions
    ```
 
 5. **Create Pull Request**
    - Reference the issue number in the PR title
    - Ensure all CI checks pass
-   - Request review from CODEOWNERS
+   - The review runs by itself on every push
 
 6. **Merge to Main**
-   - Requires at least one review approval
-   - All CI checks must pass
-   - Commit history must be linear
+   - Signed off at Gate 3, on the current head commit
+   - All required CI checks must pass
+   - Squash-merge
 
 ### 3.2 Branch Strategy
 
 - `main`: Production-ready code, always deployable
-- `feature/*`: Feature development (created from main)
-- `bugfix/*`: Bug fixes (created from main)
-- `hotfix/*`: Emergency production fixes (created from main)
+- `issue/<number>-<slug>`: one issue, created from main. The loop reads the
+  number to know which issues are being worked on
 
 ---
 
-**Navigation**: [← Back to CLAUDE.md](../CLAUDE.md) | [← Quality Standards](quality-standards.md) | [Testing →](testing.md)
+**Navigation**: [← Back to CLAUDE.md](../../CLAUDE.md) | [← Quality Standards](quality-standards.md) | [Testing →](testing.md)

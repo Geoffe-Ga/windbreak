@@ -53,7 +53,8 @@ while [[ $# -gt 0 ]]; do
             cat << EOF
 Usage: $(basename "$0") [OPTIONS]
 
-Run tests using Pytest.
+Run tests using Pytest, in parallel with one worker per core. PYTEST_WORKERS
+sets the number; PYTEST_WORKERS=0 runs them in one process, to debug a test.
 
 OPTIONS:
     --unit          Run unit tests only (default)
@@ -116,7 +117,7 @@ if $VERBOSE; then
 fi
 
 # Build pytest arguments
-PYTEST_ARGS=(-v)
+PYTEST_ARGS=(-n "${PYTEST_WORKERS:-auto}")
 
 # Every -m below must carry `and not container`, and this is not optional.
 # pytest takes the LAST -m it is given, so any selection here REPLACES the
