@@ -16,10 +16,12 @@
 # into the SAME site-packages at once and corrupt it (interleaved writes), or
 # thrash it back and forth when their branches pin different constraints. So the
 # create+install section is serialized with an advisory lock:
-#   - Mechanism: a mkdir-based lock directory ("<venv>.lock"). mkdir is atomic
-#     on every POSIX filesystem, and unlike flock(1) it needs no extra binary --
-#     macOS ships no flock(1) by default, while the Linux CI runner does, so a
-#     mkdir lock is the portable common denominator that works on both.
+#   - Mechanism: a lock directory ("<venv>.lock") whose "pid" file is created
+#     with bash's noclobber redirection. Whoever creates that file holds the
+#     lock. noclobber is an exclusive open(2) made by bash itself, so it needs
+#     no flock(1), which macOS lacks, and does not lean on mkdir(1): the one in
+#     Ubuntu 26.04 lets two racing callers both succeed, and two lanes then
+#     installed into the venv at once.
 #   - Liveness: the lock records its holder's PID; a lock whose holder PID is no
 #     longer alive is treated as stale and reclaimed (atomically, so two lanes
 #     can't both reclaim it), so a lane that crashes mid-provision -- or is
@@ -214,23 +216,42 @@ lock_is_stale() {
     return 0
 }
 
+# Create a file only if it does not exist, with this PID in it. Exactly one of
+# any number of racing callers succeeds.
+create_exclusive() {
+    (
+        set -o noclobber
+        printf '%s\n' "$$" > "$1"
+    ) 2>/dev/null
+}
+
+# Drop a dead holder's PID file, so the lock can be taken again. One lane at a
+# time, and the holder is read again once this lane is the one: without both, a
+# slow lane could delete the PID of a lane that had just taken the lock.
+reclaim_stale_lock() {
+    create_exclusive "$VENV_LOCK/reclaim" || return 0
+    if lock_is_stale; then
+        rm -f "$VENV_LOCK/pid"
+    fi
+    rm -f "$VENV_LOCK/reclaim"
+}
+
 # Acquire the advisory lock, waiting up to PROVISION_LOCK_TIMEOUT seconds for a
 # live holder to release it (reclaiming a stale one immediately). Returns 1 on
 # timeout without ever stealing a live lock.
 acquire_lock() {
     local timeout="${PROVISION_LOCK_TIMEOUT:-300}" waited_ds=0 timeout_ds
     timeout_ds=$((timeout * 10))
-    while ! mkdir "$VENV_LOCK" 2>/dev/null; do
+    while true; do
+        # The directory may vanish between these two when a holder releases, and
+        # the PID file is then simply not created: go round again.
+        mkdir -p "$VENV_LOCK" 2>/dev/null || true
+        if create_exclusive "$VENV_LOCK/pid"; then
+            LOCK_HELD=true
+            return 0
+        fi
         if lock_is_stale; then
-            # Reclaim atomically: rename the stale dir to a unique name and only
-            # the rename WINNER removes it. A plain `rm -rf` here would be racy
-            # -- two lanes could both read the dead PID, both remove, and both
-            # then mkdir (one clobbering the other's fresh lock), so both would
-            # believe they hold it and run concurrent installs. `mv <dir>
-            # <unique>` is atomic: the loser's source is already gone, its mv
-            # fails, and it simply loops to re-contend on mkdir.
-            mv "$VENV_LOCK" "$VENV_LOCK.stale.$$" 2>/dev/null && rm -rf "$VENV_LOCK.stale.$$"
-            continue
+            reclaim_stale_lock
         fi
         if ((waited_ds >= timeout_ds)); then
             printf 'Timed out after %ss waiting for the venv lock at %s\n' \
@@ -241,15 +262,15 @@ acquire_lock() {
         sleep 0.2
         waited_ds=$((waited_ds + 2))
     done
-    printf '%s\n' "$$" > "$VENV_LOCK/pid"
-    LOCK_HELD=true
-    return 0
 }
 
 # Release the lock if this process holds it (idempotent; safe as an EXIT trap).
 release_lock() {
     if [[ "$LOCK_HELD" == true ]]; then
-        rm -rf "$VENV_LOCK"
+        # Only our own PID file, then the directory if nobody else is using it:
+        # a recursive delete could take a waiting lane's fresh PID file with it.
+        rm -f "$VENV_LOCK/pid"
+        rmdir "$VENV_LOCK" 2>/dev/null || true
         LOCK_HELD=false
     fi
 }
