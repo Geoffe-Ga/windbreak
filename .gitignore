@@ -30,3 +30,7 @@ mutants/
 # Virtual environments
 .venv/
 venv/
+
+# Ralph fleet: lane worktrees, scratch directories, drafts, and the pause switch
+.ralph/
+scripts/ralph/.paused

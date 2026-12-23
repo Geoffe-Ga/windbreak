@@ -34,7 +34,7 @@ runs on Sonnet — synthesis and conflict resolution are focused review work.
 | --- | --- | --- |
 | Correctness/maintainability | ralph-implementation-specialist | any production code |
 | Tests | ralph-test-specialist | any code that should be covered |
-| Security | ralph-security-specialist | auth/input/DB/secrets/CORS/IO |
+| Security | ralph-security-specialist | orders/tokens/secrets/untrusted text/IO |
 | Performance | ralph-performance-specialist | queries, hot paths, large lists |
 | Documentation | ralph-documentation-specialist | new/changed public API or behavior |
 | Dependencies | ralph-dependency-review-specialist | manifests/lockfiles |

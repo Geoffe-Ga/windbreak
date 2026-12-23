@@ -15,10 +15,12 @@
 # scripts/ralph (a single-source test enforces that); consumers read it via the
 # RALPH_DEFAULT_* variables rather than re-embedding the literal.
 
-# Labels an issue MUST all carry to be eligible. Empty = no required label.
+# Labels an issue MUST all carry to be eligible. An unattended loop only starts
+# issues somebody marked fully specified; consumers read RALPH_REQUIRE_LABELS
+# with `-`, not `:-`, so setting it to the empty string turns the gate off.
 # Exported (not merely assigned) so shellcheck sees them as consumed by the
 # sourcing scripts, which it cannot otherwise infer for a sourced library.
-export RALPH_DEFAULT_REQUIRE_LABELS=""
+export RALPH_DEFAULT_REQUIRE_LABELS="agent-ready"
 
 # Labels that DISQUALIFY an issue: housekeeping / deferred / in-flight markers.
 export RALPH_DEFAULT_EXCLUDE_LABELS="epic wontfix duplicate invalid question blocked needs-spec future-work do-not-auto-merge in-progress"

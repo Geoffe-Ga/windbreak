@@ -90,3 +90,11 @@ readonly VERDICT_COMMENTS_RE="${VERDICT_PREFIX_RE}"'[^a-zA-Z0-9]+comments'
 # `(?im)` flags are honoured only by jq's test(), never by BSD grep -E.
 # shellcheck disable=SC2034
 readonly REVIEW_SUBJECT_RE='(?im)^\\s*review\\s+subject:\\s*pr\\s*#[0-9]+\\s*@\\s*[0-9a-f]{7,40}\\s*$'
+#
+# --- TOKEN EXTRACTION --------------------------------------------------------
+# Captures the token on a verdict line. pr-ready.sh takes the LAST match in the
+# body, because code-review.yml prints its own "## Verdict:" line after the
+# review text: a verdict-shaped line quoted inside the review (from the diff,
+# say) comes earlier and must never win over the real one.
+# shellcheck disable=SC2034
+readonly VERDICT_TOKEN_RE="${VERDICT_PREFIX_RE}"'[^a-zA-Z0-9]+([a-z_]+)'

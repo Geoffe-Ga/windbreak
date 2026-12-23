@@ -15,7 +15,7 @@
 #
 # The allowlist is deliberately exactly {fable, opus} — the two models the
 # role-based policy sanctions for the architect seat (see
-# .claude/agents/shared/README.md). It is a capacity switch, not a general-purpose
+# .claude/agents/README.md). It is a capacity switch, not a general-purpose
 # frontmatter editor, so a typo can never silently pin the architect to a model
 # nobody chose.
 #

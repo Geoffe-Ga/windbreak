@@ -73,6 +73,20 @@ fi
 # restore parallel config
 printf '{"max_workers": 4, "parallel_enabled": true}\n' > "$REPO/scripts/ralph/state.json"
 
+# --- each lane has its own scratch directory (issue #549) ------------------
+SCRATCH="$(run scratch 101)"
+OTHER="$(run scratch 102)"
+if [[ -d "$SCRATCH" && -d "$OTHER" && "$SCRATCH" != "$OTHER" ]]; then
+  ok "two lanes get two scratch directories"
+else
+  bad "two lanes get two scratch directories ('$SCRATCH', '$OTHER')"
+fi
+check "scratch is the same from inside the worktree" "$SCRATCH" \
+  "$(cd "$DIR" && "$FLEET" scratch 101)"
+rc=0
+run scratch ../oops >/dev/null 2>&1 || rc=$?
+check "scratch refuses a name that is no issue number" "1" "$rc"
+
 # --- sync clean: merge advanced main into the branch -----------------------
 (
   cd "$WORK/upstream"
@@ -103,6 +117,8 @@ fi
 # --- release removes worktree + branch -------------------------------------
 run release 101 >/dev/null 2>&1
 if [[ -d "$DIR" ]]; then bad "release removed worktree dir"; else ok "release removed worktree dir"; fi
+if [[ -d "$SCRATCH" ]]; then bad "release removed the scratch directory"; else ok "release removed the scratch directory"; fi
+if [[ -d "$OTHER" ]]; then ok "a sibling's scratch survives"; else bad "a sibling's scratch survives"; fi
 check "count back to 1 after release" "1" "$(run count)"
 if (cd "$REPO" && git show-ref --verify --quiet refs/heads/issue/101-add-widget-endpoint); then
   bad "release deleted branch"

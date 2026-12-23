@@ -2,130 +2,188 @@
 # scripts/ralph/pr-ready.sh
 #
 # Authoritative "is this lane safe to merge?" check for the Ralph orchestrator
-# (ralph-tick.md Step 1). Prints exactly one status token and exits 0 (it is a
-# query — a non-zero exit means a usage/tooling error, never a PR verdict):
+# (ralph-tick.md Step 1), watch-pr.sh, and the address-feedback and
+# await-claude-review skills. Prints exactly one token and exits 0. It is a
+# query: exit 2 means a usage or tooling error, never a verdict on the PR.
 #
-#   ready             LGTM (fresh) + CI green + up-to-date with main  → merge now
-#   behind            LGTM (fresh) + CI green but mergeStateStatus BEHIND → sync first
-#   comments          COMMENTS (fresh) + CI green + CLEAN → address feedback, then merge
-#   comments-behind   COMMENTS (fresh) + CI green but BEHIND → address feedback + sync
-#   changes-requested a FRESH verdict-bearing comment that is neither LGTM nor
-#                     COMMENTS (CHANGES_REQUESTED / unknown, by elimination) → Step 2
-#   pending           CI still running → wait for a later wake
-#   ci-failed         CI has a failing/errored check → Step 2 (ci-debugging)
-#   awaiting-review   no fresh verdict at all (missing verdict, or stale — posted
-#                     at-or-before HEAD) → wait for the reviewer
+#   Merge now
+#     ready                LGTM for this head, every check passed, up to date
+#     ready-comments       same with COMMENTS: file each finding as a follow-up
+#                          issue first, then merge. Never iterate on it.
+#   Act on the lane
+#     behind               signed off and green, but main moved: sync first
+#     conflicted           conflicts with main; GitHub starts no CI or review runs
+#     ci-failed            a check other than the review failed
+#     changes-requested    the verdict for this head is neither LGTM nor COMMENTS
+#     review-failed        the review check failed with no verdict to explain it
+#   Wait
+#     pending              checks still running, or not started yet
+#     awaiting-review      checks passed, no verdict for this head yet
+#     unknown              GitHub has not finished computing mergeability
+#     transport-error      GitHub could not be read; says nothing about the PR
+#   Needs a person
+#     draft                still a draft
+#     optout               a hold label on the PR or on the issue it closes
+#     blocked              signed off and green, but branch protection refuses
+#     review-self-skipped  the PR edits code-review.yml, so the reviewer skips it
+#   gone                   already merged or closed
 #
-# WHY THIS EXISTS: the previous all-lanes Monitor grepped `gh pr checks` output
-# for ': pending'. That output is TAB-delimited (name<TAB>pending<TAB>...), so the
-# grep never matched and a still-running CI was read as settled — a false READY
-# that could merge a PR with pending/failing checks. CI state here is keyed off
-# the `gh pr checks` EXIT CODE, which is authoritative: 0 = all passed, 8 = some
-# pending, anything else = failure. No text parsing of the checks table at all.
+# WHICH VERDICT COUNTS. The repository is public, so anyone can comment
+# "## Verdict: LGTM". A verdict counts only when all of these hold:
+#   * the github-actions[bot] app posted it, and nobody edited it since;
+#   * it names this PR and this exact head commit on its "Review subject:" line
+#     (issue #400), so a review of older code or of another PR never counts;
+#   * it is the newest such comment, read from its LAST verdict line.
 #
-# Stale-verdict guard: a review verdict only counts when it was posted AFTER the
-# PR's HEAD commit. An LGTM from before the latest push is stale (it reviewed
-# older code) and must not gate a merge.
+# The review check may be red on purpose: a CHANGES_REQUESTED verdict can fail
+# it. So a failing review check on its own is explained by its verdict first,
+# and reads as review-failed only when no verdict explains it.
+#
+# Everything here is REST (`gh api`), because some cloud sessions refuse the
+# GraphQL that `gh pr view` and `gh pr checks` use.
 #
 # Usage:  pr-ready.sh <PR_NUMBER> [--repo <owner/repo>]
+# Env:    RALPH_OPTOUT_LABELS  space-separated hold labels (do-not-auto-merge)
 set -euo pipefail
 
-# `gh pr checks` exit code that means "checks still pending" (gh's documented
-# contract: 0 = pass, 8 = pending, other = failure).
-readonly CHECKS_PENDING_EC=8
+readonly PAGE_SIZE=100
+readonly MAX_PAGES=20 # 2,000 comments or checks: far past any real PR
+readonly REVIEW_CHECK="claude-review"
+readonly REVIEW_WORKFLOW=".github/workflows/code-review.yml"
+readonly REVIEW_BOT="github-actions[bot]"
+readonly OPTOUT_LABELS="${RALPH_OPTOUT_LABELS:-do-not-auto-merge}"
 
 die() { echo "pr-ready: $1" >&2; exit 2; }
+emit() { printf '%s\n' "$1"; exit 0; }
 
 pr=""
-repo_args=()
+# gh fills {owner}/{repo} in from the checkout's remote.
+repo="{owner}/{repo}"
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --repo) [[ $# -ge 2 ]] || die "--repo needs a value"; repo_args+=(--repo "$2"); shift 2 ;;
+    --repo) [[ $# -ge 2 ]] || die "--repo needs a value"; repo="$2"; shift 2 ;;
     -*)     die "unknown option: $1" ;;
     *)      [[ -z "$pr" ]] || die "unexpected extra argument: $1"; pr="$1"; shift ;;
   esac
 done
 [[ "$pr" =~ ^[0-9]+$ ]] || die "usage: pr-ready.sh <PR_NUMBER> [--repo <owner/repo>]"
+command -v gh >/dev/null 2>&1 || die "gh CLI not found"
+command -v jq >/dev/null 2>&1 || die "jq not found"
 
-# The verdict-regex constants (VERDICT_PREFIX_RE/VERDICT_RE/VERDICT_LGTM_RE/
-# VERDICT_COMMENTS_RE) live in verdict-regex.sh — the single source of truth
-# shared with the post gate
-# (assert-review-posted.sh). Resolve it relative to THIS script (not cwd) so the
-# check stays cwd-independent. See that file for the full escaping commentary.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/ralph/verdict-regex.sh
 # shellcheck disable=SC1091  # sourced at runtime; not followed without -x
 source "$SCRIPT_DIR/verdict-regex.sh"
 
-# `${arr[@]+"${arr[@]}"}` expands to nothing when the array is empty instead of
-# tripping `set -u` on bash 3.2 (stock /bin/bash on macOS).
-gh_args=("$pr" ${repo_args[@]+"${repo_args[@]}"})
+# Read one endpoint. An unreadable answer is about the network, not the PR.
+api() {
+  local out
+  out="$(gh api "repos/$repo/$1" 2>/dev/null)" || return 1
+  jq -e . >/dev/null 2>&1 <<<"$out" || return 1
+  printf '%s\n' "$out"
+}
 
-# --- CI state from the exit code, not the text table -----------------------
-ci_ec=0
-gh pr checks "${gh_args[@]}" >/dev/null 2>&1 || ci_ec=$?
-if [[ "$ci_ec" -eq "$CHECKS_PENDING_EC" ]]; then
-  echo "pending"; exit 0
-elif [[ "$ci_ec" -ne 0 ]]; then
-  echo "ci-failed"; exit 0
+# Read every page of a list endpoint as one JSON array. $2 selects the array
+# inside each page. Pages are walked by hand because `gh api --paginate` can
+# stop early without an error, and a missed page could hide the newest verdict.
+api_list() {
+  local path="$1" select="$2" page=1 body items all='[]'
+  while ((page <= MAX_PAGES)); do
+    body="$(api "$path?per_page=$PAGE_SIZE&page=$page")" || return 1
+    items="$(jq -c "$select" <<<"$body")" || return 1
+    all="$(jq -c -s 'add' <<<"$all $items")" || return 1
+    (($(jq 'length' <<<"$items") == PAGE_SIZE)) || { printf '%s\n' "$all"; return 0; }
+    page=$((page + 1))
+  done
+  return 1 # more pages than the cap: never judge a list we only half read
+}
+
+# True when the JSON label array on stdin holds one of the hold labels.
+has_optout() {
+  jq -e --arg want "$OPTOUT_LABELS" \
+    '($want | ascii_downcase | split(" ")) as $w
+     | any(.[]; (.name | ascii_downcase) as $n | $w | index($n))' >/dev/null
+}
+
+if ! pull="$(api "pulls/$pr")"; then
+  # A number that is not a pull request would otherwise read as an outage and
+  # keep a watcher polling until its timeout.
+  if [[ "$(gh api "repos/$repo/pulls/$pr" 2>&1 || true)" == *"HTTP 404"* ]]; then
+    die "no pull request #$pr in this repository"
+  fi
+  emit transport-error
+fi
+[[ "$(jq -r '.state' <<<"$pull")" == "open" ]] || emit gone
+[[ "$(jq -r '.draft' <<<"$pull")" != "true" ]] || emit draft
+
+# --- a person's hold, on the PR or on any issue it closes --------------------
+if jq '.labels' <<<"$pull" | has_optout; then emit optout; fi
+linked="$(jq -r '.body // ""' <<<"$pull" \
+  | grep -oiE '(close[sd]?|fix(e[sd])?|resolve[sd]?)[[:space:]]+#[0-9]+' \
+  | grep -oE '[0-9]+' | sort -u || true)"
+for issue in $linked; do
+  issue_json="$(api "issues/$issue")" || emit transport-error
+  if jq '.labels' <<<"$issue_json" | has_optout; then emit optout; fi
+done
+
+merge_state="$(jq -r '.mergeable_state // "unknown"' <<<"$pull")"
+[[ "$merge_state" != "dirty" ]] || emit conflicted
+
+# --- checks on the head commit -----------------------------------------------
+head_sha="$(jq -r '.head.sha' <<<"$pull")"
+runs="$(api_list "commits/$head_sha/check-runs" '.check_runs')" || emit transport-error
+statuses="$(api_list "commits/$head_sha/status" '.statuses')" || emit transport-error
+# The newest run of each name decides, as it does for branch protection: a run
+# cancelled by a newer push of the same commit is not a failure.
+checks="$(jq -r --argjson statuses "$statuses" '
+  (group_by(.name) | map(max_by(.id))
+   | map({name, state: (if .status != "completed" then "pending"
+       elif (.conclusion | IN("success", "neutral", "skipped")) then "pass"
+       else "fail" end)}))
+  + ($statuses | map({name: .context, state: (if .state == "success" then "pass"
+       elif .state == "pending" then "pending" else "fail" end)}))
+  | .[] | "\(.state)\t\(.name)"' <<<"$runs")"
+
+[[ -n "$checks" ]] || emit pending # nothing has started for this head yet
+failed="$(sed -n 's/^fail\t//p' <<<"$checks")"
+if [[ -n "$failed" && "$failed" != "$REVIEW_CHECK" ]]; then emit ci-failed; fi
+if grep -q '^pending' <<<"$checks"; then emit pending; fi
+
+# --- the verdict for this exact head -----------------------------------------
+comments="$(api_list "issues/$pr/comments" '.')" || emit transport-error
+verdict="$(jq -r --arg bot "$REVIEW_BOT" \
+  --arg subject "Review subject: PR #$pr @ $head_sha" '
+  map(select(.user.login == $bot and .user.type == "Bot"
+      and .created_at == .updated_at
+      and ((.body // "") | split("\n") | map(rtrimstr("\r")) | index($subject))
+      and (.body | test("'"$VERDICT_RE"'"))))
+  | max_by(.created_at)
+  | if . == null then "" else
+      ([.body | scan("'"$VERDICT_TOKEN_RE"'") | .[0]] | last // "unreadable"
+       | ascii_upcase)
+    end' <<<"$comments")"
+
+if [[ -z "$verdict" ]]; then
+  files="$(api_list "pulls/$pr/files" '.')" || emit transport-error
+  if jq -e --arg f "$REVIEW_WORKFLOW" 'any(.[]; .filename == $f)' >/dev/null <<<"$files"; then
+    emit review-self-skipped
+  fi
+  [[ -z "$failed" ]] || emit review-failed
+  emit awaiting-review
 fi
 
-# --- CI is green: check mergeability + a FRESH verdict ----------------------
-# One call yields "<mergeStateStatus>|<HEAD committedDate>", another the latest
-# top-level verdict as "<createdAt>|<isLGTM>|<isCOMMENTS>". gh applies --jq
-# server-side. The verdict scalar carries three fields so the classifier can
-# distinguish LGTM, COMMENTS, and (by elimination) CHANGES_REQUESTED/unknown
-# from a single query — the same selected verdict comment is tested against both
-# the LGTM and COMMENTS matchers.
-merge_line="$(gh pr view "${gh_args[@]}" \
-  --json mergeStateStatus,commits \
-  --jq '(.mergeStateStatus // "") + "|" + (.commits[-1].committedDate // "")')"
-merge_state="${merge_line%%|*}"
-head_date="${merge_line#*|}"
+case "$verdict" in
+  LGTM)     signed_off="ready" ;;
+  COMMENTS) signed_off="ready-comments" ;;
+  *)        emit changes-requested ;;
+esac
+# Signed off, yet the review check is red: something after the verdict broke.
+[[ -z "$failed" ]] || emit review-failed
 
-verdict_line="$(gh pr view "${gh_args[@]}" \
-  --json comments \
-  --jq "([.comments[] | select(.body != null and (.body | test(\"$VERDICT_RE\")))] | last) as \$v
-        | ((\$v.createdAt // \"\")
-           + \"|\" + ((\$v.body // \"\" | test(\"$VERDICT_LGTM_RE\")) | tostring)
-           + \"|\" + ((\$v.body // \"\" | test(\"$VERDICT_COMMENTS_RE\")) | tostring))")"
-# Split the 3-field "<createdAt>|<isLGTM>|<isCOMMENTS>" scalar (bash-3.2 safe —
-# parameter expansion only). The middle field needs the two-step peel below.
-verdict_date="${verdict_line%%|*}"
-rest="${verdict_line#*|}"
-verdict_lgtm="${rest%%|*}"
-verdict_comments="${rest##*|}"
-
-# Without a HEAD commit time we cannot prove the verdict is fresh — fail closed.
-if [[ -z "$head_date" ]]; then
-  echo "awaiting-review"; exit 0
-fi
-
-# A verdict is FRESH ⇔ a verdict comment was selected (verdict_date non-empty)
-# AND its createdAt is strictly newer than the HEAD commit. RFC3339 UTC
-# timestamps are fixed-width, so a lexical string compare is a correct
-# chronological compare (portable — no date arithmetic).
-#
-# When there is no fresh verdict we split on WHY, because the two cases mean
-# different things but share the awaiting-review outcome:
-#   - verdict_date empty        → no verdict-bearing comment at all → wait.
-#   - stale (≤ HEAD) LGTM/COMMENTS → reviewed older code → wait for a re-review.
-# Either way: awaiting-review. A fresh verdict that is neither LGTM nor COMMENTS
-# is a CHANGES_REQUESTED/unknown verdict, derived by elimination, and is NOT the
-# same as "no verdict" — it gets its own changes-requested token.
-if [[ -z "$verdict_date" ]] || ! [[ "$verdict_date" > "$head_date" ]]; then
-  echo "awaiting-review"; exit 0
-fi
-
-# Fresh verdict present. Classify by matched token; mergeStateStatus splits the
-# mergeable (CLEAN) from the sync-first (BEHIND/other) outcome. LGTM takes
-# precedence over COMMENTS, and anything else is CHANGES_REQUESTED/unknown.
-clean=false
-[[ "$merge_state" == "CLEAN" ]] && clean=true
-if [[ "$verdict_lgtm" == "true" ]]; then
-  if [[ "$clean" == "true" ]]; then echo "ready"; else echo "behind"; fi
-elif [[ "$verdict_comments" == "true" ]]; then
-  if [[ "$clean" == "true" ]]; then echo "comments"; else echo "comments-behind"; fi
-else
-  echo "changes-requested"
-fi
+case "$merge_state" in
+  clean | has_hooks) emit "$signed_off" ;;
+  behind) emit behind ;;
+  # Every check passed above, so "unstable" is GitHub still catching up.
+  unknown | unstable) emit unknown ;;
+  *) emit blocked ;;
+esac

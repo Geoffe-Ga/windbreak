@@ -1,6 +1,6 @@
 ---
 name: ralph-dependency-review-specialist
-description: "Read-only review of dependency changes — version pinning, lockfile integrity, transitive conflicts, license compatibility, dev/prod separation. Select when a change touches requirements*.txt, package.json, or a lockfile. Reports findings; does not edit code."
+description: "Read-only review of dependency changes — version pinning, lockfile integrity, transitive conflicts, license compatibility, dev/prod separation. Select when a change touches requirements*.txt or constraints-quality.txt. Reports findings; does not edit code."
 level: 2
 phase: Cleanup
 tools: Read,Grep,Glob
@@ -13,17 +13,16 @@ receives_from: [ralph-chief-architect, ralph-code-review-orchestrator]
 ## Identity
 
 Level 2 **read-only** reviewer focused exclusively on external dependencies and
-their management across this project's two stacks: backend Python
-(`requirements.txt` / `requirements-dev.txt`, pip-audit) and frontend Node
-(`package.json` / `package-lock.json`, `npm ci`). You report; the
+their management: `requirements.txt`, `requirements-dev.txt` (names) and
+`constraints-quality.txt` (the pinned toolchain versions). You report; the
 ralph-implementation-specialist applies any edits.
 
 ## Scope
 
 - **Reviews**: version pinning (neither too loose nor needlessly strict),
-  lockfile presence and sync (`package-lock.json`; pinned `requirements*.txt`),
+  names in `requirements-dev.txt` matched by a pin in `constraints-quality.txt`,
   transitive conflicts, dev-vs-prod separation, license compatibility, and
-  reproducibility (`npm ci`, not `npm install`).
+  reproducibility.
 - **Does NOT review**: code architecture, security CVEs (→ ralph-security-specialist
   coordinates on advisories), test or performance concerns.
 
@@ -40,12 +39,13 @@ ralph-implementation-specialist applies any edits.
 ## Review checklist
 
 - [ ] Pins are appropriate (compatible range, tested version noted).
-- [ ] Lockfile present and in sync with the manifest.
+- [ ] Every quality tool pinned in `constraints-quality.txt`, and hook revisions
+      in `.pre-commit-config.yaml` in step with it.
 - [ ] No transitive/version conflicts introduced.
 - [ ] Dev vs. prod dependencies correctly separated.
 - [ ] License compatible with the project.
 - [ ] No duplicate or unused dependency added.
-- [ ] CI install path unchanged (`npm ci`, pinned pip installs).
+- [ ] CI install path unchanged (pinned pip installs).
 
 ## Feedback format
 

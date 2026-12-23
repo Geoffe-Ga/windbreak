@@ -11,7 +11,7 @@
 #   issue_list.tsv   "<number>\t<labels-csv>" per candidate (post require/exclude)
 #   pr_bodies        newline-joined open-PR bodies (for Closes/Fixes/Resolves)
 #   labels/<N>       labels CSV for issue N (used to inspect active issues)
-# and creates .ralph/worktrees/issue-<N> dirs to simulate live workers.
+# and adds real linked worktrees on issue/<N> branches to simulate live workers.
 #
 # Run:  bash scripts/ralph/test_pick_next.sh
 set -euo pipefail
@@ -33,7 +33,8 @@ trap 'rm -rf "$WORK"' EXIT
 # --- a git repo so pick-next's worktree detection resolves a toplevel ---------
 REPO="$WORK/repo"
 git init -q -b main "$REPO"
-(cd "$REPO" && git config user.email t@t.t && git config user.name t)
+(cd "$REPO" && git config user.email t@t.t && git config user.name t \
+  && git commit -q --allow-empty -m base)
 
 # --- fake gh: reads scenario inputs from $STUBDIR (exported per scenario) ------
 BIN="$WORK/bin"; mkdir -p "$BIN"
@@ -77,7 +78,10 @@ chmod +x "$BIN/gh"
 # new_scenario resets a fresh STUBDIR + clean worktree state.
 new_scenario() {
   STUBDIR="$WORK/scn.$1"; export STUBDIR
-  rm -rf "$STUBDIR" "$REPO/.ralph"
+  local path
+  while read -r path; do
+    git -C "$REPO" worktree remove --force "$path"
+  done < <(git -C "$REPO" worktree list --porcelain | sed -n '1d; s/^worktree //p')
   mkdir -p "$STUBDIR/labels"
   : > "$STUBDIR/issue_list.tsv"
   : > "$STUBDIR/pr_bodies"
@@ -85,8 +89,15 @@ new_scenario() {
 candidate() { printf '%s\t%s\n' "$1" "$2" >> "$STUBDIR/issue_list.tsv"; }   # <num> <labels-csv>
 set_labels() { printf '%s' "$2" > "$STUBDIR/labels/$1"; }                    # <num> <labels-csv>
 pr_closes()  { printf 'Closes #%s\n' "$1" >> "$STUBDIR/pr_bodies"; }
-worktree()   { mkdir -p "$REPO/.ralph/worktrees/issue-$1"; }
-run_pick()   { (cd "$REPO" && PATH="$BIN:$PATH" "$PICK"); }
+# worktree <num> [path]: a real linked worktree on branch issue/<num>, like the
+# ones fleet.sh makes. new_scenario detaches every branch left from the last one.
+worktree() {
+  git -C "$REPO" worktree add -q -B "issue/$1-lane" "${2:-$STUBDIR/wt/issue-$1}" >/dev/null 2>&1
+}
+# The agent-ready gate is off here so each scenario states only the labels it is
+# about; the default gate has its own scenario below.
+export RALPH_REQUIRE_LABELS=""
+run_pick()   { (cd "$REPO" && PATH="$BIN:$PATH" "$PICK" 2>/dev/null); }
 
 # JSON-mode helpers: build the fixture the stub feeds to pick-next's REAL --jq
 # filter (mirrors `gh issue list --json number,labels`), so require/exclude
@@ -177,7 +188,8 @@ REPO2="$WORK/issue-777-fixture/repo"
 git init -q -b main "$REPO2"
 (cd "$REPO2" && git config user.email t@t.t && git config user.name t)
 candidate 10 ""; candidate 11 ""
-mkdir -p "$REPO2/.ralph/worktrees/issue-10"
+git -C "$REPO2" commit -q --allow-empty -m base
+git -C "$REPO2" worktree add -q -b issue/10-lane "$REPO2/.ralph/worktrees/issue-10" >/dev/null 2>&1
 check "path segment matching issue-<n> above worktrees dir is ignored" "11" \
   "$(cd "$REPO2" && PATH="$BIN:$PATH" "$PICK")"
 
@@ -245,27 +257,47 @@ new_scenario prio_high_beats_medium
 ij_add 5 "priority-medium"; ij_add 9 "priority-high"; ij_finalize
 check "priority-high (tier 1) beats priority-medium (tier 2)" "9" "$(run_pick)"
 
-# --- real linked worktree: the existing worktree() helper only mkdir's a fake
-# dir, which never exercises `git rev-parse --show-toplevel` / a real
-# `--git-common-dir` at all. A genuine linked worktree is the only way to pin
-# the actual bug: from inside one, --show-toplevel returns the WORKTREE's own
-# root, so wt_dir misses the real .ralph/worktrees dir and the active issue
-# leaks through as still pickable. --------------------------------------------
+# --- lanes are read from git, wherever they are ---------------------------------
 
 # 20) Active lane exclusion must hold even when cwd is inside a REAL linked
 #     worktree.
 new_scenario worktree_cwd_real
-git -C "$REPO" commit -q --allow-empty -m base
 candidate 10 ""; candidate 11 ""
 LANE="$REPO/.ralph/worktrees/issue-10"
-git -C "$REPO" worktree add -q "$LANE" -b issue/10-lane >/dev/null 2>&1
+worktree 10 "$LANE"
 check "active lane excluded even when cwd is inside a linked worktree" "11" \
   "$(cd "$LANE" && PATH="$BIN:$PATH" "$PICK")"
-# Deregister the real worktree BEFORE the next new_scenario (which only
-# rm -rf's $REPO/.ralph) so git's admin dir under $REPO/.git/worktrees doesn't
-# dangle.
-git -C "$REPO" worktree remove --force "$LANE" >/dev/null 2>&1 || true
-git -C "$REPO" branch -D issue/10-lane >/dev/null 2>&1 || true
+
+# 20b) A lane outside .ralph/worktrees is just as busy (issue #532): before, the
+#      picker handed #10 to a second worker until the first one opened its PR.
+new_scenario worktree_elsewhere
+candidate 10 ""; candidate 11 ""
+worktree 10 "$WORK/anywhere/wt-10"
+check "a lane outside .ralph/worktrees is excluded" "11" "$(run_pick)"
+
+# 20c) The branch decides, not the directory name: #11 is free here.
+new_scenario worktree_other_branch
+candidate 11 ""
+git -C "$REPO" worktree add -q -B feature/x "$WORK/issue-11" >/dev/null 2>&1
+check "a directory called issue-11 on another branch is not a lane" "11" "$(run_pick)"
+
+# 20d) An empty answer says whether the backlog is drained or only busy.
+# An empty pick prints nothing on stdout, so everything captured is the reason.
+why() { (cd "$REPO" && PATH="$BIN:$PATH" "$PICK" 2>&1); }
+new_scenario why_busy
+candidate 10 ""; candidate 11 "solo"
+worktree 10
+check "an empty pick says what it is waiting for" \
+  "pick-next: nothing to start now (1 in flight, 1 held back by the solo or epic guard)" "$(why)"
+new_scenario why_drained
+if [[ "$(why)" == "pick-next: no open issue is eligible"* ]]; then why_ok=yes; else why_ok=no; fi
+check "a drained backlog says so" "yes" "$why_ok"
+
+# 20e) With nothing set, only agent-ready issues are handed out.
+new_scenario default_gate
+ij_add 10 "P0"; ij_add 11 "P3,agent-ready"; ij_finalize
+check "the default gate is agent-ready" "11" \
+  "$(unset RALPH_REQUIRE_LABELS; run_pick)"
 
 # 21) Outside of any git repository at all, pick-next must fail LOUD — not
 #     silently degrade to "no worktree exclusion" the way the current
