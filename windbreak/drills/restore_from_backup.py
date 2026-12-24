@@ -1,18 +1,18 @@
-"""The ``restore-from-backup`` drill (issue #59).
+"""The ``restore-from-backup`` drill (issues #59 and #201).
 
-Proves that restoring the hash-chained ledger from a backup reproduces the exact
-same derived operational state. The drill copies the backup ledger into a fresh
-scratch directory (simulating a restore), verifies the copy's hash chain, then
-rebuilds *both* the original and the copy into two further scratch directories
-and asserts every derived read-model file is byte-identical between them.
+Proves that a ledger comes back from an encrypted backup with the exact same
+derived operational state. The drill copies a ledger into a fresh scratch directory,
+verifies its hash chain, backs it up with a key made for the drill, restores that
+backup, then rebuilds *both* ledgers into two further scratch directories and
+asserts every derived read-model file is byte-identical between them. The owner's
+own key is never needed.
 
-A corrupt backup (a tampered byte) surfaces as a
+A corrupt ledger (a tampered byte) surfaces as a
 :class:`~windbreak.ledger.store.ChainIntegrityError` from ``verify_chain``,
 which the drill turns into a :class:`~windbreak.drills.framework.DrillFailedError`
 carrying the offending ``sequence_number`` -- never a silently-passed corrupt
-restore. The drill composes only the shipped
-:class:`~windbreak.ledger.store.SqliteLedgerStore` verification and
-:func:`~windbreak.ledger.rebuild.rebuild`; it adds no new backup logic.
+restore. The drill runs the same :mod:`windbreak.ledger.backup` code the bot and
+``windbreak restore-backup`` do; it has no backup logic of its own.
 """
 
 from __future__ import annotations
@@ -21,6 +21,12 @@ import shutil
 from typing import TYPE_CHECKING, ClassVar, cast
 
 from windbreak.drills.framework import Drill, DrillFailedError, DrillPreconditionError
+from windbreak.ledger.backup import (
+    BackupError,
+    make_key,
+    restore_backup,
+    write_backup,
+)
 from windbreak.ledger.rebuild import rebuild
 from windbreak.ledger.store import ChainIntegrityError, SqliteLedgerStore
 
@@ -39,7 +45,7 @@ class RestoreFromBackupDrill(Drill):
     name: ClassVar[str] = "restore-from-backup"
 
     def check_preconditions(self, ctx: object) -> None:
-        """Verify the backup ledger fixture exists before restoring it.
+        """Verify the ledger fixture exists before backing it up.
 
         Args:
             ctx: The :class:`~windbreak.drills.context.DrillContext` to inspect.
@@ -55,7 +61,7 @@ class RestoreFromBackupDrill(Drill):
             )
 
     def execute(self, ctx: object) -> dict[str, object]:
-        """Restore the backup, verify its chain, and diff the rebuilt state.
+        """Back the ledger up, restore it, and diff the rebuilt state.
 
         Args:
             ctx: The :class:`~windbreak.drills.context.DrillContext` to run
@@ -66,16 +72,19 @@ class RestoreFromBackupDrill(Drill):
 
         Raises:
             DrillFailedError: If the backup's chain is broken (carrying the offending
-                ``sequence_number``), or the rebuilt read models diverge.
+                ``sequence_number``), it can't be backed up or restored, or the
+                rebuilt read models diverge.
         """
         context = cast("DrillContext", ctx)
-        backup = context.fixture_dir / _LEDGER_DB_FILENAME
-        restored = context.tmp_dir_factory() / _LEDGER_DB_FILENAME
-        shutil.copy2(backup, restored)
-        self._verify_chain(restored)
+        ledger = context.tmp_dir_factory() / _LEDGER_DB_FILENAME
+        shutil.copy2(context.fixture_dir / _LEDGER_DB_FILENAME, ledger)
+        self._verify_chain(ledger)
+        restored = self._back_up_and_restore(
+            ledger, context.tmp_dir_factory(), now_epoch_s=context.clock()
+        )
         original_models = context.tmp_dir_factory()
         restored_models = context.tmp_dir_factory()
-        rebuild(backup, original_models)
+        rebuild(ledger, original_models)
         rebuild(restored, restored_models)
         return self._diff_read_models(original_models, restored_models)
 
@@ -87,11 +96,38 @@ class RestoreFromBackupDrill(Drill):
         """
         del ctx
 
-    def _verify_chain(self, ledger_path: Path) -> None:
-        """Verify a restored ledger's hash chain, failing the drill on tamper.
+    def _back_up_and_restore(
+        self, ledger: Path, folder: Path, *, now_epoch_s: int
+    ) -> Path:
+        """Lock a ledger into a backup with a throwaway key, and open it again.
 
         Args:
-            ledger_path: The restored ledger database to verify.
+            ledger: The ledger to back up.
+            folder: An empty scratch folder for the key, the backup and the result.
+            now_epoch_s: The current time.
+
+        Returns:
+            The restored ledger.
+
+        Raises:
+            DrillFailedError: If either step fails.
+        """
+        key_file = folder / "drill.key"
+        restored = folder / _LEDGER_DB_FILENAME
+        try:
+            backup = write_backup(
+                ledger, folder, make_key(key_file), now_epoch_s=now_epoch_s
+            )
+            restore_backup(backup.path, key_file, restored)
+        except BackupError as error:
+            raise DrillFailedError({"restored": False, "why": str(error)}) from error
+        return restored
+
+    def _verify_chain(self, ledger_path: Path) -> None:
+        """Verify a ledger's hash chain, failing the drill on tamper.
+
+        Args:
+            ledger_path: The ledger database to verify.
 
         Raises:
             DrillFailedError: If verification finds a broken chain, carrying the

@@ -48,7 +48,7 @@ _SEVERITY_LOG_LEVELS: Final[Mapping[AlertSeverity, int]] = MappingProxyType(
 
 
 class AlertType(enum.Enum):
-    """Operator alert types: the 14 verbatim SPEC S14 members plus nine more.
+    """Operator alert types: the 14 verbatim SPEC S14 members plus ten more.
 
     The first 14 members are the alert strings defined verbatim in SPEC
     Section 14. ``GATE_COMPUTATION_MISMATCH`` is an internal SPEC T12 crosscheck
@@ -56,7 +56,8 @@ class AlertType(enum.Enum):
     and ``MONTHLY_STATEMENT`` aren't about anything wrong (issue #690).
     ``OUTAGE`` is something wrong that clears by itself (issue #673), and
     ``DISK_LOW``, ``KEY_ENDING`` and ``AI_MODEL_ENDING`` something that is about to
-    be (issue #693). ``KEY_REFUSED`` and ``AI_MODEL_RETIRED`` pause the forecasts.
+    be (issue #693). ``KEY_REFUSED`` and ``AI_MODEL_RETIRED`` pause the forecasts,
+    and so does ``BACKUP_HALT`` (issue #201).
     """
 
     MODE_CHANGE = "mode change"
@@ -84,6 +85,7 @@ class AlertType(enum.Enum):
     PAYDAY_REMINDER = "payday reminder"
     MONTHLY_STATEMENT = "monthly statement"
     OUTAGE = "outage"
+    BACKUP_HALT = "backup halt"
 
 
 @dataclass(frozen=True)
@@ -115,6 +117,11 @@ _START_AGAIN: Final = (
 _CHANGE_MODEL: Final = (
     "Pick another model, write its name and prices in the settings and start the bot "
     "again. The runbook's section on changing an AI model says where."
+)
+
+#: What to do about a backup that failed. The bot tries again by itself.
+_CHECK_BACKUP_DISK: Final = (
+    "Check that the backup disk is there and has room. The bot tries again every hour."
 )
 
 #: The catalog of every alert type, how urgent it is and what to do about it.
@@ -186,7 +193,12 @@ ALERT_REGISTRY: Final[Mapping[AlertType, AlertRegistration]] = MappingProxyType(
         AlertType.BACKUP_FAILURE: AlertRegistration(
             AlertSeverity.WARNING,
             "A scheduled state backup failed to complete.",
-            "Check that the backup disk is there and has room.",
+            _CHECK_BACKUP_DISK,
+        ),
+        AlertType.BACKUP_HALT: AlertRegistration(
+            AlertSeverity.CRITICAL,
+            "There is no recent backup, and new bets are paused.",
+            _CHECK_BACKUP_DISK,
         ),
         AlertType.DISK_HALT: AlertRegistration(
             AlertSeverity.CRITICAL,

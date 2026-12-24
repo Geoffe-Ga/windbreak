@@ -709,6 +709,7 @@ READS_EXISTING_PATH_OPTIONS = frozenset(
 OPERATOR_CREATED_PATH_OPTIONS = frozenset(
     {
         "--anchor-path",
+        "--key-file",
         "--ledger-path",
         "--output-dir",
         "--report-dir",

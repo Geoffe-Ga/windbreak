@@ -595,3 +595,27 @@ def test_a_key_s_last_day_has_to_be_a_date(tmp_path: Path, written: str) -> None
 
     with pytest.raises(ConfigError, match=r"last_day: .*2027-01-08"):
         load_config(path)
+
+
+def test_the_backup_key_is_read(tmp_path: Path) -> None:
+    """Without one, no backups are made."""
+    path = tmp_path / "config.yaml"
+    path.write_text("ops: {backup_public_key: age1abc}\n", encoding="utf-8")
+
+    assert load_config(path).ops.backup_public_key == "age1abc"
+    path.write_text("ops: {backup_public_key: null}\n", encoding="utf-8")
+    assert load_config(path).ops.backup_public_key is None
+
+
+@pytest.mark.parametrize("written", ["AGE-SECRET-KEY-1ABC", "77"])
+def test_the_secret_half_of_the_backup_key_is_refused(
+    tmp_path: Path, written: str
+) -> None:
+    """The settings are kept on the ledger for good, so it's never repeated either."""
+    path = tmp_path / "config.yaml"
+    path.write_text(f"ops: {{backup_public_key: {written}}}\n", encoding="utf-8")
+
+    with pytest.raises(ConfigError, match=r"backup_public_key: .*age1") as refusal:
+        load_config(path)
+
+    assert written not in str(refusal.value)
