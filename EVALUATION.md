@@ -150,14 +150,13 @@ above was *terminal*, not transient: no code path in the repository wrote
 (`windbreak.evaluation.track_records`) is that pass. It folds one ledger —
 `ForecastCreated` for the probability and the executable-price baseline,
 `ProviderVoteRecorded` for which providers' surviving votes backed each
-forecast, and the `MarketResolved` rows an operator ingested (issue #439) for
-the ground truth — gates the forecasts for temporal integrity through the same
+forecast, and the results on the ledger, read from the exchange (issue #659) or
+typed in (issue #439), for the ground truth — gates the forecasts for temporal integrity through the same
 `gate_evaluation_inputs` the weekly report uses, and scores each provider's
 backed forecasts with the same `brier_skill`. It is an operator verb rather
-than a tick stage because its only input is an operator verb: with no venue
-settlement feed, a market's outcome is known to the loop exactly when someone
-ingests it, so a per-tick pass would re-derive the same answer from the same
-evidence while adding a failure surface to the always-on loop.
+than a tick stage because results reach the ledger only when a command puts them
+there, so a per-tick pass would re-derive the same answer from the same evidence
+while adding a failure surface to the always-on loop.
 
 Two things it deliberately does **not** claim. A provider's `brier_skill_ppm`
 is the skill of *the forecasts it backed*, scored on the aggregate probability

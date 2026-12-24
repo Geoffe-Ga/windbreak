@@ -10,13 +10,13 @@ WHAT IS STRUCTURAL, AND WHAT IS ATTESTED (issue #439 review)
 The comparison is structural; one of its two inputs is not. A forecast's
 ``created_sequence`` and the deployment sequence are both ledger facts the
 system wrote about itself and cannot restate. The *resolution's* coordinate is
-not: since #439 it originates as a free-text ``--resolved-at`` an operator
-types into ``windbreak ingest-resolution``, projected onto the sequence axis by
-:func:`resolution_sequences_from_instants`. Nothing cross-checks that instant
-against the venue -- there is no settlement feed (issues #450/#451) -- so an
-operator who types an instant later than the true settlement moves the
-resolution sequence forward and every prior forecast on that market is admitted
-and scored, exactly as if it had never been able to peek.
+not. It is either read from the exchange's own listing (issue #659) or, since
+#439, a free-text ``--resolved-at`` an operator types into ``windbreak
+ingest-resolution``, projected onto the sequence axis by
+:func:`resolution_sequences_from_instants`. Nothing cross-checks a typed instant
+against the venue, so an operator who types an instant later than the true
+settlement moves the resolution sequence forward and every prior forecast on that
+market is admitted and scored, exactly as if it had never been able to peek.
 
 So leakage is structurally impossible *given a truthful settlement instant*,
 and the truthfulness of that instant is operator attestation, not a property of

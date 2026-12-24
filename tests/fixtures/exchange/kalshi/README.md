@@ -135,8 +135,11 @@ in today's shape: decimal strings, `orderbook_fp`, `price_ranges` in place of
 `tick_size`, and the category on the event.
 
 These are **written from Kalshi's published API reference**, not captured from
-the live API, because this environment can't reach it. The market and its numbers
-are made up. The first live run is what confirms them: a field the reference
+the live API, because this environment can't reach it. The markets and their
+numbers are made up. `results.json` (issue #659) holds four that have closed:
+settled yes, settled no, ended with neither (`scalar`), and one whose result can
+still be challenged. The reference doesn't say what a cancelled yes/no market
+shows, so reading `scalar` as "no answer" is an inference. The first live run is what confirms them: a field the reference
 didn't list halts the read by name.
 
 ## `faults/`: schema-drift fixtures (issue #20)

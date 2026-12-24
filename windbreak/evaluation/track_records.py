@@ -19,15 +19,15 @@ WHO WRITES IT, AND WHEN
 An operator-run CLI verb, ``windbreak evaluate-providers``
 (:func:`windbreak.main._run_evaluate_providers`), not a tick stage.
 
-Ground truth enters this system only through ``windbreak ingest-resolution``
-(issue #439): there is no venue settlement feed, so a market's outcome is known
-to the running loop exactly when an operator ingests it. A scoring pass that
-ran automatically every tick would therefore re-derive the same answer from the
-same evidence until the operator acted anyway, while adding a per-tick failure
+Ground truth reaches the ledger only when a command puts it there: ``windbreak
+read-results`` and ``windbreak forecast`` read it from the exchange (issue #659),
+and ``windbreak ingest-resolution`` takes it from an operator (issue #439). A
+scoring pass that ran automatically every tick would therefore re-derive the same
+answer from the same evidence in between, while adding a per-tick failure
 surface to the always-on loop for a fold that today raises on a malformed or
 self-contradicting ledger. Putting the pass at the same cadence as its only
-input keeps the evidence chain one operator-driven step wide, and keeps a bad
-ledger costing one exit-1 command rather than every subsequent beat.
+input keeps a bad ledger costing one exit-1 command rather than every subsequent
+beat.
 
 The gate itself stays what its docstring says it is: a **process-lived read
 model** built once, at :func:`windbreak.scheduler.loop.build_paper_deps`. A
