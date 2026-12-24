@@ -2,7 +2,9 @@
 
 The forecast engine spends real money; it is capped per forecast, per UTC day and
 per UTC calendar month, and a single forecast may fetch only so many web pages.
-:class:`ResearchBudget` enforces all four fail-closed:
+:class:`ResearchBudget` raises on the three money limits. The page limit it only
+holds, as :attr:`ResearchBudget.max_pages`: the pipeline stops fetching when it
+gets there and carries on with the pages it has.
 :meth:`ResearchBudget.ensure_day_open` halts a run *before any research* once the
 month or the day is exhausted, and
 :meth:`ResearchBudget.charge_forecast` records a forecast's spend into the day
@@ -681,7 +683,10 @@ class MonthlyBudgetExhaustedError(Exception):
 
 
 class ResearchBudget:
-    """A per-forecast, per-day, per-month and per-page spending guard (SPEC S16)."""
+    """A per-forecast, per-day and per-month spending guard (SPEC S16).
+
+    It also holds the page limit, which the pipeline applies.
+    """
 
     def __init__(
         self,

@@ -42,6 +42,7 @@ whole integers.
 from __future__ import annotations
 
 import argparse
+import codecs
 import os
 import sys
 from pathlib import Path
@@ -82,15 +83,19 @@ _DEFAULT_MAX_RESULTS = 5
 
 
 def _read_capped_body(response: requests.Response, max_bytes: int) -> str:
-    """Read a response body under a raw byte cap, decoding to text.
+    """Read a response body whose text encodes to at most ``max_bytes``.
+
+    The replay measures the encoded text, not the bytes the page served, and the
+    two differ: a byte that isn't UTF-8 becomes a three-byte replacement
+    character. So the limit is applied again after decoding.
 
     Args:
         response: The streamed live response.
-        max_bytes: The maximum number of bytes to read before truncating.
+        max_bytes: The most bytes to read, and the most the text may encode to.
 
     Returns:
-        The (possibly truncated) body decoded as UTF-8, replacing any partial
-        trailing multibyte sequence.
+        The body as text, cut at the limit. A character the cut goes through is
+        left out.
     """
     raw = bytearray()
     for chunk in response.iter_content(chunk_size=_CHUNK_SIZE):
@@ -98,7 +103,10 @@ def _read_capped_body(response: requests.Response, max_bytes: int) -> str:
         if len(raw) >= max_bytes:
             del raw[max_bytes:]
             break
-    return raw.decode("utf-8", errors="replace")
+    # An incremental decoder drops a character cut off at the end; the plain one
+    # would put a replacement character there.
+    text = codecs.getincrementaldecoder("utf-8")(errors="replace").decode(bytes(raw))
+    return text.encode("utf-8")[:max_bytes].decode("utf-8", errors="ignore")
 
 
 class _RequestsResearchTransport:

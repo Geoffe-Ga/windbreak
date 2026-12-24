@@ -174,10 +174,10 @@ values, so it is the bars — not the artifact's absence — that hold it.
 
 Each hold lands in the tick's durable ledger as one `ProviderGateHeld` row
 (component `scheduler`), carrying the tick's `forecast_id` and `market_ticker`
-alongside the comma-joined `unproven_providers`, their `unproven_count`, and
-the `min_resolved` / `min_brier_skill_ppm` bars actually in force — so a
-withheld forecast is always distinguishable, from the audit trail alone, from
-one that merely had thin citations. The row sits *after* the tick's
+alongside the comma-joined `unproven_providers` (no provider's name may hold a
+comma), their `unproven_count`, and the `min_resolved` / `min_brier_skill_ppm`
+bars actually in force — so a withheld forecast is always distinguishable, from
+the audit trail alone, from one that merely had thin citations. The row sits *after* the tick's
 `ProviderVoteRecorded` rows, in causal order: the votes happened, then their
 providers were screened.
 

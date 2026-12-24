@@ -417,6 +417,33 @@ def test_a_missing_research_file_refuses_by_name(tmp_path: Path) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [
+        pytest.param("{not json", " is not readable JSON: ", id="unreadable"),
+        pytest.param("[1, 2, 3]", " is not a JSON object", id="not_an_object"),
+    ],
+)
+def test_a_research_file_that_is_no_json_object_refuses(
+    tmp_path: Path, text: str, problem: str
+) -> None:
+    """A broken ``research.json`` refuses, naming the file (issue #577).
+
+    Args:
+        tmp_path: pytest's per-test temporary directory.
+        text: What the file holds.
+        problem: What the refusal says after the file's path.
+    """
+    corpus = _corpus_copy(tmp_path)
+    research = corpus / CORPUS_RESEARCH_FILENAME
+    research.write_text(text, encoding="utf-8")
+
+    with pytest.raises(CorpusFormatError) as caught:
+        load_replay_corpus(corpus)
+
+    assert str(caught.value).startswith(f"replay corpus file {research}{problem}")
+
+
 def test_a_vote_entry_with_no_response_text_refuses_to_load(tmp_path: Path) -> None:
     """An entry whose ``response`` is not a string refuses, naming the key.
 

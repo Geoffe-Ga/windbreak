@@ -102,7 +102,6 @@ from windbreak.forecast.sandbox import (
     SandboxPathViolationError,
     SearchTransport,
     build_research_tools,
-    tool_registry,
 )
 from windbreak.forecast.sanitize import (
     DATA_BLOCK_BEGIN,
@@ -230,7 +229,6 @@ __all__ = [
     "run_triaged_pipeline",
     "sanitize_content",
     "score_canary_run",
-    "tool_registry",
     "validate_vote_response",
     "verify_citation",
     "verify_citations",

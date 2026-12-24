@@ -5,10 +5,9 @@ collection with `ModuleNotFoundError: No module named 'windbreak.forecast.sandbo
 -- the expected Gate 1 RED state for issue #24. This module pins the structural
 tool boundary the sandbox must enforce:
 
-* **Registry / instance surface** -- `tool_registry(tools)` and a bare
-  `ResearchTools` instance expose *exactly* `{"search", "fetch"}` and nothing
-  else; both are read-only / slots-closed so a caller (or a future
-  prompt-injected tool call) cannot smuggle in a third capability.
+* **Instance surface** -- a `ResearchTools` instance exposes *exactly*
+  `{"search", "fetch"}` and is slots-closed, so a caller (or a prompt-injected
+  tool call) cannot smuggle in a third capability.
 * **Egress** -- `ResearchTools.fetch` allowlists by exact, lowercased hostname
   only, structurally defeating the classic `user@evil.example` userinfo trick,
   non-http(s) schemes (e.g. `file://`), and missing hosts.
@@ -52,7 +51,6 @@ from windbreak.forecast.sandbox import (
     ResearchTools,
     SandboxPathViolationError,
     build_research_tools,
-    tool_registry,
 )
 
 if TYPE_CHECKING:
@@ -164,29 +162,6 @@ def _build_tools(
         fetch_transport=_StaticFetchTransport(fetch_content),
         max_bytes=DEFAULT_RESEARCH_CACHE_MAX_BYTES,
     )
-
-
-# --- Registry surface --------------------------------------------------------------
-
-
-def test_tool_registry_keys_are_exactly_search_fetch(
-    research_tools: ResearchTools,
-) -> None:
-    """`tool_registry` exposes exactly `{search, fetch}`."""
-    registry = tool_registry(research_tools)
-
-    assert set(registry.keys()) == {"search", "fetch"}
-
-
-def test_tool_registry_is_read_only(research_tools: ResearchTools) -> None:
-    """Attempting to set a key on the registry mapping raises `TypeError`."""
-    registry = tool_registry(research_tools)
-
-    def _replacement_search(*_args: object) -> tuple[str, ...]:
-        return ()
-
-    with pytest.raises(TypeError):
-        registry["search"] = _replacement_search
 
 
 # --- Instance surface ----------------------------------------------------------
@@ -488,13 +463,9 @@ def test_verify_citation_is_absent_from_surface(
     `verify_citation` function in `windbreak/forecast/citations.py`, a
     composition over `fetch`. The model-facing sandbox never needed its own
     stub, so this follow-up (#93) removes it: `verify_citation` must be
-    absent from both the tool registry and the `ResearchTools` instance
-    itself, pinning the surface to exactly `{"search", "fetch"}` and failing
-    closed if the retired slot ever reappears.
+    absent from the `ResearchTools` instance, failing closed if the retired slot
+    ever reappears.
     """
-    registry = tool_registry(research_tools)
-
-    assert "verify_citation" not in registry
     assert not hasattr(research_tools, "verify_citation")
 
 

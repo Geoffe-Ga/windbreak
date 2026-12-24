@@ -34,8 +34,9 @@ a publication date downstream).
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING
 
+from windbreak.forecast._http_screen import is_http_success
 from windbreak.forecast.providers.http_cassettes import HttpRequest
 
 if TYPE_CHECKING:
@@ -50,13 +51,6 @@ _EMPTY_BODY = ""
 #: The separator whose first occurrence bounds a media type's parameters
 #: (e.g. the ``;`` before ``charset=utf-8``), stripped before allowlist matching.
 _CONTENT_TYPE_PARAM_SEP = ";"
-
-#: Inclusive lower bound of the HTTP success (2xx) status range.
-_HTTP_SUCCESS_MIN: Final = 200
-
-#: Exclusive upper bound of the HTTP success (2xx) status range: 300+ is a
-#: dead link for fetch purposes (a redirect a live transport does not follow).
-_HTTP_SUCCESS_MAX_EXCLUSIVE: Final = 300
 
 
 def _media_type(content_type: str) -> str:
@@ -151,9 +145,7 @@ class LiveFetchTransport:
         """
         request = HttpRequest(method=_FETCH_METHOD, url=url, body=_EMPTY_BODY)
         response = self._transport.send(request)
-        if not (
-            _HTTP_SUCCESS_MIN <= response.status_code < _HTTP_SUCCESS_MAX_EXCLUSIVE
-        ):
+        if not is_http_success(response.status_code):
             msg = f"fetch returned non-2xx status {response.status_code} for {url!r}"
             raise UnreachableUrlError(msg)
         media_type = _media_type(response.content_type)

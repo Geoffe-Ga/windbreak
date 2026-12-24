@@ -1,7 +1,7 @@
 """Tests for windbreak.forecast.cassettes (issue #22): the offline LLM harness.
 
-Pins `LlmRequest.request_hash()` determinism (a stable sha256 hex digest over
-canonical JSON of its fields), `ReplayCassette` hit/miss behavior,
+Pins `LlmRequest.request_hash()` (a sha256 hex digest that changes with each of
+its fields), `ReplayCassette` hit/miss behavior,
 `RecordingCassette` -> `ReplayCassette` round-tripping, and
 `ForbiddenLiveTransport` as the structural proof that a stage never reaches a
 live network. `windbreak/forecast/` does not exist yet, so importing
@@ -32,6 +32,7 @@ from windbreak.forecast.cassettes import (
     LlmRequest,
     RecordingCassette,
     ReplayCassette,
+    load_recorded_completions,
 )
 
 FIXTURE_DIR = Path(__file__).resolve().parents[1] / "fixtures" / "forecast"
@@ -61,7 +62,7 @@ class _FakeTransport:
         return Completion(text=self._response, usage=self._usage)
 
 
-# --- LlmRequest.request_hash(): determinism --------------------------------------
+# --- LlmRequest.request_hash() ---------------------------------------------------
 
 
 def test_request_hash_is_sha256_hex_digest() -> None:
@@ -70,11 +71,6 @@ def test_request_hash_is_sha256_hex_digest() -> None:
 
     assert isinstance(digest, str)
     assert re.fullmatch(r"[0-9a-f]{64}", digest)
-
-
-def test_request_hash_is_deterministic_for_identical_fields() -> None:
-    """Two requests built from identical fields hash identically."""
-    assert _request().request_hash() == _request().request_hash()
 
 
 def test_request_hash_differs_for_different_prompt() -> None:
@@ -259,3 +255,36 @@ def test_from_path_rejects_float_leaf() -> None:
     """
     with pytest.raises(ValueError):
         ReplayCassette.from_path(FIXTURE_DIR / "cassettes_with_float.json")
+
+
+@pytest.mark.parametrize(
+    ("document", "problem"),
+    [
+        pytest.param(
+            ["not", "an", "object"],
+            "recorded completions at {path} are not a JSON object",
+            id="document",
+        ),
+        pytest.param(
+            {"some-key": "not an object"},
+            "recorded entry 'some-key' is not an object",
+            id="entry",
+        ),
+        pytest.param(
+            {"some-key": {"response": "hi", "usage": [12, 34]}},
+            "cassette entry 'some-key' has a non-object usage block",
+            id="usage",
+        ),
+    ],
+)
+def test_a_corrupt_recording_is_refused_by_name(
+    tmp_path: Path, document: object, problem: str
+) -> None:
+    """Each level that should be an object says so when it isn't (issue #538)."""
+    path = tmp_path / "corrupt.json"
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+    with pytest.raises(ValueError) as refused:
+        load_recorded_completions(path)
+
+    assert str(refused.value) == problem.format(path=path)

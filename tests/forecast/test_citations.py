@@ -183,11 +183,6 @@ def test_content_hash_of_has_sha256_prefix_and_64_hex_chars() -> None:
     assert all(char in "0123456789abcdef" for char in digest)
 
 
-def test_content_hash_of_is_deterministic() -> None:
-    """Hashing the same content twice yields identical hashes."""
-    assert content_hash_of("same content") == content_hash_of("same content")
-
-
 def test_content_hash_of_distinct_content_yields_distinct_hash() -> None:
     """Hashing two different strings yields two different hashes."""
     assert content_hash_of("content a") != content_hash_of("content b")

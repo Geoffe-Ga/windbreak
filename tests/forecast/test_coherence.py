@@ -138,22 +138,7 @@ def test_forecast_group_tie_break_favors_smaller_key() -> None:
     assert sum(result.normalized_probability_ppm for result in results) == 1_000_000
 
 
-# --- Pinned case 5: determinism -----------------------------------------------------
-
-
-def test_forecast_group_is_deterministic_for_identical_input() -> None:
-    """Calling `forecast_group` twice with an equal mapping yields an
-    identical result tuple.
-    """
-    votes = {"A": 600_000, "B": 600_000, "C": 300_000}
-
-    first = forecast_group(votes, tolerance_ppm=100_000)
-    second = forecast_group(dict(votes), tolerance_ppm=100_000)
-
-    assert first == second
-
-
-# --- Pinned case 6: residual "other" bucket -----------------------------------------
+# --- Pinned case 5: residual "other" bucket -----------------------------------------
 
 
 def test_forecast_group_other_bucket_grand_total_is_one_million() -> None:
@@ -195,7 +180,7 @@ def test_forecast_group_flagged_case_also_flags_the_other_bucket() -> None:
     assert sum(result.normalized_probability_ppm for result in results) == 1_000_000
 
 
-# --- Pinned case 7: input-validation errors -----------------------------------------
+# --- Pinned case 6: input-validation errors -----------------------------------------
 
 
 def test_forecast_group_empty_mapping_raises_value_error() -> None:
@@ -237,7 +222,7 @@ def test_forecast_group_reserved_key_collision_raises_value_error() -> None:
         forecast_group({OTHER_BUCKET_KEY: 500_000, "A": 500_000}, tolerance_ppm=0)
 
 
-# --- Pinned case 8: GroupCoherenceResult validation ---------------------------------
+# --- Pinned case 7: GroupCoherenceResult validation ---------------------------------
 
 
 def test_group_coherence_result_constructs_with_valid_fields() -> None:

@@ -883,6 +883,40 @@ def test_retrying_provider_clean_success_books_its_metered_charge(
     assert clock.waits == []
 
 
+def test_retrying_provider_refuses_a_success_that_cost_over_the_limit(
+    market: NormalizedMarket, baseline: BaselineQuoteSnapshot
+) -> None:
+    """A good answer is refused when its real cost is over the limit (issue #578).
+
+    The attempt's list price fits, so it is made. Its metered cost brings the
+    total to one micro over. At the limit exactly, the answer is kept.
+    """
+    forecast = _provider_forecast(cost_micros=_TEST_PRICE_MICROS)
+    total = _TEST_PRICE_MICROS + _TEST_METERED_MICROS
+
+    def _ask(max_cost_micros: int) -> ProviderForecast:
+        """Ask once under the given limit.
+
+        Args:
+            max_cost_micros: The most the vote may cost, in micros.
+
+        Returns:
+            The forecast, when it is not refused.
+        """
+        retrying = _retrying_provider(
+            _SucceedingProvider(forecast),
+            clock=_FakeClock(),
+            policy=_retry_policy(max_cost_micros=max_cost_micros),
+        )
+        return retrying.forecast(market, baseline, 0, ())
+
+    assert _ask(total).cost_micros == total
+    with pytest.raises(ProviderCostOverrunError) as refused:
+        _ask(total - 1)
+    assert refused.value.cost_micros == total
+    assert refused.value.ceiling_micros == total - 1
+
+
 def test_retrying_provider_success_with_no_reported_usage_fails_closed(
     market: NormalizedMarket, baseline: BaselineQuoteSnapshot
 ) -> None:

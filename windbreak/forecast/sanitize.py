@@ -269,6 +269,23 @@ def _style_hides(value: str | None) -> bool:
     return any(token in condensed for token in _HIDDEN_STYLE_TOKENS)
 
 
+def _attribute_hides(name: str, value: str | None) -> bool:
+    """Return whether one attribute marks its element visually hidden.
+
+    Args:
+        name: The lowercased attribute name.
+        value: The raw attribute value, or ``None`` for a valueless attribute.
+
+    Returns:
+        ``True`` for ``hidden``, ``aria-hidden="true"``, or a hiding ``style``.
+    """
+    if name == "aria-hidden":
+        return value is not None and value.lower() == "true"
+    if name == "style":
+        return _style_hides(value)
+    return name == "hidden"
+
+
 def _attrs_hidden(attrs: list[tuple[str, str | None]]) -> bool:
     """Return whether an element's attributes mark it visually hidden.
 
@@ -280,14 +297,7 @@ def _attrs_hidden(attrs: list[tuple[str, str | None]]) -> bool:
         ``True`` if a bare ``hidden`` attribute, ``aria-hidden="true"``, or a
         hiding inline ``style`` is present.
     """
-    for name, value in attrs:
-        if name == "hidden":
-            return True
-        if name == "aria-hidden" and value is not None and value.lower() == "true":
-            return True
-        if name == "style" and _style_hides(value):
-            return True
-    return False
+    return any(_attribute_hides(name, value) for name, value in attrs)
 
 
 class _VisibleTextParser(HTMLParser):
