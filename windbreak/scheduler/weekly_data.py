@@ -28,9 +28,9 @@ every metric in the always-on loop's only evaluation consumer read ``UNDEFINED``
 after seven days exactly as it did after seven minutes. Both coordinates are now
 read off the same ledger the forecasts come from:
 
-* ``resolutions`` folds the ``MarketResolved`` rows an operator ingests through
-  ``windbreak ingest-resolution`` (see :mod:`windbreak.evaluation.ingest`). A
-  market with no such row is still rejected ``UNRESOLVED``, as before.
+* ``resolutions`` folds the results read from the exchange or typed in by an
+  operator (see :mod:`windbreak.evaluation.ingest`). A market with none, or one
+  that ended with no answer, is rejected ``UNRESOLVED``.
 * ``TemporalContext.resolution_sequences`` projects each resolution's *instant*
   onto the ledger's sequence axis
   (:func:`~windbreak.evaluation.temporal.resolution_sequences_from_instants`),

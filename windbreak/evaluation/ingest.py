@@ -14,11 +14,11 @@ This module is the missing seam, and it is deliberately the *smallest* one that
 closes the loop: a :class:`MarketResolved` ledger event, an operator-driven
 ``windbreak ingest-resolution`` CLI verb that appends one, and the fold
 (:func:`ingested_resolutions_from_records`) that reads them back. There is no
-new tick stage and no venue-polling settlement feed -- polling a venue's
-settlement surface is a much larger change tracked separately -- because the
-hash-chained ledger the loop already reads on every tick is a sufficient
-transport: an ingested row is picked up by the very next weekly fold with no
-scheduler change at all.
+new tick stage, because the hash-chained ledger the loop already reads on every
+tick is a sufficient transport: an ingested row is picked up by the very next
+weekly fold with no scheduler change at all. Issue #659 added the reader that
+writes these rows from the exchange's own listing
+(:mod:`windbreak.scheduler.results`).
 
 WHY THE INSTANT, AND NOT JUST THE OUTCOME
 
@@ -131,6 +131,14 @@ time, exit 1 and nothing written. The guard below remains as the last line of
 defense for a ledger this verb did not write, and its message no longer offers
 a remedy that does not exist.
 
+MARKETS THAT END WITH NO ANSWER (ISSUE #659)
+
+A market can finish with neither a yes nor a no. :class:`MarketVoided` records
+that, and it is a claim like the other two: it can supersede one by naming its
+row, and be superseded in turn. A voided market is left out of
+:attr:`ResolutionFold.resolutions`, so nothing is ever scored against it, and it
+is still known to have finished.
+
 The typed event derives its base :class:`~windbreak.ledger.events.Event` fields
 through a LOCAL ``_derive_typed_event`` -- the house pattern from
 :mod:`windbreak.evaluation.preregistration`,
@@ -188,6 +196,19 @@ _SUPERSEDED_SEQUENCE_KEY = "superseded_sequence_number"
 #: second one. Equal to :class:`SettlementReversed`'s class name by
 #: construction, since the local derivation stamps ``type(event).__name__``.
 SETTLEMENT_REVERSED_EVENT_TYPE = "SettlementReversed"
+
+#: The event-type token of a market that ended with neither a yes nor a no.
+#: Equal to :class:`MarketVoided`'s class name, as above.
+MARKET_VOIDED_EVENT_TYPE = "MarketVoided"
+
+#: The payload keys every ``MarketVoided`` row must carry. The row it supersedes
+#: is always present, and ``None`` when the market had no earlier claim.
+_REQUIRED_VOID_PAYLOAD_KEYS = (
+    _SUPERSEDED_SEQUENCE_KEY,
+    _MARKET_TICKER_KEY,
+    _RESOLVED_AT_KEY,
+    _SOURCE_KEY,
+)
 
 #: The payload keys every ``MarketResolved`` row must carry, in the order a
 #: malformed row is checked against so the first missing one is named.
@@ -374,6 +395,46 @@ class SettlementReversed(Event):
             )
 
 
+@dataclass(frozen=True)
+class MarketVoided(Event):
+    """Records that a market finished with neither a yes nor a no (issue #659).
+
+    Attributes:
+        market_ticker: The market that finished.
+        superseded_sequence_number: The ledger row carrying the market's earlier
+            claim, or ``None`` when it had none.
+        resolved_at: The timezone-aware instant this was known.
+        source: Where it was read.
+    """
+
+    market_ticker: str
+    superseded_sequence_number: int | None
+    resolved_at: datetime
+    source: str
+    event_type: str = field(init=False)
+    payload_schema_version: int = field(init=False)
+    payload: dict[str, object] = field(init=False)
+
+    def __post_init__(self) -> None:
+        """Validate the event, then assemble the payload and base fields.
+
+        Raises:
+            ValueError: If ``resolved_at`` carries no UTC offset, or either text
+                field is blank.
+        """
+        require_aware(self.resolved_at, _RESOLVED_AT_KEY)
+        for name in (_MARKET_TICKER_KEY, _SOURCE_KEY):
+            if not getattr(self, name).strip():
+                raise ValueError(f"{name} must not be blank on a voided market")
+        payload: dict[str, object] = {
+            _MARKET_TICKER_KEY: self.market_ticker,
+            _SUPERSEDED_SEQUENCE_KEY: self.superseded_sequence_number,
+            _RESOLVED_AT_KEY: iso_z(self.resolved_at),
+            _SOURCE_KEY: self.source,
+        }
+        _derive_typed_event(self, payload)
+
+
 @dataclass(frozen=True, slots=True)
 class IngestedResolution:
     """One market's ingested ground truth, read back off the ledger.
@@ -391,9 +452,38 @@ class IngestedResolution:
     source: str
 
 
-def _evidentiary_claim(
-    resolution: IngestedResolution,
-) -> tuple[str, ResolutionOutcome, datetime]:
+@dataclass(frozen=True, slots=True)
+class VoidedMarket:
+    """A market that finished with no answer, read back off the ledger.
+
+    Attributes:
+        market_ticker: The market that finished.
+        resolved_at: The timezone-aware instant this was known.
+        source: Where it was read.
+    """
+
+    market_ticker: str
+    resolved_at: datetime
+    source: str
+
+
+#: What the ledger can say about a finished market.
+MarketClaim = IngestedResolution | VoidedMarket
+
+
+def claim_outcome(claim: MarketClaim) -> str:
+    """Return the word for how a market finished.
+
+    Args:
+        claim: The claim to word.
+
+    Returns:
+        ``"yes"``, ``"no"`` or ``"voided"``.
+    """
+    return "voided" if isinstance(claim, VoidedMarket) else claim.outcome.value
+
+
+def _evidentiary_claim(resolution: MarketClaim) -> tuple[str, str, datetime]:
     """Project a resolution onto the fields that make it evidence.
 
     Args:
@@ -404,12 +494,14 @@ def _evidentiary_claim(
         excluded by construction: see this module's docstring for why a
         differing provenance label is not a contradiction.
     """
-    return (resolution.market_ticker, resolution.outcome, resolution.resolved_at)
+    return (
+        resolution.market_ticker,
+        claim_outcome(resolution),
+        resolution.resolved_at,
+    )
 
 
-def resolutions_conflict(
-    existing: IngestedResolution, candidate: IngestedResolution
-) -> bool:
+def resolutions_conflict(existing: MarketClaim, candidate: MarketClaim) -> bool:
     """Report whether two resolutions make incompatible claims.
 
     The single authority on what "contradicting" means, shared by the ledger
@@ -428,7 +520,7 @@ def resolutions_conflict(
     return _evidentiary_claim(existing) != _evidentiary_claim(candidate)
 
 
-def describe_resolution_claim(resolution: IngestedResolution) -> str:
+def describe_resolution_claim(resolution: MarketClaim) -> str:
     """Render a resolution's evidentiary claim for an operator-facing message.
 
     Args:
@@ -440,7 +532,7 @@ def describe_resolution_claim(resolution: IngestedResolution) -> str:
         something did.
     """
     return (
-        f"{_OUTCOME_KEY}={resolution.outcome.value!r} "
+        f"{_OUTCOME_KEY}={claim_outcome(resolution)!r} "
         f"{_RESOLVED_AT_KEY}={iso_z(resolution.resolved_at)}"
     )
 
@@ -678,15 +770,15 @@ def _resolution_from_record(record: LedgerRecord) -> IngestedResolution:
 
 @dataclass(frozen=True, slots=True)
 class _PersistedCorrection:
-    """A ``SettlementReversed`` row read back off the ledger.
+    """A row that names the claim it replaces, read back off the ledger.
 
     Attributes:
         superseded_sequence_number: The ledger position this row supersedes.
-        claim: The corrected resolution this row asserts in its place.
+        claim: What this row says in its place.
     """
 
     superseded_sequence_number: int
-    claim: IngestedResolution
+    claim: MarketClaim
 
 
 def _correction_from_record(record: LedgerRecord) -> _PersistedCorrection:
@@ -711,19 +803,41 @@ def _correction_from_record(record: LedgerRecord) -> _PersistedCorrection:
         label=SETTLEMENT_REVERSED_EVENT_TYPE,
         keys=_REQUIRED_CORRECTION_PAYLOAD_KEYS,
     )
-    target = data[_SUPERSEDED_SEQUENCE_KEY]
-    if isinstance(target, bool) or not isinstance(target, int):
-        raise ValueError(
-            f"{SETTLEMENT_REVERSED_EVENT_TYPE} payload at "
-            f"sequence_number={sequence_number} carries a non-integer "
-            f"{_SUPERSEDED_SEQUENCE_KEY}: {target!r}"
-        )
     return _PersistedCorrection(
-        superseded_sequence_number=target,
+        superseded_sequence_number=_superseded_from_payload(
+            data[_SUPERSEDED_SEQUENCE_KEY],
+            sequence_number,
+            label=SETTLEMENT_REVERSED_EVENT_TYPE,
+        ),
         claim=_claim_from_payload(
             data, sequence_number, label=SETTLEMENT_REVERSED_EVENT_TYPE
         ),
     )
+
+
+def _superseded_from_payload(
+    target: object, sequence_number: int, *, label: str
+) -> int:
+    """Read the ledger position a persisted row says it supersedes.
+
+    Args:
+        target: The raw value off the payload.
+        sequence_number: The row's ledger position, named in the error.
+        label: The row's event type, named in the error.
+
+    Returns:
+        The position.
+
+    Raises:
+        ValueError: If it isn't an integer.
+    """
+    if isinstance(target, bool) or not isinstance(target, int):
+        raise ValueError(
+            f"{label} payload at "
+            f"sequence_number={sequence_number} carries a non-integer "
+            f"{_SUPERSEDED_SEQUENCE_KEY}: {target!r}"
+        )
+    return target
 
 
 @dataclass(frozen=True, slots=True)
@@ -737,7 +851,7 @@ class _MarketClaim:
     """
 
     sequence_number: int
-    resolution: IngestedResolution
+    resolution: MarketClaim
 
 
 @dataclass(frozen=True, slots=True)
@@ -750,17 +864,17 @@ class ResolutionCorrection:
             longer carries the market's claim.
         superseded: The claim that row made -- still on the append-only
             ledger, never redacted, and named in the rendered report.
-        correction_sequence_number: The ledger position of the
-            ``SettlementReversed`` row that superseded it.
+        correction_sequence_number: The ledger position of the row that
+            superseded it.
         corrected: The claim that superseded it, carrying the correction's own
             provenance label.
     """
 
     market_ticker: str
     superseded_sequence_number: int
-    superseded: IngestedResolution
+    superseded: MarketClaim
     correction_sequence_number: int
-    corrected: IngestedResolution
+    corrected: MarketClaim
 
 
 @dataclass(frozen=True, slots=True)
@@ -775,36 +889,35 @@ class ResolutionFold:
         claim_sequence_numbers: The ledger position of the row currently
             carrying each market's claim -- the only value a further
             correction may name.
+        voided: The markets that finished with no answer. None of them is in
+            ``resolutions``, so nothing scores against one.
     """
 
     resolutions: tuple[IngestedResolution, ...]
     corrections: tuple[ResolutionCorrection, ...]
     claim_sequence_numbers: Mapping[str, int]
+    voided: tuple[VoidedMarket, ...]
 
-    def resolution_of(self, market_ticker: str) -> IngestedResolution | None:
-        """Return one market's authoritative resolution, or ``None``.
+    def claim_of(self, market_ticker: str) -> MarketClaim | None:
+        """Return how one market finished, or ``None``.
 
         Args:
             market_ticker: The market to look up.
 
         Returns:
-            The market's current resolution, or ``None`` when this ledger
-            carries none for it.
+            The market's current claim, voided ones included, or ``None`` when
+            this ledger carries none for it.
         """
+        claims: tuple[MarketClaim, ...] = (*self.resolutions, *self.voided)
         return next(
-            (
-                resolution
-                for resolution in self.resolutions
-                if resolution.market_ticker == market_ticker
-            ),
-            None,
+            (claim for claim in claims if claim.market_ticker == market_ticker), None
         )
 
 
 def _contradicting_resolution_message(
-    record: LedgerRecord, existing: IngestedResolution, candidate: IngestedResolution
+    record: LedgerRecord, existing: MarketClaim, candidate: MarketClaim
 ) -> str:
-    """Phrase the fold's refusal of a second, contradicting resolution row.
+    """Phrase the fold's refusal of a second, contradicting row.
 
     Args:
         record: The offending row.
@@ -815,7 +928,7 @@ def _contradicting_resolution_message(
         The refusal message.
     """
     return (
-        f"MarketResolved at sequence_number={record.sequence_number} "
+        f"{record.event_type} at sequence_number={record.sequence_number} "
         "contradicts an earlier resolution of "
         f"{_MARKET_TICKER_KEY}={candidate.market_ticker!r}: the ledger "
         f"already carries {describe_resolution_claim(existing)}, this "
@@ -835,7 +948,7 @@ def _stale_correction_message(
     """Phrase the fold's refusal of a correction naming the wrong row.
 
     Args:
-        record: The offending ``SettlementReversed`` row.
+        record: The offending row.
         correction: The correction that row carries.
         claim: The market's actual current claim, or ``None`` when it has none.
 
@@ -849,7 +962,7 @@ def _stale_correction_message(
         else f"that is sequence_number={claim.sequence_number}"
     )
     return (
-        f"{SETTLEMENT_REVERSED_EVENT_TYPE} at "
+        f"{record.event_type} at "
         f"sequence_number={record.sequence_number} names "
         f"{_SUPERSEDED_SEQUENCE_KEY}="
         f"{correction.superseded_sequence_number}, which does not carry the "
@@ -863,20 +976,22 @@ def _stale_correction_message(
     )
 
 
-def _fold_resolution_row(claims: dict[str, _MarketClaim], record: LedgerRecord) -> None:
-    """Fold one ``MarketResolved`` row into the running claim map.
+def _fold_first_claim(
+    claims: dict[str, _MarketClaim], record: LedgerRecord, resolution: MarketClaim
+) -> None:
+    """Fold one row that names nothing it replaces into the running claim map.
 
     Args:
         claims: The per-market claim map, mutated in place.
         record: The row to fold.
+        resolution: The claim the row makes.
 
     Raises:
-        ValueError: If the row is malformed, or contradicts the market's
-            current claim. A row restating that claim -- however its ``source``
-            is spelled -- is idempotent and leaves the map untouched, so the
-            claim's own row keeps carrying it.
+        ValueError: If the row contradicts the market's current claim. A row
+            restating that claim -- however its ``source`` is spelled -- is
+            idempotent and leaves the map untouched, so the claim's own row
+            keeps carrying it.
     """
-    resolution = _resolution_from_record(record)
     existing = claims.get(resolution.market_ticker)
     if existing is None:
         claims[resolution.market_ticker] = _MarketClaim(
@@ -889,9 +1004,11 @@ def _fold_resolution_row(claims: dict[str, _MarketClaim], record: LedgerRecord) 
 
 
 def _fold_correction_row(
-    claims: dict[str, _MarketClaim], record: LedgerRecord
+    claims: dict[str, _MarketClaim],
+    record: LedgerRecord,
+    correction: _PersistedCorrection,
 ) -> ResolutionCorrection:
-    """Fold one ``SettlementReversed`` row into the running claim map.
+    """Fold one row that names what it replaces into the running claim map.
 
     This is the precedence rule, in one place: the correction supersedes
     exactly the row whose position it names, and only when that row is the one
@@ -901,16 +1018,16 @@ def _fold_correction_row(
     Args:
         claims: The per-market claim map, mutated in place.
         record: The row to fold.
+        correction: What the row says, and the row it says it about.
 
     Returns:
         The :class:`ResolutionCorrection` pairing the superseded claim with the
         one that replaced it, so the report can name both.
 
     Raises:
-        ValueError: If the row is malformed, or names a position that does not
-            carry the market's current claim.
+        ValueError: If the row names a position that does not carry the
+            market's current claim.
     """
-    correction = _correction_from_record(record)
     ticker = correction.claim.market_ticker
     claim = claims.get(ticker)
     if claim is None or claim.sequence_number != correction.superseded_sequence_number:
@@ -925,6 +1042,64 @@ def _fold_correction_row(
         correction_sequence_number=record.sequence_number,
         corrected=correction.claim,
     )
+
+
+def _fold_void_row(
+    claims: dict[str, _MarketClaim], record: LedgerRecord
+) -> ResolutionCorrection | None:
+    """Fold one ``MarketVoided`` row, which may or may not replace a claim.
+
+    Args:
+        claims: The per-market claim map, mutated in place.
+        record: The row to fold.
+
+    Returns:
+        The correction it made, or ``None`` when it replaced nothing.
+
+    Raises:
+        ValueError: If the row is malformed, contradicts the market's current
+            claim, or names a position that doesn't carry it.
+    """
+    data, position = _payload_of(record), record.sequence_number
+    label = MARKET_VOIDED_EVENT_TYPE
+    _require_payload_keys(data, position, label=label, keys=_REQUIRED_VOID_PAYLOAD_KEYS)
+    claim = VoidedMarket(
+        market_ticker=str(data[_MARKET_TICKER_KEY]),
+        resolved_at=_instant_from_payload(
+            data[_RESOLVED_AT_KEY], position, label=label
+        ),
+        source=str(data[_SOURCE_KEY]),
+    )
+    target = data[_SUPERSEDED_SEQUENCE_KEY]
+    if target is None:
+        _fold_first_claim(claims, record, claim)
+        return None
+    superseded = _superseded_from_payload(target, position, label=label)
+    return _fold_correction_row(claims, record, _PersistedCorrection(superseded, claim))
+
+
+def _fold_row(
+    claims: dict[str, _MarketClaim], record: LedgerRecord
+) -> ResolutionCorrection | None:
+    """Fold one ledger row of any type into the running claim map.
+
+    Args:
+        claims: The per-market claim map, mutated in place.
+        record: The row to fold.
+
+    Returns:
+        The correction it made, or ``None``.
+
+    Raises:
+        ValueError: If the row is malformed or can't follow what came before.
+    """
+    if record.event_type == MARKET_RESOLVED_EVENT_TYPE:
+        _fold_first_claim(claims, record, _resolution_from_record(record))
+    elif record.event_type == SETTLEMENT_REVERSED_EVENT_TYPE:
+        return _fold_correction_row(claims, record, _correction_from_record(record))
+    elif record.event_type == MARKET_VOIDED_EVENT_TYPE:
+        return _fold_void_row(claims, record)
+    return None
 
 
 def fold_resolutions(records: Iterable[LedgerRecord]) -> ResolutionFold:
@@ -960,15 +1135,16 @@ def fold_resolutions(records: Iterable[LedgerRecord]) -> ResolutionFold:
             market's current claim.
     """
     claims: dict[str, _MarketClaim] = {}
-    corrections: list[ResolutionCorrection] = []
-    for record in records:
-        if record.event_type == MARKET_RESOLVED_EVENT_TYPE:
-            _fold_resolution_row(claims, record)
-        elif record.event_type == SETTLEMENT_REVERSED_EVENT_TYPE:
-            corrections.append(_fold_correction_row(claims, record))
+    folded = [_fold_row(claims, record) for record in records]
+    current = [claim.resolution for claim in claims.values()]
     return ResolutionFold(
-        resolutions=tuple(claim.resolution for claim in claims.values()),
-        corrections=tuple(corrections),
+        resolutions=tuple(
+            claim for claim in current if isinstance(claim, IngestedResolution)
+        ),
+        corrections=tuple(
+            correction for correction in folded if correction is not None
+        ),
+        voided=tuple(claim for claim in current if isinstance(claim, VoidedMarket)),
         claim_sequence_numbers={
             ticker: claim.sequence_number for ticker, claim in claims.items()
         },
