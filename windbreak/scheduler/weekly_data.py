@@ -393,13 +393,27 @@ def _named_errors(score: ThreeWayScore | None) -> tuple[tuple[str, int], ...]:
     )
 
 
-def _bill_since(records: list[LedgerRecord], first: date, last: date) -> int:
+def bill_between(records: list[LedgerRecord], first: date, last: date) -> int:
     """Return every AI and research charge between two UTC days, both included."""
     return sum(
         micros
         for day, micros in spend_by_day_from_records(records).items()
         if first <= date.fromisoformat(day) <= last
     )
+
+
+def score_so_far(records: list[LedgerRecord]) -> tuple[ThreeWayScore | None, int]:
+    """Score the AI, the price and the blend on every settled market so far.
+
+    Args:
+        records: The full ledger read, in append order.
+
+    Returns:
+        The scores, or ``None`` when nothing is scored, and how many markets it
+        takes before they mean anything.
+    """
+    inputs, _, _ = _fold_forecasts(records)
+    return score_three_ways(gate_evaluation_inputs(inputs)[0]), MIN_SCORED_FOR_REFIT
 
 
 def build_weekly_note(records: list[LedgerRecord], *, today: date) -> WeeklyNote:
@@ -420,8 +434,7 @@ def build_weekly_note(records: list[LedgerRecord], *, today: date) -> WeeklyNote
         ValueError: If the ledger holds a row the scores can't be made from; see
             :func:`weekly_report_body`.
     """
-    inputs, _, _ = _fold_forecasts(records)
-    score = score_three_ways(gate_evaluation_inputs(inputs)[0])
+    score, scored_needed = score_so_far(records)
     week = [
         _forecast_from_record(record)[0]
         for record in _this_week(records, _FORECAST_CREATED_EVENT_TYPE, today)
@@ -433,12 +446,12 @@ def build_weekly_note(records: list[LedgerRecord], *, today: date) -> WeeklyNote
         forecasts=answered,
         not_made=len(week) - answered + len(not_made),
         scored=0 if score is None else score.markets,
-        scored_needed=MIN_SCORED_FOR_REFIT,
+        scored_needed=scored_needed,
         errors_ppm=_named_errors(score),
-        week_bill_micros=_bill_since(
+        week_bill_micros=bill_between(
             records, today - timedelta(days=_WEEK_DAYS - 1), today
         ),
-        month_bill_micros=_bill_since(records, today.replace(day=1), today),
+        month_bill_micros=bill_between(records, today.replace(day=1), today),
     )
 
 

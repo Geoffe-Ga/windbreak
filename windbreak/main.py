@@ -83,6 +83,7 @@ from windbreak.shutdown import StopEvent
 if TYPE_CHECKING:
     import http.server
     from collections.abc import Callable, Mapping, Sequence
+    from datetime import date
     from types import FrameType
 
     from windbreak.alerts import AlertEmitted, LedgerWriter
@@ -760,6 +761,54 @@ def _add_statement_arguments(statement_parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _month(text: str) -> date:
+    """Read a month such as ``2027-01`` as its first day.
+
+    Args:
+        text: What was typed.
+
+    Returns:
+        The first day of that month.
+
+    Raises:
+        argparse.ArgumentTypeError: If it isn't a month.
+    """
+    from datetime import date
+
+    try:
+        return date.fromisoformat(f"{text}-01")
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(
+            f"write the month like 2027-01, not {text!r}"
+        ) from error
+
+
+def _add_monthly_statement_arguments(month_parser: argparse.ArgumentParser) -> None:
+    """Register the ``monthly-statement`` subcommand's options (issue #674).
+
+    Args:
+        month_parser: The ``monthly-statement`` subparser to populate.
+    """
+    month_parser.add_argument(
+        "--ledger-path",
+        type=Path,
+        required=True,
+        help="Path to the existing SQLite ledger database to add up.",
+    )
+    month_parser.add_argument(
+        "--month",
+        type=_month,
+        default=None,
+        help="The month, such as 2027-01 (default: the last one that has ended).",
+    )
+    month_parser.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help="Path to a SPEC §16 YAML config (default: built-in defaults).",
+    )
+
+
 def _add_tax_records_arguments(tax_parser: argparse.ArgumentParser) -> None:
     """Register the ``tax-records`` subcommand's options (issue #694).
 
@@ -1054,6 +1103,12 @@ def build_parser() -> argparse.ArgumentParser:
         subparsers.add_parser(
             "statement",
             help="Print what was paid in, and where that money is now.",
+        )
+    )
+    _add_monthly_statement_arguments(
+        subparsers.add_parser(
+            "monthly-statement",
+            help="Print one month's statement: what came in, was won and was lost.",
         )
     )
     _add_tax_records_arguments(
@@ -2980,6 +3035,51 @@ def _run_statement(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_monthly_statement(args: argparse.Namespace) -> int:
+    """Print one month's statement from a ledger (issue #674).
+
+    Args:
+        args: Parsed ``monthly-statement`` arguments carrying ``ledger_path``,
+            ``month`` and ``config``.
+
+    Returns:
+        The process exit code: 0 once printed, 1 when there is no such ledger, the
+        settings can't be read, or the ledger holds a row the scores can't be made
+        from.
+    """
+    from datetime import UTC, datetime
+
+    from windbreak.reports.monthly import render_monthly_statement
+    from windbreak.reports.statement import NOTHING_PAID_IN
+    from windbreak.scheduler.monthly_data import (
+        build_monthly_statement,
+        last_full_month,
+    )
+
+    if not args.ledger_path.is_file():
+        _LOGGER.critical("FATAL: no ledger database at %s", args.ledger_path)
+        return 1
+    try:
+        config = _load_configured(args, InMemoryConfigEventRecorder())
+    except ConfigError as error:
+        _LOGGER.critical("FATAL: %s", error)
+        return 1
+    today = datetime.now(UTC).date()
+    month = args.month or last_full_month(today)
+    store = SqliteLedgerStore(args.ledger_path)
+    try:
+        statement = build_monthly_statement(
+            store.read_all(), month, today=today, config=config
+        )
+    except ValueError as error:
+        _LOGGER.critical("FATAL: this ledger can't be added up: %s", error)
+        return 1
+    finally:
+        store.close()
+    print(NOTHING_PAID_IN if statement is None else render_monthly_statement(statement))
+    return 0
+
+
 def _run_tax_records(args: argparse.Namespace) -> int:
     """Write one year's records from a ledger to a new file (issue #694).
 
@@ -4430,6 +4530,7 @@ _COMMAND_HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
     "set-research-budget": _run_set_research_budget,
     "forecast": _run_forecast,
     "statement": _run_statement,
+    "monthly-statement": _run_monthly_statement,
     "tax-records": _run_tax_records,
     "weekly-note": _run_weekly_note,
     "read-results": _run_read_results,
