@@ -74,16 +74,15 @@ if TYPE_CHECKING:
 #: publish, so an operator who sets nothing overstates the bill.
 DEFAULT_SEARCH_PRICE_MICROS: Final = 10_000
 
-#: How many searches one full-pipeline forecast makes: one per subquestion.
-#: Restated rather than imported from :mod:`windbreak.forecast.pipeline`, which
-#: imports this module; pinned mirror-equal by test.
-SEARCHES_PER_FORECAST: Final = 3
+#: What one failed try at web research is booked at, in micros: about what a
+#: successful one costs, since a request that timed out may have been billed.
+RESEARCH_ATTEMPT_COST_MICROS: Final = 300_000
 
-#: What one full-pipeline forecast's searches cost at the default price, in
-#: micros. Its votes are charged on top, at what they really cost.
-FULL_PIPELINE_RESEARCH_COST_MICROS: Final = (
-    SEARCHES_PER_FORECAST * DEFAULT_SEARCH_PRICE_MICROS
-)
+#: What one forecast's web research may cost across all its tries, in micros. No
+#: try is made that would go past it. A model that reads far more than usual can
+#: still answer above it; that answer is kept and booked at its real cost, and
+#: the per-forecast ceiling below judges the total.
+FULL_PIPELINE_RESEARCH_COST_MICROS: Final = 1_000_000
 
 #: How many tries a first look gets at the most it may cost.
 _FIRST_LOOK_ATTEMPTS: Final = 3
@@ -117,8 +116,8 @@ DEFAULT_PER_MEMBER_VOTE_CEILING_MICROS: Final = 1_000_000
 #: ``budget.per_forecast_micros``).
 #:
 #: Derived, never invented: it is exactly what the most expensive *correct*
-#: forecast can spend -- the dearest first look, plus its web
-#: searches, plus every ensemble member spending its entire retry allowance. The
+#: forecast can spend -- the dearest first look, plus its web research, plus
+#: every ensemble member spending its entire retry allowance. The
 #: intended headroom above that worst case is **zero**, and that is a deliberate
 #: choice in both directions (issue #394):
 #:

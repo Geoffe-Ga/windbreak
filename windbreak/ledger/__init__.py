@@ -69,10 +69,12 @@ from windbreak.ledger.events import (
     ReduceOnlyRefused,
     ReduceOnlyViolation,
     ResearchBudgetHalted,
+    ResearchRecorded,
     ScreenDecisionRecorded,
     SelectorDecisionRecorded,
     SubmissionRefused,
     canonical_json,
+    research_recorded,
 )
 from windbreak.ledger.rebuild import rebuild, rebuild_command
 from windbreak.ledger.store import (
@@ -122,6 +124,7 @@ __all__ = [
     "ReduceOnlyRefused",
     "ReduceOnlyViolation",
     "ResearchBudgetHalted",
+    "ResearchRecorded",
     "ReverseTypeScan",
     "ScreenDecisionRecorded",
     "SelectorDecisionRecorded",
@@ -135,6 +138,7 @@ __all__ = [
     "read_anchors",
     "rebuild",
     "rebuild_command",
+    "research_recorded",
     "verify_anchors",
     "verify_command",
 ]

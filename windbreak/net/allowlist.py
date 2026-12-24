@@ -274,12 +274,15 @@ def _forecast_hosts(forecast: ForecastConfig) -> frozenset[str]:
 
     Returns:
         One host per recognized provider across three sources -- the legacy
-        ``ensemble`` triage/promotion ``ModelRef`` set, the ``triage_model``,
-        and each ``vote_ensemble`` member (issue #240) -- unioned; an
+        ``ensemble`` triage/promotion ``ModelRef`` set, the ``triage_model`` and
+        ``research.model``, and each ``vote_ensemble`` member (issue #240) --
+        unioned; an
         unrecognized provider name contributes no host (fail closed).
     """
     providers = (
-        *(model.provider for model in (*forecast.ensemble, forecast.triage_model)),
+        *(model.provider for model in forecast.ensemble),
+        forecast.triage_model.provider,
+        forecast.research.model.provider,
         *(member.provider for member in forecast.vote_ensemble),
     )
     return frozenset(

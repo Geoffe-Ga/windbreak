@@ -70,7 +70,7 @@ the whole retry schedule is deterministic and test-reproducible.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, TypeVar
 
 from windbreak.forecast.providers.base import (
     ProviderCostOverrunError,
@@ -88,6 +88,9 @@ if TYPE_CHECKING:
     from windbreak.forecast.providers.base import ForecastProvider, ProviderForecast
     from windbreak.forecast.records import BaselineQuoteSnapshot
     from windbreak.forecast.sanitize import ResearchQuote
+
+#: What a retried call answers with.
+T = TypeVar("T")
 
 #: The default maximum number of provider attempts (one initial call + retries).
 DEFAULT_MAX_ATTEMPTS: Final = 3
@@ -188,126 +191,85 @@ class RetryPolicy:
                 raise ValueError(msg)
 
 
-class RetryingProvider:
-    """A :class:`ForecastProvider` decorator adding bounded retries and metering.
+class RetrySchedule:
+    """Makes one paid call, retrying it within its limits.
 
-    Wraps an inner provider, retrying transient transport faults with
-    exponential backoff (or an honored ``Retry-After`` hint) up to a bounded
-    attempt count and total deadline, gating each attempt against an
-    affordability ceiling at its provider's list price and charging the attempt
-    that succeeds at its own reported token usage. Every attempt made costs
-    something, so even a clean first-attempt success returns a forecast whose
-    ``cost_micros`` is strictly positive -- the wrapper is deliberately *not*
-    invisible on the happy path, because that invisibility was issue #399's
-    fail-open.
+    Shared by the votes and the research (issue #651), so both give up, wait and
+    count failed attempts the same way.
     """
 
     def __init__(
         self,
-        inner: ForecastProvider,
         *,
-        provider_name: str,
         policy: RetryPolicy,
-        price_table: ProviderPriceTable,
-        rate_table: ModelRateTable,
+        price_micros: int,
         monotonic_ms: Callable[[], int],
         sleep_ms: Callable[[int], None],
     ) -> None:
-        """Wire the wrapped provider, policy, pricing, metering, and clock.
-
-        ``rate_table`` is required rather than defaulted. A default would let a
-        composition root forget to wire real rates and still meter *something*,
-        which is precisely the silent-fallback shape issue #451 exists to
-        remove: a caller that has not decided how its models are priced must
-        say so out loud by passing
-        :data:`~windbreak.forecast.budget.DEFAULT_MODEL_RATE_TABLE`.
+        """Store the limits, the price of an attempt, and the clock.
 
         Args:
-            inner: The wrapped provider whose ``forecast`` is retried.
-            provider_name: The name priced against ``price_table`` for the
-                per-attempt affordability estimate (keyword-only).
             policy: The bounded-retry policy to enforce (keyword-only).
-            price_table: The per-attempt list prices the affordability pre-gate
-                estimates from (keyword-only).
-            rate_table: The per-model token rates a successful attempt's
-                reported usage is charged at (keyword-only).
+            price_micros: What one attempt is assumed to cost until it answers,
+                and what a failed one is booked at, in micros (keyword-only).
             monotonic_ms: An injected monotonic clock returning milliseconds
                 (keyword-only); no real clock default -- the caller owns time.
             sleep_ms: An injected sleep taking a millisecond wait (keyword-only);
                 no real sleep default -- the caller owns waiting.
         """
-        self._inner = inner
-        self._provider_name = provider_name
         self._policy = policy
-        self._price_table = price_table
-        self._rate_table = rate_table
+        self._price_micros = price_micros
         self._monotonic_ms = monotonic_ms
         self._sleep_ms = sleep_ms
 
-    def forecast(
-        self,
-        market: NormalizedMarket,
-        baseline: BaselineQuoteSnapshot,
-        vote_index: int,
-        quotes: tuple[ResearchQuote, ...],
-    ) -> ProviderForecast:
-        """Obtain one forecast, retrying transient faults within budget.
+    def run(self, call: Callable[[], T]) -> tuple[T, int]:
+        """Make ``call`` until it answers or a limit stops it.
 
-        Before each attempt the affordability pre-gate refuses an attempt whose
-        price would breach ``policy.max_cost_micros`` (raising
-        :class:`ProviderCostOverrunError` without calling the inner provider).
-        A caught retryable fault backs off (or honors a ``Retry-After`` hint)
-        and retries while attempts, the deadline, and the budget all permit;
-        otherwise its accrued ``cost_micros`` is stamped and it is re-raised. A
+        Before each attempt the affordability check refuses one whose price
+        would breach ``policy.max_cost_micros``, without making the call. A
+        retryable fault backs off (or honors a ``Retry-After`` hint) and retries
+        while attempts, the deadline, and the budget all permit; otherwise its
+        accrued ``cost_micros`` is stamped and it is re-raised. A
         non-:class:`ProviderVoteError` propagates untouched.
 
         Args:
-            market: The market under forecast.
-            baseline: The baseline quote snapshot.
-            vote_index: The zero-based index of this vote in the ensemble.
-            quotes: The sanitized web quotes threaded into the vote prompt.
+            call: The paid call to make.
 
         Returns:
-            The inner forecast, its ``cost_micros`` bumped by each failed
-            attempt's list price plus the successful attempt's *metered* cost --
-            so a live vote is never booked as free (issue #399) and never
-            booked at a flat constant (issue #451).
+            What the call answered, and what the attempts that failed before it
+            are booked at, in micros.
 
         Raises:
-            ProviderCostOverrunError: If an attempt (or the successful total)
-                would breach the affordability ceiling.
+            ProviderCostOverrunError: If the next attempt would breach the
+                affordability ceiling.
             ProviderVoteError: If a non-retryable fault occurs, or a retryable
                 fault exhausts the attempt or deadline budget.
         """
         deadline = self._monotonic_ms() + self._policy.total_deadline_ms
-        price = self._price_table.price_micros(self._provider_name)
         accrued = 0
         attempt = 0
         while True:
             attempt += 1
-            self._ensure_affordable(accrued, price)
+            self._ensure_affordable(accrued)
             try:
-                forecast = self._inner.forecast(market, baseline, vote_index, quotes)
+                return call(), accrued
             except ProviderVoteError as error:
-                accrued += price
+                accrued += self._price_micros
                 if not self._retry_after_failure(error, attempt, deadline):
                     error.cost_micros = accrued
                     raise
-                continue
-            return self._finalize_success(forecast, accrued)
 
-    def _ensure_affordable(self, accrued: int, price: int) -> None:
+    def _ensure_affordable(self, accrued: int) -> None:
         """Refuse the next attempt when its price would breach the ceiling.
 
         Args:
             accrued: The spend already accrued across prior attempts, in micros.
-            price: The next attempt's list price, in micros.
 
         Raises:
-            ProviderCostOverrunError: If ``accrued + price`` exceeds the
-                affordability ceiling; the inner provider is never called.
+            ProviderCostOverrunError: If ``accrued`` plus the price exceeds the
+                affordability ceiling; the call is never made.
         """
-        if accrued + price > self._policy.max_cost_micros:
+        if accrued + self._price_micros > self._policy.max_cost_micros:
             raise ProviderCostOverrunError(
                 cost_micros=accrued, ceiling_micros=self._policy.max_cost_micros
             )
@@ -361,6 +323,99 @@ class RetryingProvider:
         ):
             return error.retry_after_seconds * _MS_PER_SECOND
         return self._policy.backoff_base_ms << (attempt - 1)
+
+
+class RetryingProvider:
+    """A :class:`ForecastProvider` decorator adding bounded retries and metering.
+
+    Wraps an inner provider, retrying transient transport faults with
+    exponential backoff (or an honored ``Retry-After`` hint) up to a bounded
+    attempt count and total deadline, gating each attempt against an
+    affordability ceiling at its provider's list price and charging the attempt
+    that succeeds at its own reported token usage. Every attempt made costs
+    something, so even a clean first-attempt success returns a forecast whose
+    ``cost_micros`` is strictly positive -- the wrapper is deliberately *not*
+    invisible on the happy path, because that invisibility was issue #399's
+    fail-open.
+    """
+
+    def __init__(
+        self,
+        inner: ForecastProvider,
+        *,
+        provider_name: str,
+        policy: RetryPolicy,
+        price_table: ProviderPriceTable,
+        rate_table: ModelRateTable,
+        monotonic_ms: Callable[[], int],
+        sleep_ms: Callable[[int], None],
+    ) -> None:
+        """Wire the wrapped provider, policy, pricing, metering, and clock.
+
+        ``rate_table`` is required rather than defaulted. A default would let a
+        composition root forget to wire real rates and still meter *something*,
+        which is precisely the silent-fallback shape issue #451 exists to
+        remove: a caller that has not decided how its models are priced must
+        say so out loud by passing
+        :data:`~windbreak.forecast.budget.DEFAULT_MODEL_RATE_TABLE`.
+
+        Args:
+            inner: The wrapped provider whose ``forecast`` is retried.
+            provider_name: The name priced against ``price_table`` for the
+                per-attempt affordability estimate (keyword-only).
+            policy: The bounded-retry policy to enforce (keyword-only).
+            price_table: The per-attempt list prices the affordability pre-gate
+                estimates from (keyword-only).
+            rate_table: The per-model token rates a successful attempt's
+                reported usage is charged at (keyword-only).
+            monotonic_ms: An injected monotonic clock returning milliseconds
+                (keyword-only); no real clock default -- the caller owns time.
+            sleep_ms: An injected sleep taking a millisecond wait (keyword-only);
+                no real sleep default -- the caller owns waiting.
+        """
+        self._inner = inner
+        self._policy = policy
+        self._rate_table = rate_table
+        self._schedule = RetrySchedule(
+            policy=policy,
+            price_micros=price_table.price_micros(provider_name),
+            monotonic_ms=monotonic_ms,
+            sleep_ms=sleep_ms,
+        )
+
+    def forecast(
+        self,
+        market: NormalizedMarket,
+        baseline: BaselineQuoteSnapshot,
+        vote_index: int,
+        quotes: tuple[ResearchQuote, ...],
+    ) -> ProviderForecast:
+        """Obtain one forecast, retrying transient faults within budget.
+
+        :class:`RetrySchedule` says when it tries again and when it stops.
+
+        Args:
+            market: The market under forecast.
+            baseline: The baseline quote snapshot.
+            vote_index: The zero-based index of this vote in the ensemble.
+            quotes: The sanitized web quotes threaded into the vote prompt.
+
+        Returns:
+            The inner forecast, its ``cost_micros`` bumped by each failed
+            attempt's list price plus the successful attempt's *metered* cost --
+            so a live vote is never booked as free (issue #399) and never
+            booked at a flat constant (issue #451).
+
+        Raises:
+            ProviderCostOverrunError: If an attempt (or the successful total)
+                would breach the affordability ceiling.
+            ProviderVoteError: If a non-retryable fault occurs, or a retryable
+                fault exhausts the attempt or deadline budget.
+        """
+        forecast, accrued = self._schedule.run(
+            lambda: self._inner.forecast(market, baseline, vote_index, quotes)
+        )
+        return self._finalize_success(forecast, accrued)
 
     def _finalize_success(
         self, forecast: ProviderForecast, accrued: int

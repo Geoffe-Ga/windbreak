@@ -52,6 +52,7 @@ from windbreak.forecast.records import (
     ModelVote,
     is_live_eligible,
 )
+from windbreak.forecast.research import RESEARCH_ABSTENTION_RATIONALES
 from windbreak.forecast.sanitize import (
     MAX_QUOTE_WORDS,
     ResearchQuote,
@@ -80,6 +81,7 @@ if TYPE_CHECKING:
     )
     from windbreak.forecast.providers.track_record import ProviderTrackRecordGate
     from windbreak.forecast.records import BaselineQuoteSnapshot
+    from windbreak.forecast.research import Researcher
     from windbreak.forecast.sandbox import ResearchTools
 
 #: One full probability (1.0) expressed in parts-per-million; also the clamp
@@ -143,6 +145,11 @@ DEFAULT_MIN_ENSEMBLE_VOTES: Final = 2
 
 #: Event type ledgered when one model vote is discarded as injection-tainted.
 FORECAST_OUTPUT_DISCARDED_EVENT: Final = "FORECAST_OUTPUT_DISCARDED"
+
+#: Event type buffered once per AI research run (issue #651): what was found, what
+#: became of each finding, and what it cost. The composition root folds it into a
+#: ledgered ``ResearchRecorded`` after the ``ForecastCreated`` it belongs to.
+RESEARCH_DONE_EVENT: Final = "RESEARCH_DONE"
 
 #: Event type buffered per ensemble member for the per-provider vote-cost audit
 #: signal (issue #281): the composition root folds these into ledgered
@@ -242,6 +249,7 @@ _ABSTENTION_RATIONALE_ENSEMBLE_MEMBERS_ABSTAINED_MD: Final = (
 #: Maps each abstention reason to its human-readable rationale, so the audit
 #: trail's prose always matches the machine-readable ``abstention_reason``.
 _ABSTENTION_RATIONALE_BY_REASON: Final[Mapping[str, str]] = {
+    **RESEARCH_ABSTENTION_RATIONALES,
     ABSTENTION_NO_VERIFIED_CITATIONS: _ABSTENTION_RATIONALE_NO_VERIFIED_CITATIONS_MD,
     ABSTENTION_ALL_VOTES_DISCARDED: _ABSTENTION_RATIONALE_ALL_VOTES_DISCARDED_MD,
     ABSTENTION_ENSEMBLE_QUORUM_NOT_MET: (
@@ -741,6 +749,105 @@ def adversarial_counterargument(subquestions: tuple[str, ...]) -> str:
         A deterministic counterargument summary.
     """
     return "; ".join(f"counterpoint on {subquestion}" for subquestion in subquestions)
+
+
+@dataclass(frozen=True, slots=True)
+class _Evidence:
+    """What the research stages give the votes to go on.
+
+    Attributes:
+        citations: The sources, kept on the record.
+        quotes: The checked quotes the votes are shown.
+        source_notes: What the record says about the sources.
+        verified_count: How many sources count toward live eligibility.
+        cost_micros: What the research cost, in micros.
+        abstention_reason: Why there is nothing to vote on, or ``None``.
+    """
+
+    citations: tuple[Citation, ...]
+    quotes: tuple[ResearchQuote, ...]
+    source_notes: tuple[str, ...]
+    verified_count: int
+    cost_micros: int
+    abstention_reason: str | None
+
+
+def _recorded_evidence(
+    market: NormalizedMarket,
+    *,
+    tools: ResearchTools,
+    created_at: datetime,
+    max_pages: int | None,
+    search_price_micros: int,
+) -> _Evidence:
+    """Gather evidence from tools that already know the answers.
+
+    This is how a replayed corpus is read, and nothing live comes this way: it
+    asks three fixed questions and quotes whatever page comes back first, which
+    is no substitute for research (issue #651).
+
+    Args:
+        market: The market under forecast.
+        tools: The tools holding the recorded searches and pages (keyword-only).
+        created_at: The run's creation instant (keyword-only).
+        max_pages: The most pages to read, or ``None`` (keyword-only).
+        search_price_micros: What each search is booked at (keyword-only).
+
+    Returns:
+        The evidence.
+    """
+    research = bounded_web_research(
+        decompose_subquestions(market), tools=tools, max_pages=max_pages
+    )
+    verdicts = verify_citations(tools, research.citations, as_of=created_at)
+    verified_count = count_verified(verdicts)
+    return _Evidence(
+        citations=research.citations,
+        quotes=_verified_quotes(verdicts),
+        source_notes=assess_source_reliability(verdicts),
+        verified_count=verified_count,
+        cost_micros=research.searches * search_price_micros,
+        abstention_reason=None if verified_count else ABSTENTION_NO_VERIFIED_CITATIONS,
+    )
+
+
+def _researched_evidence(
+    market: NormalizedMarket,
+    researcher: Researcher,
+    *,
+    tools: ResearchTools,
+    created_at: datetime,
+    max_pages: int | None,
+    ledger: ForecastLedgerWriter | None,
+) -> _Evidence:
+    """Have an AI model research the market, and keep what checks out.
+
+    Args:
+        market: The market under forecast.
+        researcher: Who does the research.
+        tools: The sandboxed tools its pages are read through (keyword-only).
+        created_at: The run's creation instant (keyword-only).
+        max_pages: The most pages to read, or ``None`` (keyword-only).
+        ledger: Where the run is recorded, or ``None`` (keyword-only).
+
+    Returns:
+        The evidence. Two quotes from one page count as one source.
+    """
+    result = researcher.research(
+        market, tools=tools, created_at=created_at, max_pages=max_pages
+    )
+    if ledger is not None:
+        ledger.record(
+            ForecastEvent(RESEARCH_DONE_EVENT, result.to_payload(), iso_z(created_at))
+        )
+    return _Evidence(
+        citations=result.citations,
+        quotes=result.quotes,
+        source_notes=result.source_notes(),
+        verified_count=result.source_count,
+        cost_micros=result.cost_micros,
+        abstention_reason=result.abstention_reason,
+    )
 
 
 def _build_discard_recorder(
@@ -1780,12 +1887,12 @@ def _collect_votes(
     budget: ResearchBudget | None,
     ensemble: tuple[EnsembleMemberLike, ...] | None,
     provider_factory: Callable[[EnsembleMemberLike], ForecastProvider] | None,
-    search_cost_micros: int,
+    research_cost_micros: int,
 ) -> _VoteBundle:
     """Drive the vote stage, charge its spend, and classify any shortfall.
 
     Collects one forecast per ensemble member (discarding per-vote failures),
-    charges the run's full spend -- what its searches cost plus every
+    charges the run's full spend -- what its research cost plus every
     surviving *and* discarded vote's cost (an abstaining member is charged too:
     it did call the provider) -- into ``budget``. It then partitions off any
     explicitly abstaining members (:func:`_partition_abstaining`): only the
@@ -1806,7 +1913,7 @@ def _collect_votes(
         ensemble: The vote ensemble to drive, or ``None`` for the pinned default.
         provider_factory: The caller's provider factory, or ``None`` for the
             default fixture provider.
-        search_cost_micros: What the run's searches cost, in micros.
+        research_cost_micros: What the run's research cost, in micros.
 
     Returns:
         The surviving votes and forecasts paired with the shortfall abstention
@@ -1826,7 +1933,7 @@ def _collect_votes(
         provider_factory=provider_factory,
     )
     cost_micros = (
-        search_cost_micros
+        research_cost_micros
         + sum(forecast.cost_micros for forecast in collection.forecasts)
         + collection.discarded_cost_micros
     )
@@ -1961,6 +2068,7 @@ def run_pipeline(
     provider_gate: ProviderTrackRecordGate | None = None,
     search_price_micros: int = DEFAULT_SEARCH_PRICE_MICROS,
     price_weight_ppm: int = DEFAULT_PRICE_WEIGHT_PPM,
+    researcher: Researcher | None = None,
 ) -> ForecastRecord:
     """Run the twelve-stage pipeline into a schema-valid forecast record.
 
@@ -2044,11 +2152,17 @@ def run_pipeline(
             :data:`PROVIDER_GATE_HELD_EVENT` when any voting provider is unproven,
             independently of the canary gate (never short-circuited). It never
             changes which votes run.
-        search_price_micros: What each web search costs, in micros
-            (keyword-only). A caller that says nothing is booked at the default
-            price; pass ``0`` only for tools that reach no paid service.
+        search_price_micros: What each recorded search is booked at, in micros
+            (keyword-only); a ``researcher`` books its own. A caller that says
+            nothing is booked at the default price; pass ``0`` only for tools
+            that reach no paid service.
         price_weight_ppm: How much of the blend is the market price, in ppm
             (keyword-only). The AI holds the rest.
+        researcher: Who researches the question (keyword-only; issue #651). A
+            live run always has one: an AI model that searches the web, whose
+            every quote is checked on its page. When nothing it says checks out
+            the run abstains, naming which of three things went wrong. ``None``
+            replays recorded searches from ``research_tools`` instead.
 
     Returns:
         The produced, immutable forecast record.
@@ -2088,39 +2202,48 @@ def run_pipeline(
     max_pages = _open_budget_day(budget, created_at)
     question_hash = normalize_question(market)
     criteria = extract_resolution_criteria(market)
-    subquestions = decompose_subquestions(market)
-    research = bounded_web_research(
-        subquestions, tools=research_tools, max_pages=max_pages
+    evidence = (
+        _recorded_evidence(
+            market,
+            tools=research_tools,
+            created_at=created_at,
+            max_pages=max_pages,
+            search_price_micros=search_price_micros,
+        )
+        if researcher is None
+        else _researched_evidence(
+            market,
+            researcher,
+            tools=research_tools,
+            created_at=created_at,
+            max_pages=max_pages,
+            ledger=ledger,
+        )
     )
-    citations = research.citations
-    search_cost_micros = research.searches * search_price_micros
-    verdicts = verify_citations(research_tools, citations, as_of=created_at)
-    verified_count = count_verified(verdicts)
-    if verified_count == 0:
-        _charge_research(budget, search_cost_micros, market, created_at)
+    if evidence.abstention_reason is not None:
+        _charge_research(budget, evidence.cost_micros, market, created_at)
         return _build_abstention_record(
             market=market,
             baseline=baseline,
             created_at=created_at,
             question_hash=question_hash,
-            citations=citations,
-            abstention_reason=ABSTENTION_NO_VERIFIED_CITATIONS,
-            research_cost_micros=search_cost_micros,
+            citations=evidence.citations,
+            abstention_reason=evidence.abstention_reason,
+            research_cost_micros=evidence.cost_micros,
         )
-    source_notes = assess_source_reliability(verdicts)
-    counterpoints = adversarial_counterargument(subquestions)
+    counterpoints = adversarial_counterargument(decompose_subquestions(market))
     bundle = _collect_votes(
         market,
         baseline,
         transport=transport,
-        quotes=_verified_quotes(verdicts),
+        quotes=evidence.quotes,
         created_at=created_at,
         min_ensemble_votes=min_ensemble_votes,
         ledger=ledger,
         budget=budget,
         ensemble=ensemble,
         provider_factory=provider_factory,
-        search_cost_micros=search_cost_micros,
+        research_cost_micros=evidence.cost_micros,
     )
     if bundle.shortfall_reason is not None:
         return _build_abstention_record(
@@ -2128,7 +2251,7 @@ def run_pipeline(
             baseline=baseline,
             created_at=created_at,
             question_hash=question_hash,
-            citations=citations,
+            citations=evidence.citations,
             abstention_reason=bundle.shortfall_reason,
             research_cost_micros=bundle.cost_micros,
         )
@@ -2138,13 +2261,13 @@ def run_pipeline(
         baseline=baseline,
         created_at=created_at,
         question_hash=question_hash,
-        citations=citations,
+        citations=evidence.citations,
         criteria=criteria,
         counterpoints=counterpoints,
         price_weight_ppm=price_weight_ppm,
-        source_notes=source_notes,
+        source_notes=evidence.source_notes,
         canary_gate=canary_gate,
-        verified_count=verified_count,
+        verified_count=evidence.verified_count,
         min_verified_citations=min_verified_citations,
         calibration_map=calibration_map,
         ledger=ledger,

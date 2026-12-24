@@ -12,6 +12,7 @@ from __future__ import annotations
 import dataclasses
 import json
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -25,6 +26,9 @@ from windbreak.connector.models import (
 )
 from windbreak.connector.resilience import MaintenanceHaltError
 from windbreak.forecast.providers import ProviderForecast, ProviderTimeoutError
+from windbreak.forecast.records import Citation
+from windbreak.forecast.research import CheckedFinding, ResearchResult
+from windbreak.forecast.sanitize import ResearchQuote
 from windbreak.ledger.store import SqliteLedgerStore
 from windbreak.numeric import ContractCentis, PricePips
 from windbreak.reports.notebook import AiForecast, NoForecastReason
@@ -34,16 +38,22 @@ from windbreak.scheduler.notebook import (
     forecast_market,
     pick_markets,
 )
+from windbreak.scheduler.provider_wiring import offline_research_tools
 from windbreak.scheduler.research_budget import build_research_budget
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
-    from pathlib import Path
+
+    from windbreak.forecast.records import BaselineQuoteSnapshot
 
 _NOW = datetime(2026, 12, 23, 15, 0, tzinfo=UTC)
 _COST_MICROS = 12_345
 #: The most one answer may cost, above what the doubled AI charges.
-_MAY_COST_MICROS = 20_000
+_MAY_COST_MICROS = 60_000
+#: What the doubled research costs, and the one quote it finds.
+_RESEARCH_COST_MICROS = 30_000
+_TOTAL_MICROS = _RESEARCH_COST_MICROS + _COST_MICROS
+_QUOTE = "most officials now expect a cut by spring"
 
 
 def _market(title: str) -> NormalizedMarket:
@@ -137,12 +147,20 @@ class _Ai:
             error: What it raises instead of answering, if anything.
         """
         self.calls = 0
+        self.quotes: tuple[ResearchQuote, ...] = ()
         self._abstain = abstain
         self._error = error
 
-    def forecast(self, *_args: object, **_kwargs: object) -> ProviderForecast:
-        """Return the scripted answer."""
+    def forecast(
+        self,
+        _market: NormalizedMarket,
+        _baseline: BaselineQuoteSnapshot,
+        _vote_index: int,
+        quotes: tuple[ResearchQuote, ...],
+    ) -> ProviderForecast:
+        """Remember what it was shown and return the scripted answer."""
         self.calls += 1
+        self.quotes = quotes
         if self._error is not None:
             raise self._error
         return ProviderForecast(
@@ -155,6 +173,39 @@ class _Ai:
             training_cutoff="2026-10-31",
             response_fingerprint="f" * 64,
             abstain=self._abstain,
+        )
+
+
+class _Research:
+    """A doubled researcher that finds one checked quote, or nothing."""
+
+    def __init__(self, *, finds: bool = True, failure_code: str = "") -> None:
+        """Script the research.
+
+        Args:
+            finds: Whether its quote is on its page.
+            failure_code: Why the model gave no answer, if it didn't.
+        """
+        self.calls = 0
+        self._finds = finds
+        self._failure_code = failure_code
+
+    def research(self, *_args: object, **_kwargs: object) -> ResearchResult:
+        """Return the scripted result."""
+        self.calls += 1
+        url = "https://news.example/fed"
+        citation = Citation(url, "a" * 64, _QUOTE, None, "research_note")
+        finding = (
+            CheckedFinding("checked", url, _QUOTE, "A cut is likely.", citation)
+            if self._finds
+            else CheckedFinding("quote_not_found", url, _QUOTE, "A cut is likely.")
+        )
+        return ResearchResult(
+            findings=() if self._failure_code else (finding,),
+            searches=2,
+            cost_micros=_RESEARCH_COST_MICROS,
+            failure_code=self._failure_code,
+            model_version="claude-sonnet-5-6",
         )
 
 
@@ -183,6 +234,7 @@ def _deps(
     per_month_micros: int = 30_000_000,
     now: datetime = _NOW,
     title: str = "Will the Fed cut rates in March?",
+    research: _Research | None = None,
 ) -> NotebookDeps:
     """Wire one run over the doubles.
 
@@ -195,6 +247,7 @@ def _deps(
         per_month_micros: The calendar month's AI limit.
         now: The time the run happens at.
         title: The market's question.
+        research: The doubled researcher, or None for one that finds its quote.
 
     Returns:
         The dependencies.
@@ -213,6 +266,8 @@ def _deps(
         store=store,
         budget=build_research_budget(store, config),
         provider=ai,
+        researcher=None if ai is None else research or _Research(),
+        research_tools=offline_research_tools(Path("unused")),
         clock=lambda: now,
         answer_may_cost_micros=_MAY_COST_MICROS,
         price_weight_ppm=670_000,
@@ -236,6 +291,11 @@ def _rows(store: SqliteLedgerStore, event_type: str) -> list[dict[str, Any]]:
     ]
 
 
+def _spent(store: SqliteLedgerStore) -> list[int]:
+    """Return every charge on the ledger, in order."""
+    return [row["cost_micros"] for row in _rows(store, "ResearchSpendRecorded")]
+
+
 def test_an_answer_is_stored_as_the_ai_gave_it(store: SqliteLedgerStore) -> None:
     """The model's own number, the price and the blend, and none backs an order."""
     ai = _Ai()
@@ -246,18 +306,22 @@ def test_an_answer_is_stored_as_the_ai_gave_it(store: SqliteLedgerStore) -> None
         probability_ppm=620_000, market_price_pips=5_500, blend_ppm=573_100
     )
     assert ai.calls == 1
+    assert ai.quotes == (ResearchQuote(url="https://news.example/fed", text=_QUOTE),)
     [created] = _rows(store, "ForecastCreated")
     assert created["ai_probability_ppm"] == 620_000
     assert created["probability_ppm"] == 573_100
     assert created["market_price_baseline_pips"] == 5_500
-    assert created["research_cost_micros"] == _COST_MICROS
+    assert created["research_cost_micros"] == _RESEARCH_COST_MICROS + _COST_MICROS
     assert created["eligible_for_live"] is False
     assert created["abstention_reason"] is None
     [vote] = _rows(store, "ProviderVoteRecorded")
     assert vote["forecast_id"] == created["forecast_id"]
     assert (vote["model_version"], vote["outcome"]) == ("claude-sonnet-5-6", "voted")
-    [spend] = _rows(store, "ResearchSpendRecorded")
-    assert spend["cost_micros"] == _COST_MICROS
+    assert _spent(store) == [_RESEARCH_COST_MICROS, _COST_MICROS]
+    [research] = _rows(store, "ResearchRecorded")
+    assert research["forecast_id"] == created["forecast_id"]
+    assert (research["searches"], research["cost_micros"]) == (2, _RESEARCH_COST_MICROS)
+    assert _QUOTE in str(research["findings"])
 
 
 def test_with_no_ai_nothing_is_stored_as_a_forecast(store: SqliteLedgerStore) -> None:
@@ -277,7 +341,8 @@ def test_an_ai_that_declines_is_not_a_forecast(store: SqliteLedgerStore) -> None
 
     assert entry.outcome is NoForecastReason.AI_DECLINED
     assert _rows(store, "ForecastCreated") == []
-    assert _rows(store, "ResearchSpendRecorded")[0]["cost_micros"] == _COST_MICROS
+    assert _spent(store) == [_RESEARCH_COST_MICROS, _COST_MICROS]
+    assert [row["forecast_id"] for row in _rows(store, "ResearchRecorded")] == [""]
 
 
 def test_a_failed_call_is_recorded_with_what_it_cost(store: SqliteLedgerStore) -> None:
@@ -290,7 +355,41 @@ def test_a_failed_call_is_recorded_with_what_it_cost(store: SqliteLedgerStore) -
     assert entry.outcome is NoForecastReason.AI_NO_ANSWER
     assert _rows(store, "ForecastCreated") == []
     assert _rows(store, "ForecastNotMade")[0]["failure_code"] == "provider_timeout"
-    assert _rows(store, "ResearchSpendRecorded")[0]["cost_micros"] == 200_000
+    assert _spent(store) == [_RESEARCH_COST_MICROS, 200_000]
+    assert [row["forecast_id"] for row in _rows(store, "ResearchRecorded")] == [""]
+
+
+@pytest.mark.parametrize(
+    ("research", "reason", "why"),
+    [
+        (
+            _Research(finds=False),
+            NoForecastReason.NO_EVIDENCE,
+            "no_quote_checked",
+        ),
+        (
+            _Research(failure_code="provider_timeout"),
+            NoForecastReason.AI_NO_ANSWER,
+            "provider_timeout",
+        ),
+    ],
+)
+def test_with_no_source_to_go_on_the_ai_is_not_asked(
+    store: SqliteLedgerStore, research: _Research, reason: NoForecastReason, why: str
+) -> None:
+    """A number with nothing behind it isn't bought, and the note says why. A
+    failed call isn't reported as a search that found nothing.
+    """
+    ai = _Ai()
+
+    entry = forecast_market(_deps(store, ai, research=research), "KXFED-27MAR")
+
+    assert entry.outcome is reason
+    assert ai.calls == 0
+    assert _rows(store, "ForecastCreated") == []
+    assert _rows(store, "ForecastNotMade")[0]["failure_code"] == why
+    assert _spent(store) == [_RESEARCH_COST_MICROS]
+    assert len(_rows(store, "ResearchRecorded")) == 1
 
 
 def test_a_spent_day_asks_no_ai(store: SqliteLedgerStore) -> None:
@@ -308,9 +407,9 @@ def test_the_day_adds_up_across_runs(store: SqliteLedgerStore) -> None:
     """Each run is its own process, so the count has to come off the ledger."""
     ai = _Ai()
 
-    forecast_market(_deps(store, ai, per_day_micros=_COST_MICROS), "KXFED-27MAR")
+    forecast_market(_deps(store, ai, per_day_micros=_TOTAL_MICROS), "KXFED-27MAR")
     second = forecast_market(
-        _deps(store, ai, per_day_micros=_COST_MICROS), "KXFED-27MAR"
+        _deps(store, ai, per_day_micros=_TOTAL_MICROS), "KXFED-27MAR"
     )
 
     assert second.outcome is NoForecastReason.SPENDING_LIMIT
@@ -320,7 +419,7 @@ def test_the_day_adds_up_across_runs(store: SqliteLedgerStore) -> None:
 def test_the_month_adds_up_across_days_and_runs(store: SqliteLedgerStore) -> None:
     """A new day doesn't reopen a month whose limit is reached, a new month does."""
     ai = _Ai()
-    limit = _MAY_COST_MICROS + _COST_MICROS
+    limit = _MAY_COST_MICROS + _TOTAL_MICROS
 
     def run(now: datetime) -> object:
         deps = _deps(store, ai, per_month_micros=limit, now=now)
@@ -338,7 +437,7 @@ def test_the_month_adds_up_across_days_and_runs(store: SqliteLedgerStore) -> Non
             "market_ticker": "",
             "halt_kind": "per_month",
             "utc_day": "2026-12-31",
-            "spent_micros": 2 * _COST_MICROS,
+            "spent_micros": 2 * _TOTAL_MICROS,
             "budget_micros": limit,
         }
     ]
@@ -360,11 +459,29 @@ def test_no_answer_is_bought_that_could_break_the_month(
 
 
 def test_an_answer_that_cost_too_much_is_kept(store: SqliteLedgerStore) -> None:
-    """The money is gone either way; the breach is ledgered and the answer is real."""
-    entry = forecast_market(_deps(store, _Ai(), per_forecast_micros=1), "KXFED-27MAR")
+    """The money is gone either way; the breach is ledgered and the answer is real.
+    The limit is on the research and the answer together, so neither has to pass
+    it alone.
+    """
+    deps = _deps(store, _Ai(), per_forecast_micros=_TOTAL_MICROS - 1)
+
+    entry = forecast_market(deps, "KXFED-27MAR")
 
     assert isinstance(entry.outcome, AiForecast)
     assert len(_rows(store, "ResearchBudgetHalted")) == 1
+
+
+def test_research_over_the_limit_buys_no_answer(store: SqliteLedgerStore) -> None:
+    """Once one forecast's money is gone, no more is spent on it."""
+    ai = _Ai()
+    deps = _deps(store, ai, per_forecast_micros=_RESEARCH_COST_MICROS - 1)
+
+    entry = forecast_market(deps, "KXFED-27MAR")
+
+    assert entry.outcome is NoForecastReason.RESEARCH_TOO_COSTLY
+    assert ai.calls == 0
+    assert _spent(store) == [_RESEARCH_COST_MICROS]
+    assert len(_rows(store, "ResearchRecorded")) == 1
 
 
 def test_with_no_price_to_compare_no_money_is_spent(store: SqliteLedgerStore) -> None:

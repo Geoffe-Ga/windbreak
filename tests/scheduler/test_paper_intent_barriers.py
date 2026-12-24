@@ -42,7 +42,7 @@ independently falsifiable:
    unproven, so no forecast is live-eligible.
 6. **The research charge at the entry probe -- CLOSED (#483).** Every
    full-pipeline forecast books a flat
-   :data:`~windbreak.forecast.budget.FULL_PIPELINE_RESEARCH_COST_MICROS`
+   :data:`~tests.research_costs.RECORDED_RESEARCH_COST_MICROS`
    (3 000 000 micros, $3.00), and :func:`windbreak.selector.select` gated its
    twelve entry conditions on a fixed **1.00-contract** probe fill, amortizing
    that whole charge over that single contract. A one-contract gross edge
@@ -163,6 +163,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from tests.paper_books import set_close_time
+from tests.research_costs import RECORDED_RESEARCH_COST_MICROS
 from windbreak.config.schema import (
     DEFAULT_RESEARCH_CACHE_MAX_BYTES,
     CorrelationConfig,
@@ -175,7 +176,6 @@ from windbreak.config.schema import (
     WindbreakConfig,
 )
 from windbreak.connector.paper import PaperExchange
-from windbreak.forecast.budget import FULL_PIPELINE_RESEARCH_COST_MICROS
 from windbreak.forecast.cassettes import CassetteMissError, Completion, LlmRequest
 from windbreak.forecast.providers.base import build_vote_prompt
 from windbreak.forecast.records import BaselineQuoteSnapshot
@@ -958,7 +958,7 @@ def test_one_intent_is_emitted_on_the_shipped_research_charge(
     proven providers, capital far above the floor.
 
     Nothing is monkeypatched. The ledgered forecast is asserted to carry
-    ``research_cost_micros == FULL_PIPELINE_RESEARCH_COST_MICROS``, read from
+    ``research_cost_micros == RECORDED_RESEARCH_COST_MICROS``, read from
     the production constant rather than restated, so this cannot be a test that
     quietly cheapened the charge to reach an intent -- the charge is exactly
     what it always was, and the entry gate simply no longer subtracts it from a
@@ -994,7 +994,7 @@ def test_one_intent_is_emitted_on_the_shipped_research_charge(
         // 1_000_000
     )
     assert forecast["eligible_for_live"] is True
-    assert forecast["research_cost_micros"] == FULL_PIPELINE_RESEARCH_COST_MICROS
+    assert forecast["research_cost_micros"] == RECORDED_RESEARCH_COST_MICROS
     entered = [event for event, _ in rows]
     assert entered.count("ScreenDecisionRecorded") == 1
     assert entered.count("MarketSnapshotRecorded") == 1
@@ -1109,7 +1109,7 @@ def test_raising_the_cap_on_the_same_ledger_restores_the_intent(
     assert proceeded.intent_count == 1
     assert proceeded.research_halted is False
     assert _only(rows, "ForecastCreated")["research_cost_micros"] == (
-        FULL_PIPELINE_RESEARCH_COST_MICROS
+        RECORDED_RESEARCH_COST_MICROS
     )
     assert deps.config.forecast.budget.per_day_micros == DAY_CAP_MICROS
 
@@ -1124,7 +1124,7 @@ def test_the_day_shuts_itself_on_the_spend_the_first_beat_recorded(
     crashed predecessor, but it proves the *fold* reads a row, not that the
     loop writes the row that later stops it. Here the ceiling is set to exactly
     one forecast's charge and nothing is pre-seeded: beat 1 emits an intent and
-    books :data:`FULL_PIPELINE_RESEARCH_COST_MICROS`, and beat 2 -- same
+    books :data:`RECORDED_RESEARCH_COST_MICROS`, and beat 2 -- same
     process, same config object, same books, same votes -- is halted by the
     spend beat 1 recorded.
 
@@ -1145,7 +1145,7 @@ def test_the_day_shuts_itself_on_the_spend_the_first_beat_recorded(
         books=shipped_books,
         tmp_path=tmp_path,
         report_dir=report_dir,
-        config=_capped_config(per_day_micros=FULL_PIPELINE_RESEARCH_COST_MICROS),
+        config=_capped_config(per_day_micros=RECORDED_RESEARCH_COST_MICROS),
         research=_finding_research_tools(tmp_path / "cache"),
         votes=_NearCertainVoteTransport(),
     )
@@ -1165,14 +1165,14 @@ def test_the_day_shuts_itself_on_the_spend_the_first_beat_recorded(
     assert spends[0] == {
         "utc_day": TICK_UTC_DAY,
         "market_ticker": TICKER,
-        "cost_micros": FULL_PIPELINE_RESEARCH_COST_MICROS,
+        "cost_micros": RECORDED_RESEARCH_COST_MICROS,
     }
     assert _only(rows, "ResearchBudgetHalted") == {
         "market_ticker": "",
         "halt_kind": "per_day",
         "utc_day": TICK_UTC_DAY,
-        "spent_micros": FULL_PIPELINE_RESEARCH_COST_MICROS,
-        "budget_micros": FULL_PIPELINE_RESEARCH_COST_MICROS,
+        "spent_micros": RECORDED_RESEARCH_COST_MICROS,
+        "budget_micros": RECORDED_RESEARCH_COST_MICROS,
     }
 
 

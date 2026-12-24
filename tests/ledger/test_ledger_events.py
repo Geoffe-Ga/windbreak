@@ -148,6 +148,7 @@ from windbreak.ledger.events import (
     ReduceOnlyRefused,
     ReduceOnlyViolation,
     ResearchBudgetHalted,
+    ResearchRecorded,
     RestingOrderAccounted,
     ReturnToScreener,
     ScreenDecisionRecorded,
@@ -156,6 +157,7 @@ from windbreak.ledger.events import (
     SignificanceOverrideApplied,
     SubmissionRefused,
     canonical_json,
+    research_recorded,
     utc_now_iso,
 )
 
@@ -579,6 +581,7 @@ def test_event_types_registry_maps_type_name_to_class() -> None:
         "ProviderVoteRecorded": ProviderVoteRecorded,
         "ProviderGateHeld": ProviderGateHeld,
         "ResearchBudgetHalted": ResearchBudgetHalted,
+        "ResearchRecorded": ResearchRecorded,
         "FirstLookRecorded": FirstLookRecorded,
         "ExchangeStatusObserved": ExchangeStatusObserved,
         "PipelineHeartbeatRecorded": PipelineHeartbeatRecorded,
@@ -1159,6 +1162,40 @@ def test_a_first_look_round_trips_with_its_number_beside_the_price(
     assert event.payload == fields
     data = json.loads(event.envelope_json)["data"]
     assert EVENT_TYPES["FirstLookRecorded"](component="scheduler", **data) == event
+
+
+# --- Issue #651: ResearchRecorded, what the web research came to -------------
+
+
+def test_a_research_run_round_trips_with_every_finding() -> None:
+    """The quotes, their links and what was thrown out all read back."""
+    data = {
+        "model_version": "claude-sonnet-5-6",
+        "searches": 2,
+        "cost_micros": 70_000,
+        "failure_code": "",
+        "findings": [
+            {
+                "outcome": outcome,
+                "url": "https://news.example/fed",
+                "quote": "most officials now expect a cut",
+                "statement": "A cut is likely.",
+            }
+            for outcome in ("checked", "quote_not_found")
+        ],
+    }
+
+    event = research_recorded(
+        data, component="scheduler", forecast_id="f1", market_ticker="MKT-DEEP"
+    )
+
+    assert (event.event_type, event.payload_schema_version) == ("ResearchRecorded", 1)
+    assert event.payload == {"forecast_id": "f1", "market_ticker": "MKT-DEEP", **data}
+    stored = json.loads(event.envelope_json)["data"]
+    assert (
+        EVENT_TYPES["ResearchRecorded"](component="scheduler", **stored).payload
+        == event.payload
+    )
 
 
 # --- Issue #281: ProviderVoteRecorded, the per-provider vote-cost event ------

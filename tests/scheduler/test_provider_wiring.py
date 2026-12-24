@@ -13,16 +13,17 @@ Nothing here reaches a network.
 from __future__ import annotations
 
 import dataclasses
+import json
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import pytest
 
+from tests import research_replies
 from windbreak.config.schema import (
     PROVIDER_TRANSPORT_CASSETTE,
     PROVIDER_TRANSPORT_LIVE,
     EnsembleMemberConfig,
-    ForecastConfig,
     ModelRef,
     ModelTokenPrice,
     ProviderPrice,
@@ -36,6 +37,8 @@ from windbreak.forecast.budget import STAGE0_PRIOR_COST_MICROS, TokenUsage
 from windbreak.forecast.cassettes import Completion
 from windbreak.forecast.providers import (
     FixtureVoteProvider,
+    HttpRequest,
+    HttpResponse,
     ProviderCostOverrunError,
     ProviderTimeoutError,
     RetryingProvider,
@@ -49,6 +52,7 @@ from windbreak.scheduler.provider_wiring import (
     build_live_llm_transport,
     build_live_research_tools,
     build_provider_factory,
+    build_researcher,
     is_live_mode,
     live_model_providers,
     offline_research_tools,
@@ -59,6 +63,7 @@ from windbreak.scheduler.provider_wiring import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
 
@@ -224,7 +229,7 @@ def _live_http(
     stub = _StubHttpTransport()
     return LiveProviderHttp(
         llm=llm if llm is not None else {"anthropic": stub, "openai": stub},
-        search=stub if research else None,
+        research=stub if research else None,
         fetch=stub if research else None,
     )
 
@@ -698,20 +703,95 @@ def test_offline_research_tools_are_capability_closed(tmp_path: Path) -> None:
     assert tools.search("a subquestion") == ()
 
 
-def test_live_mode_without_a_research_endpoint_falls_back_to_offline(
-    tmp_path: Path,
-) -> None:
-    """Live providers and live research are configured independently.
-
-    A deployment that pinned an LLM but no search endpoint must not be forced to
-    invent one; research finds nothing and the pipeline abstains on zero
-    verified citations, which fails closed.
-    """
+def test_live_research_tools_read_pages_and_never_search(tmp_path: Path) -> None:
+    """The AI vendor does the searching, so the tools hold nothing to search with."""
     tools = build_live_research_tools(
-        _config(mode=PROVIDER_TRANSPORT_LIVE), _live_http(), tmp_path / "cache"
+        _config(mode=PROVIDER_TRANSPORT_LIVE), _StubHttpTransport(), tmp_path / "cache"
     )
 
     assert tools.search("a subquestion") == ()
+
+
+class _AnsweringHttp:
+    """An `HttpTransport` giving one answer and remembering what it was asked."""
+
+    def __init__(self, reply: dict[str, object]) -> None:
+        """Store the answer.
+
+        Args:
+            reply: The response body.
+        """
+        self._reply = json.dumps(reply)
+        self.requests: list[HttpRequest] = []
+
+    def send(self, request: HttpRequest) -> HttpResponse:
+        """Remember the request and answer it.
+
+        Args:
+            request: The request.
+
+        Returns:
+            The stored answer.
+        """
+        self.requests.append(request)
+        return HttpResponse(200, self._reply)
+
+
+def _config_researching_with(provider: str) -> WindbreakConfig:
+    """Return a configuration whose research model is ``provider``'s model-x."""
+    base = WindbreakConfig()
+    research = ResearchSettings(
+        model=ModelRef(provider, "model-x"), search_price_micros=7_000
+    )
+    transport = ProviderTransportConfig(
+        token_prices=(ModelTokenPrice("model-x", 1_000_000, 5_000_000),)
+    )
+    return dataclasses.replace(
+        base,
+        forecast=dataclasses.replace(
+            base.forecast, research=research, provider_transport=transport
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("provider", "url", "reply"),
+    [
+        ("anthropic", research_replies.ANTHROPIC_URL, research_replies.anthropic_reply),
+        ("openai", research_replies.OPENAI_URL, research_replies.openai_reply),
+    ],
+)
+def test_either_vendors_model_can_do_the_research(
+    provider: str,
+    url: str,
+    reply: Callable[..., dict[str, object]],
+    tmp_path: Path,
+) -> None:
+    """The configured model is asked at its own vendor, its search leaves the
+    exchange out, and its bill is its tokens plus its searches.
+    """
+    http = _AnsweringHttp(reply([], searches=2))
+
+    result = build_researcher(_config_researching_with(provider), http).research(
+        _market(),
+        tools=offline_research_tools(tmp_path),
+        created_at=datetime(2024, 12, 10, 12, tzinfo=UTC),
+    )
+
+    [request] = http.requests
+    assert request.url == url
+    assert json.loads(request.body)["model"] == "model-x"
+    assert '"blocked_domains":["kalshi.co","kalshi.com"]' in request.body
+    assert (result.model_version, result.searches) == ("model-x", 2)
+    # 20,000 tokens in at $1 a million, 1,000 out at $5, two searches.
+    assert result.cost_micros == 20_000 + 5_000 + 2 * 7_000
+
+
+def test_a_research_model_nobody_can_reach_is_refused_by_name() -> None:
+    """A typo stops the run at startup instead of leaving it without evidence."""
+
+    with pytest.raises(ValueError, match=r"forecast\.research\.model.*'nobody'"):
+        build_researcher(_config_researching_with("nobody"), _StubHttpTransport())
 
 
 def _config_reading(*hosts: str) -> WindbreakConfig:
@@ -748,30 +828,9 @@ def test_live_research_never_reads_the_exchange(
     and the tools built on it both refuse them.
     """
     config = _config_reading(*hosts)
-    tools = build_live_research_tools(config, _live_http(research=True), tmp_path)
+    tools = build_live_research_tools(config, _StubHttpTransport(), tmp_path)
 
     with pytest.raises(EgressDeniedError):
         readable_sites(config).require("https://kalshi.com/markets/x")
     with pytest.raises(EgressDeniedError):
         tools.fetch("https://kalshi.com/markets/x")
-
-
-def test_configured_live_research_builds_the_live_transports(
-    tmp_path: Path,
-) -> None:
-    """With both halves supplied the sandbox is wired to the live seams."""
-    base = WindbreakConfig()
-    forecast = ForecastConfig(
-        provider_transport=ProviderTransportConfig(mode=PROVIDER_TRANSPORT_LIVE),
-        research=ResearchSettings(
-            search_endpoint_url="https://search.example.com/search",
-            allowed_research_hosts=("research.example.com",),
-        ),
-    )
-    config = dataclasses.replace(base, forecast=forecast)
-
-    tools = build_live_research_tools(
-        config, _live_http(research=True), tmp_path / "cache"
-    )
-
-    assert tools is not None
