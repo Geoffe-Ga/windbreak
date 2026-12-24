@@ -42,7 +42,7 @@ def test_full_spec16_example_loads(spec16_path: Path) -> None:
 
     assert cfg.risk.require_human_ack_above_micros is None
     assert cfg.forecast.ensemble[1].provider == "openai"
-    assert cfg.screener.horizon_days.max == 120
+    assert cfg.screener.horizon_days.max == 60
     assert cfg.alerts.sinks[0].type == "ntfy"
     assert cfg.capital.floor_micros == 1000000000
     assert cfg.exchange.provider == "kalshi"

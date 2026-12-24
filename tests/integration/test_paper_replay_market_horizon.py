@@ -174,7 +174,7 @@ def test_the_re_enacted_horizon_is_the_recorded_horizon() -> None:
     assert at_anchor.measured == 151
     assert at_anchor.passed is False
     assert a_year_later.passed is False
-    assert window.max == 120
+    assert window.max == 60
 
 
 @pytest.mark.parametrize("zone", ["EST5", "XXX-5", "UTC"])

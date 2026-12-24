@@ -158,7 +158,7 @@ class HorizonDays:
     """Inclusive bounds, in days, on tradeable market resolution horizons."""
 
     min: int = 2
-    max: int = 120
+    max: int = 60
 
 
 @dataclass(frozen=True, slots=True)

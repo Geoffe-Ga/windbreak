@@ -15,8 +15,8 @@ The filters embody SPEC §16's screener policy:
       stays blocked even when acknowledged.
     * :func:`min_volume_filter` -- an inclusive 24h-volume floor.
     * :func:`min_depth_filter` -- an inclusive book-depth floor.
-    * :func:`horizon_filter` -- an inclusive whole-day resolution-horizon window,
-      measured by integer floor so a partial day never rounds up.
+    * :func:`horizon_filter` -- an inclusive whole-day window on when the market
+      is expected to settle, measured by integer floor so a partial day never rounds up.
 
 Every ``measured`` value is a bare ``int`` off a scaled-integer unit's
 ``.value``; no float ever appears, satisfying ``scripts/lint_no_floats.py``.
@@ -83,6 +83,11 @@ class FilterResult:
     measured: int
 
 
+def _category_key(category: str) -> str:
+    """Return the form in which two spellings of one category are equal."""
+    return category.strip().casefold()
+
+
 def category_filter(
     market: NormalizedMarket,
     *,
@@ -91,7 +96,9 @@ def category_filter(
 ) -> FilterResult:
     """Screen a market on its topical category.
 
-    The market is blocked when its category is in ``blocklist``, or when the
+    Categories are compared without regard to capitals or surrounding spaces,
+    because Kalshi writes ``Sports`` where SPEC §16 writes ``sports`` (issue
+    #698). The market is blocked when its category is in ``blocklist``, or when the
     category is legally risky (in :data:`LEGALLY_RISKY_CATEGORIES`) and has not
     been acknowledged. Config wins: blocklist membership is never waived by an
     acknowledgement.
@@ -106,9 +113,10 @@ def category_filter(
         A :class:`FilterResult` whose ``measured`` is ``1`` when blocked and
         ``0`` when allowed.
     """
-    category = market.category
-    blocked = category in blocklist or (
-        category in LEGALLY_RISKY_CATEGORIES and category not in acknowledged_categories
+    category = _category_key(market.category)
+    blocked = category in map(_category_key, blocklist) or (
+        category in LEGALLY_RISKY_CATEGORIES
+        and category not in map(_category_key, acknowledged_categories)
     )
     return FilterResult(passed=not blocked, measured=1 if blocked else 0)
 
@@ -152,11 +160,15 @@ def horizon_filter(
 ) -> FilterResult:
     """Screen a market against an inclusive whole-day resolution-horizon window.
 
-    The horizon is the number of whole days between ``now`` and the market's
-    close time, computed as the integer floor of the elapsed seconds divided by
-    the seconds in a day: a partial day never rounds up. ``total_seconds()``
-    yields a float, so it is truncated to an ``int`` *before* the floor-division
-    -- no true division or float ever touches the money path.
+    The horizon is the number of whole days between ``now`` and when the market
+    is expected to settle, which is what decides how soon a forecast can be
+    scored. Its close time stands in when the venue gives no such date, and only
+    then: Kalshi keeps many markets open long past the expected answer in case
+    it comes late (issue #649). It is computed as the integer floor of the
+    elapsed seconds divided by the seconds in a day: a partial day never rounds
+    up. ``total_seconds()`` yields a float, so it is truncated to an ``int``
+    *before* the floor-division -- no true division or float ever touches the
+    money path.
 
     Args:
         market: The market to screen.
@@ -168,6 +180,6 @@ def horizon_filter(
         A :class:`FilterResult` whose ``measured`` is the whole-day horizon and
         which passes iff ``min_days <= horizon <= max_days``.
     """
-    delta = market.close_time - now
+    delta = (market.expected_resolution_time or market.close_time) - now
     horizon = int(delta.total_seconds()) // _SECONDS_PER_DAY
     return FilterResult(passed=min_days <= horizon <= max_days, measured=horizon)

@@ -22,12 +22,13 @@ from __future__ import annotations
 import json
 import logging
 import random
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from windbreak.connector.kalshi.adapter import KalshiConnector
+from windbreak.connector.kalshi.adapter import DEFAULT_STATUS_TTL, KalshiConnector
 from windbreak.connector.kalshi.client import KalshiApiError, KalshiClient
 from windbreak.connector.resilience import (
     CONNECTOR_HALT_EVENT,
@@ -47,7 +48,6 @@ from windbreak.net.allowlist import OutboundAllowlist
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
-    from datetime import datetime
 
     from windbreak.connector.snapshot import InMemoryEventLedgerWriter
 
@@ -172,7 +172,7 @@ class _MaintenanceSession:
             exchange_active: The `exchange_active` flag to report.
             trading_active: The `trading_active` flag to report.
         """
-        self._status = {
+        self.status = {
             "exchange_active": exchange_active,
             "trading_active": trading_active,
         }
@@ -197,7 +197,7 @@ class _MaintenanceSession:
         """
         self.calls.append(url)
         if url.endswith("/exchange/status"):
-            return self._Response(200, self._status)
+            return self._Response(200, self.status)
         if url.endswith("/orderbook"):
             return self._Response(200, _read_fixture("orderbook_KXFED-24DEC.json"))
         if url.endswith("/markets"):
@@ -757,3 +757,41 @@ def test_list_markets_proceeds_normally_when_exchange_is_open(
     assert markets
     assert any(market.ticker == "KXFED-24DEC" for market in markets)
     assert ledger.events_by_type(CONNECTOR_HALT_EVENT) == ()
+
+
+def test_an_open_exchange_is_not_asked_again_within_seconds(
+    ledger: InMemoryEventLedgerWriter,
+) -> None:
+    """One pass over many books reads the status once (issue #620)."""
+    now = datetime(2025, 6, 1, 12, 0, tzinfo=UTC)
+    session = _MaintenanceSession(exchange_active=True, trading_active=True)
+    client = KalshiClient(
+        base_url=_FAKE_BASE_URL, allowlist=_FAKE_ALLOWLIST, timeout=5, session=session
+    )
+    connector = KalshiConnector(client, ledger, clock=lambda: now)
+
+    for _ in range(4):
+        connector.get_order_book("KXFED-24DEC")
+
+    assert sum(url.endswith("/exchange/status") for url in session.calls) == 1
+
+
+def test_a_halt_is_noticed_once_the_open_status_is_seconds_old(
+    ledger: InMemoryEventLedgerWriter,
+) -> None:
+    """Trusting "open" for a moment must not outlive a maintenance window."""
+    moments = [datetime(2025, 6, 1, 12, 0, tzinfo=UTC)]
+    session = _MaintenanceSession(exchange_active=True, trading_active=True)
+    client = KalshiClient(
+        base_url=_FAKE_BASE_URL, allowlist=_FAKE_ALLOWLIST, timeout=5, session=session
+    )
+    connector = KalshiConnector(client, ledger, clock=lambda: moments[-1])
+    connector.get_order_book("KXFED-24DEC")
+    session.status["trading_active"] = False
+    moments.append(moments[0] + DEFAULT_STATUS_TTL)
+
+    for _ in range(2):
+        with pytest.raises(MaintenanceHaltError):
+            connector.get_order_book("KXFED-24DEC")
+
+    assert sum(url.endswith("/exchange/status") for url in session.calls) == 3

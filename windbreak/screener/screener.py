@@ -177,6 +177,32 @@ class Screener:
             filters=results,
         )
 
+    def listing_blocks(self, market: NormalizedMarket) -> tuple[str, ...]:
+        """Say which filters a market fails on its listing alone.
+
+        The category, volume and horizon filters need nothing but the market
+        itself, so a long list can be cut down before any order book is read.
+        Nothing is ledgered: this is a first cut, not a decision, and a market
+        that survives it is still put through :meth:`screen_book`.
+
+        Args:
+            market: The listed market.
+
+        Returns:
+            The failing filters' names in canonical order, empty when only the
+            book is left to judge.
+        """
+        stats = BookStats(
+            volume_24h_micros=MoneyMicros(market.volume_24h_micros),
+            depth_contract_centis=ContractCentis(0),
+        )
+        results = self._run_filters(market, stats, now=self._clock())
+        return tuple(
+            name
+            for name in _CANONICAL_ORDER
+            if name != MIN_DEPTH and not results[name].passed
+        )
+
     def screen_book(
         self, market: NormalizedMarket, order_book: OrderBookSnapshot
     ) -> ScreenResult:
