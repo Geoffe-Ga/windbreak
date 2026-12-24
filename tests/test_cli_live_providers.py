@@ -27,6 +27,7 @@ import dataclasses
 from typing import TYPE_CHECKING, Any
 
 import pytest
+import requests
 
 from tests.hermetic_demo import DEMO_BOOKS, SHIPPED_CASSETTE
 from windbreak.alerts import AlertDispatcher, LoggingLedgerWriter
@@ -214,9 +215,89 @@ def test_only_the_configured_ensembles_providers_need_keys(
 
 @pytest.mark.usefixtures("_keys")
 def test_an_ensemble_naming_an_unroutable_provider_refuses_to_start() -> None:
-    """`futuresearch` has no completion-transport route, so it is refused."""
-    with pytest.raises(ValueError, match="futuresearch"):
-        _resolve_provider_http(_ensemble_config("anthropic", "futuresearch"))
+    """A vendor windbreak can't reach is refused by name."""
+    with pytest.raises(ValueError, match="mistral"):
+        _resolve_provider_http(_ensemble_config("anthropic", "mistral"))
+
+
+def _with_futuresearch(*votes: str) -> WindbreakConfig:
+    """Build a live config that asks FutureSearch, beside ``votes``."""
+    from windbreak.config.schema import EnsembleMemberConfig
+
+    base = _ensemble_config("anthropic")
+    member = EnsembleMemberConfig("futuresearch", "low", "server-managed")
+    others = _ensemble_config(*votes).forecast.vote_ensemble if votes else ()
+    forecast = dataclasses.replace(base.forecast, vote_ensemble=(*others, member))
+    return dataclasses.replace(base, forecast=forecast)
+
+
+@pytest.mark.usefixtures("_keys")
+def test_futuresearch_gets_a_transport_holding_only_its_own_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It reaches its own host and no other, and nothing is searched here."""
+    from windbreak.forecast.providers import FUTURESEARCH_ENDPOINT, HttpRequest
+
+    sent: list[tuple[str, dict[str, str]]] = []
+
+    def answer(_session: object, _method: str, url: str, **sending: object) -> object:
+        """Note one request, and answer it with nothing."""
+        sent.append((url, sending["headers"]))
+        reply = requests.Response()
+        reply.status_code = 200
+        return reply
+
+    monkeypatch.setattr(requests.Session, "request", answer)
+    monkeypatch.setenv("FUTURESEARCH_API_KEY", "fs-canary")
+
+    resolved = _resolve_provider_http(_with_futuresearch())
+
+    assert resolved is not None
+    assert set(resolved.llm) == {"anthropic"}
+    assert (resolved.research, resolved.fetch) == (None, None)
+    asked = f"{FUTURESEARCH_ENDPOINT}/operations/forecast"
+    resolved.futuresearch.send(HttpRequest("POST", asked, "{}"))
+    assert [(url, headers["authorization"]) for url, headers in sent] == [
+        (asked, "Bearer fs-canary")
+    ]
+    with pytest.raises(EgressDeniedError):
+        resolved.futuresearch.send(
+            HttpRequest("GET", "https://api.openai.com/v1/models", "")
+        )
+
+
+@pytest.mark.usefixtures("_keys")
+def test_an_ai_vote_beside_futuresearch_still_gets_research(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It has nothing to go on otherwise."""
+    monkeypatch.setenv("FUTURESEARCH_API_KEY", "fs-canary")
+
+    resolved = _resolve_provider_http(_with_futuresearch("openai"))
+
+    assert resolved is not None
+    assert None not in (resolved.research, resolved.fetch, resolved.futuresearch)
+
+
+@pytest.mark.usefixtures("_keys")
+def test_futuresearch_needs_its_key_only_when_it_is_asked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The refusal names the variable, and nobody else needs it set."""
+    monkeypatch.delenv("FUTURESEARCH_API_KEY", raising=False)
+
+    assert _resolve_provider_http(_ensemble_config("anthropic")).futuresearch is None
+    with pytest.raises(ValueError, match="FUTURESEARCH_API_KEY"):
+        _resolve_provider_http(_with_futuresearch())
+
+
+@pytest.mark.usefixtures("_keys")
+def test_the_notebook_passes_futuresearch_over() -> None:
+    """It can't do the notebook's other two jobs, so the next member does all three."""
+    from windbreak.main import _notebook_ai
+
+    assert _notebook_ai(_with_futuresearch()) is None
+    assert _notebook_ai(_with_futuresearch("openai")) is not None
 
 
 @pytest.mark.usefixtures("_keys")

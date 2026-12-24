@@ -2782,7 +2782,8 @@ def _notebook_ai(config: WindbreakConfig) -> NotebookAi | None:
     ``forecast.research.model`` isn't read here: one key does everything.
 
     The first ``forecast.vote_ensemble`` member whose key is exported, so either
-    vendor's key is enough. It always answers live: the recorded cassette is a
+    vendor's key is enough. FutureSearch is passed over: it can't do the other
+    jobs. It always answers live: the recorded cassette is a
     test fixture, and replaying it into a note would pass a recording off as a
     forecast.
 
@@ -2796,6 +2797,7 @@ def _notebook_ai(config: WindbreakConfig) -> NotebookAi | None:
     Raises:
         ValueError: If a member names a provider that can't be reached live.
     """
+    from windbreak.forecast.providers import FUTURESEARCH_PROVIDER
     from windbreak.scheduler.notebook import NotebookAi
     from windbreak.scheduler.provider_wiring import (
         LiveProviderHttp,
@@ -2806,6 +2808,8 @@ def _notebook_ai(config: WindbreakConfig) -> NotebookAi | None:
     )
 
     for member in config.forecast.vote_ensemble:
+        if member.provider == FUTURESEARCH_PROVIDER:
+            continue
         try:
             http = _live_llm_http(member.provider, config)
             research_http = _live_llm_http(
@@ -3694,7 +3698,8 @@ def _resolve_provider_http(config: WindbreakConfig) -> LiveProviderHttp | None:
 
     Transports are built for exactly the providers ``forecast.vote_ensemble``,
     ``forecast.triage_model`` and ``forecast.research.model`` name, not for every
-    provider this module knows how to route. That keeps the demand for
+    provider this module knows how to route. A run whose every vote does its own
+    research needs no research model, so it builds none. That keeps the demand for
     credentials honest -- a deployment that names only Anthropic models needs no
     OpenAI key -- and it is what makes
     an unroutable model structurally impossible to build a bundle for: the
@@ -3718,6 +3723,8 @@ def _resolve_provider_http(config: WindbreakConfig) -> LiveProviderHttp | None:
     """
     from windbreak.scheduler.provider_wiring import (
         LiveProviderHttp,
+        forecasters_do_research,
+        futuresearch_efforts,
         is_live_mode,
         live_model_providers,
     )
@@ -3728,10 +3735,14 @@ def _resolve_provider_http(config: WindbreakConfig) -> LiveProviderHttp | None:
         provider: _live_llm_http(provider, config)
         for provider in live_model_providers(config)
     }
+    searches_here = not forecasters_do_research(config)
     return LiveProviderHttp(
         llm=llm,
-        research=_live_research_http(config),
-        fetch=_live_page_http(config),
+        research=_live_research_http(config) if searches_here else None,
+        fetch=_live_page_http(config) if searches_here else None,
+        futuresearch=(
+            _live_futuresearch_http(config) if futuresearch_efforts(config) else None
+        ),
     )
 
 
@@ -3752,6 +3763,30 @@ def _live_research_http(config: WindbreakConfig) -> LiveHttpTransport:
     research = config.forecast.research
     return _live_llm_http(
         research.model.provider, config, timeout_seconds=research.model_timeout_seconds
+    )
+
+
+def _live_futuresearch_http(config: WindbreakConfig) -> LiveHttpTransport:
+    """Build the transport the hosted forecaster is asked over (issue #555).
+
+    Args:
+        config: The configuration naming its key variable and the dial timeout.
+
+    Returns:
+        The transport, holding its key and reaching only its host.
+
+    Raises:
+        MissingProviderKeyError: If its key variable is unset.
+    """
+    from windbreak.forecast.providers import FUTURESEARCH_ENDPOINT
+
+    settings = config.forecast.provider_transport
+    key = _read_provider_key(settings.futuresearch_api_key_env)
+    return _live_http_for(
+        FUTURESEARCH_ENDPOINT,
+        {"authorization": f"Bearer {key}", "content-type": "application/json"},
+        config,
+        timeout_seconds=settings.request_timeout_seconds,
     )
 
 

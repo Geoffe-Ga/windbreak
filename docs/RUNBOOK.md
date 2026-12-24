@@ -307,6 +307,7 @@ forecast:
     request_timeout_seconds: 120
     anthropic_api_key_env: ANTHROPIC_API_KEY
     openai_api_key_env: OPENAI_API_KEY
+    futuresearch_api_key_env: FUTURESEARCH_API_KEY   # read only if a vote uses it
     retry:
       max_attempts: 3
       total_deadline_ms: 120000
@@ -341,6 +342,32 @@ forecast:
 - If you list your own `token_prices`, include this model. A model with no price
   is booked at two cents a look.
 
+#### Asking FutureSearch instead (issue #555)
+
+FutureSearch is a paid service that researches a question itself and answers with a
+probability. It can take the votes' place, so you can compare the two:
+
+```yaml
+forecast:
+  vote_ensemble:
+    - {provider: futuresearch, model_version: low, training_cutoff: server-managed}
+```
+
+- **`model_version` is the effort to buy**, `low` or `high`. It lists $0.25 to $3
+  for a low-effort forecast and $2 to $5 for a high one. Anything else refuses to
+  start.
+- **`high` needs a higher limit.** One could cost more than
+  `budget.per_forecast_micros` allows, so the bot refuses to start until you raise
+  it to at least `5060000`.
+- **It says what it charged**, and that is what counts against your limits. If its
+  bill can't be read, the top of that range counts instead.
+- **A forecast takes 3 to 10 minutes.** The bot carries on meanwhile, and gives up
+  after 20.
+- **Its forecasts can't back a real-money bet.** windbreak hasn't checked its
+  sources. They are scored like any other.
+- The first look still comes first, so the `triage_model`'s key is needed too.
+- Named beside AI votes, it is one vote among them, and the run researches as usual.
+
 #### Changing an AI model (issue #693)
 
 A model's name can stand in four places under `forecast`. Change it in each one that
@@ -368,8 +395,8 @@ windbreak run --paper-books-dir ... --cassette-path ... --ledger-path ... \
   flattened verbatim into the hash-chained `ConfigLoaded` ledger event and into
   `config_versions.json`, neither of which can be redacted afterwards. So
   `*_api_key_env` carries the *name* of an environment variable, and only
-  `windbreak.main` ever reads its value -- the same rule the alert sinks and the
-  FutureSearch provider already follow.
+  `windbreak.main` ever reads its value -- the same rule the alert sinks already
+  follow.
 - **A missing key refuses to start**, naming the variable and never any value.
 - **Each provider gets its own transport, credential, and single-host
   allowlist.** One shared transport would send the first provider's key to the
@@ -1839,10 +1866,6 @@ the moment any provider drifts:
 3. **For VERSION drift**, decide: accept the new version by adding it to that
    provider's `pinned_versions` list in the canary `--spec-file`, or treat it
    as a vendor regression and investigate upstream before accepting anything.
-   (FutureSearch's *live* forecaster has its own, separate pin --
-   `config.forecast.futuresearch.pinned_forecaster_versions` -- which gates
-   real forecasts, not the canary battery; update it too if the version bump
-   is legitimate for live forecasting, not only for canaries.)
 4. **For ANSWER drift**, investigate the underlying prompt/response
    regression (a silent vendor model swap not reflected in the reported
    version, a prompt-template change, etc.).

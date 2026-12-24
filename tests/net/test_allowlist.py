@@ -440,14 +440,14 @@ def test_vote_ensemble_unrecognized_provider_contributes_no_host() -> None:
         WindbreakConfig(),
         forecast=dataclasses.replace(
             default_forecast,
-            vote_ensemble=(EnsembleMemberConfig("futuresearch", "x", "y"),),
+            vote_ensemble=(EnsembleMemberConfig("mistral", "x", "y"),),
         ),
     )
 
     allowlist = allowlist_from_config(config)
 
     with pytest.raises(EgressDeniedError):
-        allowlist.require("https://futuresearch.example.com/v1/x")
+        allowlist.require("https://api.mistral.ai/v1/x")
 
 
 def test_allowlist_from_config_default_forecast_host_set_is_unchanged() -> None:

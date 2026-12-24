@@ -221,3 +221,47 @@ ever reach `ModelVote` (`pipeline.py::_build_model_vote`).
   (the injection screen and discard-not-repair rule both member families
   are subject to), §8.6 (model pinning, canaries, and the provenance every
   `ModelVote` carries).
+
+## Amendment (2026-12-24): what buying one means
+
+- **Issues:** #555, #556, #558, #563, #565, #568
+
+The first adapter for family (b) was written before its vendor's interface was
+known, and nothing could reach it. It now speaks the interface FutureSearch's own
+Python package does, and an ensemble member buys it:
+`{provider: futuresearch, model_version: low, training_cutoff: server-managed}`.
+Six choices came with that.
+
+1. **The effort level is the member's `model_version`.** So it has to be said,
+   there is no default to buy by accident, and every vote's ledger row names it. A
+   level it doesn't sell refuses to start.
+2. **Forecasts are independent.** The service can adjust an answer to agree with
+   its earlier ones and with other customers'. Drift would then hide behind the old
+   answers, so a canary could never go red, and a track record would lean on
+   itself. Every request sets `world_model` to `off`, and an answer that says it was
+   adjusted all the same is thrown away. That is what lets the canary gate and the
+   track-record gate be read as they are written.
+3. **When every member does its own research, the run does none.** Nothing is
+   searched, read or booked, and nobody argues the other side: those steps feed
+   votes that aren't there. One AI vote in the ensemble brings them all back.
+4. **Such a forecast can't back a live order.** Live eligibility rests on sources
+   windbreak checked itself (SPEC §8.8), and here there are none. The alternatives
+   were to trust the vendor's own links, which nobody here has read, or to search
+   again just to clear the bar. If the comparison (#661) picks this forecaster, the
+   owner decides what replaces the bar. The bar isn't lowered.
+5. **It is never bought twice.** A start is tried again only when the service said
+   no. If it can't be known whether one started, the vote is lost and booked at the
+   most that effort costs. A failed look at a running forecast is just repeated.
+   The generic retry wrapper would buy it again, so it isn't used.
+6. **The market price isn't sent.** The vendor recommends sending it. windbreak
+   blends the price in later at a weight the owner sets (SPEC §8.2), so a forecaster
+   that had already seen it would count it twice, and its number could no longer be
+   compared with the price.
+
+Only yes/no forecasts are asked for: no setting names another kind. Nothing here
+publishes a forecast.
+
+**Not tried yet.** No real request has been made: that costs money, and the owner
+decides when (#661). The shapes come from the vendor's published package, version
+0.28.0. The first real run should be recorded with
+`scripts/record_futuresearch_cassette.py` and kept as a test.

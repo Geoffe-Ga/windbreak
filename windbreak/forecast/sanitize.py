@@ -119,6 +119,14 @@ RESPONSE_FAILURE_VERSION_DRIFT: Final = "forecaster_version_drift"
 #: is rejected fast rather than relied upon to fail body-schema validation.
 RESPONSE_FAILURE_HTTP_STATUS: Final = "http_status_error"
 
+#: Response-failure code: a hosted forecaster took the question on and then ended
+#: with no answer.
+RESPONSE_FAILURE_TASK_FAILED: Final = "forecast_task_failed"
+
+#: Response-failure code: a hosted forecaster adjusted its answer to agree with
+#: other forecasts, though it was asked not to (issue #563).
+RESPONSE_FAILURE_NOT_INDEPENDENT: Final = "forecast_not_independent"
+
 #: Maximum characters a ``rationale_summary`` may carry (SPEC S6.3 length cap).
 #: A model rationale is a short justification, never a document, so a generous
 #: bound still rejects a response trying to smuggle a large payload past the

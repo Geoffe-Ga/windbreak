@@ -43,7 +43,6 @@ from windbreak.forecast.providers import (
     EnsembleMember,
     FixtureVoteProvider,
     FutureSearchProvider,
-    FutureSearchProviderConfig,
     HttpResponse,
     RetryingProvider,
     RetryPolicy,
@@ -86,13 +85,13 @@ _VALID_RESPONSE = (
     '"abstain": false}'
 )
 
-#: A schema-valid FutureSearch response body, its clean-path counterpart.
+#: Its clean-path counterpart: one reply that answers every request FutureSearch
+#: makes, from the start of a forecast to its bill.
 _VALID_FUTURESEARCH_BODY = json.dumps(
     {
-        "probability": 0.5,
-        "rationale": "steady evidence with corroborating detail",
-        "citations": [],
-        "forecaster_version": "futuresearch-v1",
+        "task_id": "0b7f6a34-6a0e-4c0e-9a55-0f6b8a4f2f11",
+        "status": "completed",
+        "data": [{"probability": 50, "rationale": "Steady evidence."}],
     }
 )
 
@@ -307,11 +306,12 @@ def _build_provider_under_test(name: str) -> tuple[object, object]:
         return FixtureVoteProvider(transport, member), transport
     if name == "FutureSearchProvider":
         http = _CountingHttpTransport()
-        config = FutureSearchProviderConfig(
-            endpoint_url="https://futuresearch.example/v1/forecast",
-            pinned_forecaster_versions=("futuresearch-v1",),
+        return (
+            FutureSearchProvider(
+                http, effort="low", monotonic_ms=lambda: 0, sleep_ms=lambda _ms: None
+            ),
+            http,
         )
-        return FutureSearchProvider(http, config), http
     if name == "RetryingProvider":
         transport = _CountingTransport()
         inner = FixtureVoteProvider(transport, member)
@@ -376,7 +376,7 @@ def test_every_discovered_provider_is_covered_by_the_seam_screen(
             provider_factory=lambda member, bound=control: bound,
         )
         assert len(control_votes) == 1, name
-        assert control_transport.calls == 1, name
+        assert control_transport.calls >= 1, name
 
 
 def test_seam_refusal_is_reported_as_a_metadata_rejection(

@@ -91,6 +91,7 @@ _DEMO_ENVIRONMENT = "demo"
 #: from this table contributes no host (fail closed on an unknown provider).
 _FORECAST_PROVIDER_HOSTS: dict[str, str] = {
     "anthropic": "api.anthropic.com",
+    "futuresearch": "futuresearch.ai",
     "openai": "api.openai.com",
 }
 
