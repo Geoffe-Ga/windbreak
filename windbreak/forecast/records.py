@@ -80,6 +80,21 @@ def _require_ppm(value: int, field_name: str) -> None:
         )
 
 
+def _require_optional_ppm(value: int | None, field_name: str) -> None:
+    """Guard a ppm field that may be missing.
+
+    Args:
+        value: The value, or None when there is none to check.
+        field_name: The field's name, for the message.
+
+    Raises:
+        TypeError: If ``value`` is a ``bool`` or another non-``int``.
+        ValueError: If ``value`` is outside ``[0, 1_000_000]``.
+    """
+    if value is not None:
+        _require_ppm(value, field_name)
+
+
 def _require_positive_unit_int(value: int, field_name: str) -> None:
     """Guard that a plain-int unit field is a true, strictly positive integer.
 
@@ -327,6 +342,9 @@ class ForecastRecord:
         coherence_flag: Whether the forecast was flagged incoherent.
         abstention_reason: Why the engine abstained, or None.
         eligible_for_live: Whether the record may back a live order.
+        ai_probability_ppm: What the AI said by itself, in ppm, before any
+            blending with the price. None when no AI answered. ``probability_ppm``
+            is the blend, and ``market_price_baseline_pips`` the price alone.
     """
 
     forecast_id: str
@@ -350,6 +368,7 @@ class ForecastRecord:
     coherence_flag: bool
     abstention_reason: str | None
     eligible_for_live: bool
+    ai_probability_ppm: int | None = None
 
     def __post_init__(self) -> None:
         """Validate the ppm ranges, identifiers, and triage invariants.
@@ -372,6 +391,7 @@ class ForecastRecord:
         """
         for field_name in _PPM_FIELDS:
             _require_ppm(getattr(self, field_name), field_name)
+        _require_optional_ppm(self.ai_probability_ppm, "ai_probability_ppm")
         _require_non_empty(self.forecast_id, "forecast_id")
         _require_non_empty(self.market_ticker, "market_ticker")
         _require_screened_ticker(self.market_ticker)

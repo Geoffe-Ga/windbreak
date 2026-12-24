@@ -848,12 +848,15 @@ class ForecastConfig:
     ``futuresearch`` (issue #189) configures the hosted research-forecaster
     provider. ``provider_gate`` (issue #194) sets the per-provider track-record
     thresholds a voting provider must clear to be live-eligible.
+    ``shrink_to_market_lambda_ppm`` is how much of a forecast is the market price,
+    with the AI holding the rest. The weekly report proposes a better weight once
+    enough markets have settled, and the owner accepts it by editing this value.
     """
 
     ensemble: tuple[ModelRef, ...] = field(default_factory=_default_ensemble)
     triage_model: ModelRef = field(default_factory=_default_triage_model)
     triage_threshold_ppm: int = 50000
-    shrink_to_market_lambda_ppm: int = 250000
+    shrink_to_market_lambda_ppm: int = 670000
     budget: ForecastBudget = field(default_factory=ForecastBudget)
     min_verified_citations: int = 3
     canary: CanaryConfig = field(default_factory=CanaryConfig)

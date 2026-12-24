@@ -34,7 +34,11 @@ from windbreak.forecast.budget import (
     MonthlyBudgetExhaustedError,
     PerForecastBudgetExceededError,
 )
-from windbreak.forecast.pipeline import normalize_question
+from windbreak.forecast.pipeline import (
+    baseline_probability_ppm,
+    normalize_question,
+    shrink_toward_baseline,
+)
 from windbreak.forecast.providers.base import (
     ProviderMarketMetadataRejectedError,
     ProviderVoteError,
@@ -157,6 +161,7 @@ class NotebookDeps:
         clock: Returns the current time, with a UTC offset.
         answer_may_cost_micros: The most one answer may cost, in micros. The
             month's limit is kept by not asking once less than this is left.
+        price_weight_ppm: How much of the blend is the market price, in ppm.
     """
 
     market_data: MarketReader
@@ -165,6 +170,7 @@ class NotebookDeps:
     provider: ForecastProvider | None
     clock: Callable[[], datetime]
     answer_may_cost_micros: int
+    price_weight_ppm: int
 
 
 class _NoForecastError(Exception):
@@ -330,9 +336,16 @@ def _forecast(deps: NotebookDeps, market: NormalizedMarket) -> AiForecast:
     except DailyBudgetExhaustedError as error:
         raise _NoForecastError(NoForecastReason.SPENDING_LIMIT) from error
     answer = _ask(deps, deps.provider, market, baseline, asked_at)
-    _ledger_forecast(deps, market, baseline, answer, asked_at)
+    blend_ppm = shrink_toward_baseline(
+        answer.probability_ppm,
+        baseline_probability_ppm(baseline),
+        deps.price_weight_ppm,
+    )
+    _ledger_forecast(deps, market, baseline, answer, blend_ppm, asked_at)
     return AiForecast(
-        probability_ppm=answer.probability_ppm, market_price_pips=baseline.price_pips
+        probability_ppm=answer.probability_ppm,
+        market_price_pips=baseline.price_pips,
+        blend_ppm=blend_ppm,
     )
 
 
@@ -427,6 +440,7 @@ def _ledger_forecast(
     market: NormalizedMarket,
     baseline: BaselineQuoteSnapshot,
     answer: ProviderForecast,
+    blend_ppm: int,
     asked_at: datetime,
 ) -> None:
     """Append the forecast and the model that made it.
@@ -436,6 +450,7 @@ def _ledger_forecast(
         market: The market forecast.
         baseline: The price it is compared with.
         answer: The model's answer.
+        blend_ppm: That answer blended with the price, in ppm.
         asked_at: When it was asked.
     """
     identity = [normalize_question(market), baseline.snapshot_id, iso_z(asked_at)]
@@ -447,7 +462,8 @@ def _ledger_forecast(
             component=_COMPONENT,
             forecast_id=forecast_id,
             market_ticker=market.ticker,
-            probability_ppm=answer.probability_ppm,
+            probability_ppm=blend_ppm,
+            ai_probability_ppm=answer.probability_ppm,
             eligible_for_live=False,
             abstention_reason=None,
             research_cost_micros=answer.cost_micros,

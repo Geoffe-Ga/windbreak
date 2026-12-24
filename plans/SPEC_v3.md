@@ -263,6 +263,7 @@ ForecastRecord {
   coherence_group_sum_ppm: int | None; coherence_flag: bool
   abstention_reason: str | None                 # abstention is a first-class, scored outcome
   eligible_for_live: bool                       # citation support + coherence + freshness
+  ai_probability_ppm: int | None                # the AI alone; None when no AI answered
 }
 ```
 
@@ -364,6 +365,8 @@ question normalization → resolution-criteria extraction
 ```
 
 **Real AI or nothing (v3.1).** Finding the base rate, breaking the question down, researching it and arguing the other side are each done by an AI model reading real sources. A stage that couldn't run is recorded as not done. Fixed text, keyword rules and the market price never stand in for a stage, and a forecast missing its research abstains.
+
+**Three numbers for every forecast (v3.1).** The AI alone (`ai_probability_ppm`), the price alone (`market_price_baseline_pips`) and their blend (`probability_ppm`), which is what a bet is judged on. The votes aren't shown the price, so the AI's number is its own. The confidence bounds are blended the same way as the estimate. Each of the three is scored by itself (§13.2). A refit of the weight is a proposal the owner accepts, never an automatic change.
 
 ### 8.3 Research tool boundary (enforced structurally, not by prompt)
 
@@ -722,7 +725,7 @@ forecast:
     - {provider: openai,    model: "pinned-by-operator"}
   triage_model: {provider: "cheapest-adequate", model: "pinned-by-operator"}
   triage_threshold_ppm: 50000            # full pipeline only if |prior − price| ≥ 5 pts
-  shrink_to_market_lambda_ppm: 250000
+  shrink_to_market_lambda_ppm: 670000
   budget: {per_forecast_micros: 3090000, per_day_micros: 20000000, per_month_micros: 30000000, max_pages: 20}
   min_verified_citations: 3
   canary: {enabled: true, cadence_days: 7}
@@ -781,7 +784,7 @@ The block above is what the code ships today. M9 to M12 move it to these values,
 | One bet (`risk.max_pos_market_pct_ppm`) | 2% | 5% of the pocket |
 | Related bets (`risk.max_pos_bucket_pct_ppm`) | 10% | 15% of the pocket |
 | Stop for review (`risk.max_drawdown_pct_ppm`) | 10% | 50% of the money moved in |
-| Weight on the price (`forecast.shrink_to_market_lambda_ppm`) | 25% | 67% to start, then fitted to our own results |
+| Weight on the price (`forecast.shrink_to_market_lambda_ppm`) | 67% | Fitted to our own results, once 100 markets have settled and the owner accepts the proposal |
 
 ---
 

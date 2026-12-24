@@ -93,9 +93,9 @@ _MIN_PPM = 0
 #: price in pips maps to a probability in ppm by multiplying by 100.
 _PIPS_TO_PPM = 100
 
-#: Fixed shrinkage weight toward the market baseline (SPEC S16
-#: ``shrink_to_market_lambda_ppm`` default), applied as integer math.
-_SHRINK_LAMBDA_PPM = 250_000
+#: Default weight on the market price in the blend: about two thirds, with the
+#: AI holding the rest (SPEC S16 ``shrink_to_market_lambda_ppm`` default).
+DEFAULT_PRICE_WEIGHT_PPM = 670_000
 
 #: Deterministic subquestion prefixes for the decomposition stage.
 _SUBQUESTION_PREFIXES: tuple[str, ...] = (
@@ -532,7 +532,7 @@ def _clamp_between(value: int, low: int, high: int) -> int:
     return max(low, min(value, high))
 
 
-def _baseline_probability_ppm(baseline: BaselineQuoteSnapshot) -> int:
+def baseline_probability_ppm(baseline: BaselineQuoteSnapshot) -> int:
     """Convert a baseline pip price into a clamped ppm probability.
 
     Args:
@@ -570,18 +570,6 @@ def extract_resolution_criteria(market: NormalizedMarket) -> str:
         The market's resolution-criteria prose.
     """
     return market.resolution_criteria
-
-
-def outside_view_base_rate(baseline: BaselineQuoteSnapshot) -> int:
-    """Stage 3: take the outside-view base rate from the baseline price.
-
-    Args:
-        baseline: The baseline quote snapshot.
-
-    Returns:
-        The baseline price as a ppm probability.
-    """
-    return _baseline_probability_ppm(baseline)
 
 
 def decompose_subquestions(market: NormalizedMarket) -> tuple[str, ...]:
@@ -1143,24 +1131,85 @@ def apply_calibration_map(
     return _clamp_ppm(calibration_map.apply(probability_ppm))
 
 
-def shrink_toward_baseline(probability_ppm: int, baseline_ppm: int) -> int:
-    """Stage 12: shrink the estimate toward the market baseline (integer λ).
+def shrink_toward_baseline(
+    probability_ppm: int,
+    baseline_ppm: int,
+    price_weight_ppm: int = DEFAULT_PRICE_WEIGHT_PPM,
+) -> int:
+    """Stage 12: blend the AI's estimate with the market price (integer λ).
 
-    Blends the estimate with the baseline at a fixed weight using integer
-    math only (floor division), so no float ever enters the probability path.
+    Integer math only (floor division), so no float ever enters the probability
+    path.
 
     Args:
-        probability_ppm: The calibrated probability, in ppm.
-        baseline_ppm: The market baseline probability, in ppm.
+        probability_ppm: The AI's calibrated probability, in ppm.
+        baseline_ppm: The market price as a probability, in ppm.
+        price_weight_ppm: How much of the blend is the price, in ppm.
 
     Returns:
-        The shrunk probability, in ppm.
+        The blended probability, in ppm.
+
+    Raises:
+        ValueError: If the weight is outside ``[0, 1_000_000]``.
     """
+    if not _MIN_PPM <= price_weight_ppm <= _PPM_SCALE:
+        raise ValueError(
+            f"price_weight_ppm must be within [{_MIN_PPM}, {_PPM_SCALE}], "
+            f"got {price_weight_ppm}"
+        )
     blended = (
-        probability_ppm * (_PPM_SCALE - _SHRINK_LAMBDA_PPM)
-        + baseline_ppm * _SHRINK_LAMBDA_PPM
+        probability_ppm * (_PPM_SCALE - price_weight_ppm)
+        + baseline_ppm * price_weight_ppm
     ) // _PPM_SCALE
     return _clamp_ppm(blended)
+
+
+@dataclass(frozen=True, slots=True)
+class BlendedEstimate:
+    """The AI's own number beside the one a bet is judged on (issue #656).
+
+    Attributes:
+        ai_ppm: What the AI said by itself, after calibration.
+        blend_ppm: That number blended with the price.
+        low_ppm: The lowest vote, blended the same way.
+        high_ppm: The highest vote, blended the same way.
+    """
+
+    ai_ppm: int
+    blend_ppm: int
+    low_ppm: int
+    high_ppm: int
+
+
+def blend_estimate(
+    calibrated_ppm: int,
+    aggregate: VoteAggregate,
+    baseline: BaselineQuoteSnapshot,
+    price_weight_ppm: int,
+) -> BlendedEstimate:
+    """Blend the AI's estimate, and the range its votes span, with the price.
+
+    The range moves with the estimate. Holding the blend inside the votes' own
+    range would undo it exactly where it matters, when every vote sits on one
+    side of the price. Moving both ends by the same rule also keeps the price
+    inside the range when it was inside before, and outside when it wasn't.
+
+    Args:
+        calibrated_ppm: The AI's calibrated probability, in ppm.
+        aggregate: The votes' median and range.
+        baseline: The market price at the same moment.
+        price_weight_ppm: How much of the blend is the price, in ppm.
+
+    Returns:
+        The AI's number, the blend, and the blended range around it.
+    """
+    price_ppm = baseline_probability_ppm(baseline)
+    ai_ppm = _clamp_between(calibrated_ppm, aggregate.ci_low_ppm, aggregate.ci_high_ppm)
+    blend, low, high = (
+        shrink_toward_baseline(value, price_ppm, price_weight_ppm)
+        for value in (ai_ppm, aggregate.ci_low_ppm, aggregate.ci_high_ppm)
+    )
+    return BlendedEstimate(ai_ppm=ai_ppm, blend_ppm=blend, low_ppm=low, high_ppm=high)
 
 
 def _build_rationale(criteria: str, counterpoints: str) -> str:
@@ -1219,7 +1268,7 @@ def build_forecast_record(
     baseline: BaselineQuoteSnapshot,
     created_at: datetime,
     question_hash: str,
-    probability_ppm: int,
+    estimate: BlendedEstimate,
     aggregate: VoteAggregate,
     votes: tuple[ModelVote, ...],
     citations: tuple[Citation, ...],
@@ -1236,8 +1285,8 @@ def build_forecast_record(
         baseline: The baseline quote snapshot.
         created_at: The forecast creation instant.
         question_hash: The normalized-question hash.
-        probability_ppm: The final, bound-clamped probability, in ppm.
-        aggregate: The median vote aggregation (bounds and dispersion).
+        estimate: The blended probability and bounds, and the AI's own number.
+        aggregate: The median vote aggregation, for its dispersion.
         votes: The ensemble votes.
         citations: The verified supporting citations.
         source_notes: The source-quality notes.
@@ -1254,9 +1303,9 @@ def build_forecast_record(
         forecast_id=_forecast_id(question_hash, baseline.snapshot_id, created_at),
         market_ticker=market.ticker,
         normalized_question_hash=question_hash,
-        probability_ppm=probability_ppm,
-        ci_low_ppm=aggregate.ci_low_ppm,
-        ci_high_ppm=aggregate.ci_high_ppm,
+        probability_ppm=estimate.blend_ppm,
+        ci_low_ppm=estimate.low_ppm,
+        ci_high_ppm=estimate.high_ppm,
         model_votes=votes,
         vote_dispersion_ppm=aggregate.vote_dispersion_ppm,
         rationale_markdown=rationale,
@@ -1272,6 +1321,7 @@ def build_forecast_record(
         coherence_flag=coherence_sum is not None,
         abstention_reason=None,
         eligible_for_live=eligible_for_live,
+        ai_probability_ppm=estimate.ai_ppm,
     )
 
 
@@ -1314,7 +1364,7 @@ def _build_abstention_record(
         raise ValueError(
             f"No rationale registered for abstention reason {abstention_reason!r}"
         ) from exc
-    baseline_ppm = _baseline_probability_ppm(baseline)
+    baseline_ppm = baseline_probability_ppm(baseline)
     return ForecastRecord(
         forecast_id=_forecast_id(question_hash, baseline.snapshot_id, created_at),
         market_ticker=market.ticker,
@@ -1807,7 +1857,7 @@ def _aggregate_into_record(
     citations: tuple[Citation, ...],
     criteria: str,
     counterpoints: str,
-    base_rate_ppm: int,
+    price_weight_ppm: int,
     source_notes: tuple[str, ...],
     canary_gate: CanaryGate | None,
     verified_count: int,
@@ -1818,8 +1868,8 @@ def _aggregate_into_record(
 ) -> ForecastRecord:
     """Aggregate the surviving votes into the final, live-gated record.
 
-    Runs the median aggregation, calibration, baseline shrinkage, and bound
-    clamp into the point estimate, then assembles the schema-valid record. A
+    Runs the median aggregation and calibration into the AI's own number, blends
+    it with the price into the point estimate, then assembles the schema-valid record. A
     wired ``calibration_map`` is applied (ledgering the ppm transition) after
     temporal-integrity is enforced; a wired ``provider_gate`` holds the run back
     from live eligibility (ledgering a hold) when any voting provider is
@@ -1837,7 +1887,7 @@ def _aggregate_into_record(
             provider-reported citations are appended for the audit trail.
         criteria: The extracted resolution criteria, for the rationale.
         counterpoints: The adversarial counterargument, for the rationale.
-        base_rate_ppm: The outside-view base rate the estimate shrinks toward.
+        price_weight_ppm: How much of the blend is the price, in ppm.
         source_notes: The per-citation source-quality notes.
         canary_gate: The optional canary drift gate ANDed into live eligibility.
         verified_count: The independently-verified citation count.
@@ -1862,10 +1912,7 @@ def _aggregate_into_record(
     calibrated_ppm = _apply_and_record_calibration(
         aggregate.probability_ppm, calibration_map, ledger, created_at
     )
-    shrunk_ppm = shrink_toward_baseline(calibrated_ppm, base_rate_ppm)
-    probability_ppm = _clamp_between(
-        shrunk_ppm, aggregate.ci_low_ppm, aggregate.ci_high_ppm
-    )
+    estimate = blend_estimate(calibrated_ppm, aggregate, baseline, price_weight_ppm)
     rationale = _build_rationale(criteria, counterpoints)
     # Computed as a statement (never short-circuited) so a PROVIDER_GATE_HELD is
     # ledgered even when the canary gate also blocks the run.
@@ -1877,7 +1924,7 @@ def _aggregate_into_record(
         baseline=baseline,
         created_at=created_at,
         question_hash=question_hash,
-        probability_ppm=probability_ppm,
+        estimate=estimate,
         aggregate=aggregate,
         votes=bundle.votes,
         citations=citations + _reported_citations(bundle.forecasts),
@@ -1913,6 +1960,7 @@ def run_pipeline(
     calibration_map: CalibrationMap | None = None,
     provider_gate: ProviderTrackRecordGate | None = None,
     search_price_micros: int = DEFAULT_SEARCH_PRICE_MICROS,
+    price_weight_ppm: int = DEFAULT_PRICE_WEIGHT_PPM,
 ) -> ForecastRecord:
     """Run the twelve-stage pipeline into a schema-valid forecast record.
 
@@ -1999,6 +2047,8 @@ def run_pipeline(
         search_price_micros: What each web search costs, in micros
             (keyword-only). A caller that says nothing is booked at the default
             price; pass ``0`` only for tools that reach no paid service.
+        price_weight_ppm: How much of the blend is the market price, in ppm
+            (keyword-only). The AI holds the rest.
 
     Returns:
         The produced, immutable forecast record.
@@ -2038,7 +2088,6 @@ def run_pipeline(
     max_pages = _open_budget_day(budget, created_at)
     question_hash = normalize_question(market)
     criteria = extract_resolution_criteria(market)
-    base_rate_ppm = outside_view_base_rate(baseline)
     subquestions = decompose_subquestions(market)
     research = bounded_web_research(
         subquestions, tools=research_tools, max_pages=max_pages
@@ -2092,7 +2141,7 @@ def run_pipeline(
         citations=citations,
         criteria=criteria,
         counterpoints=counterpoints,
-        base_rate_ppm=base_rate_ppm,
+        price_weight_ppm=price_weight_ppm,
         source_notes=source_notes,
         canary_gate=canary_gate,
         verified_count=verified_count,

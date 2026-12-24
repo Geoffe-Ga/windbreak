@@ -731,6 +731,7 @@ def render_weekly_report(
     position_lines: str | None = None,
     decision_lines: str | None = None,
     correction_lines: str | None = None,
+    blend_lines: str | None = None,
 ) -> str:
     """Render the weekly PAPER-loop report as markdown (pure, no I/O).
 
@@ -772,6 +773,9 @@ def render_weekly_report(
             heading that appears on every report -- almost always empty -- is a
             heading operators learn to skip. Its presence is the signal. It is
             rendered first, above the metrics its corrections moved.
+        blend_lines: The pre-rendered ``## AI, price and blend`` body (from
+            :func:`windbreak.evaluation.blend.render_blend_lines`), or ``None``
+            for the ``No data yet.`` fallback.
 
     Returns:
         The rendered markdown body.
@@ -792,6 +796,8 @@ def render_weekly_report(
     ]
     evaluation_body = _NO_DATA_YET if evaluation is None else evaluation.render_text()
     sections.append(_render_weekly_section("Evaluation", evaluation_body))
+    blend_body = _NO_DATA_YET if blend_lines is None else blend_lines
+    sections.append(_render_weekly_section("AI, price and blend", blend_body))
     cost_body = _NO_DATA_YET if costs is None else _render_cost_meter(costs)
     sections.append(_render_weekly_section("Cost meter", cost_body))
     providers_body = _NO_DATA_YET if provider_lines is None else provider_lines
