@@ -23,15 +23,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, fields
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final, Literal
 
 from windbreak.connector.fees import FeeModel as FeeModel
 from windbreak.connector.semantics import BalanceSemantics as BalanceSemantics
 from windbreak.timekeeping import iso_z, require_aware
 
 if TYPE_CHECKING:
-    from typing import Literal
-
     from windbreak.numeric import ContractCentis, MoneyMicros, PricePips
 
 #: The only market structure windbreak trades today: a binary contract whose
@@ -326,19 +324,32 @@ class Fill:
     order_id: str | None = None
 
 
+#: What money can do to an account besides trade: be paid in, move between two
+#: parts of it, or be paid as interest.
+CashMovementKind = Literal["deposit", "transfer", "interest"]
+
+#: The same kinds, for a caller that has to check one at run time.
+CASH_MOVEMENT_KINDS: Final[tuple[CashMovementKind, ...]] = (
+    "deposit",
+    "transfer",
+    "interest",
+)
+
+
 @dataclass(frozen=True, slots=True)
 class CashMovement:
-    """Money that reached the account without a trade.
+    """Money that reached or left the account without a trade.
 
     Attributes:
         id: The venue's identifier for the movement.
         kind: What it was.
-        amount: The change in available cash, in micros.
+        amount: The change in available cash, in micros. Only a transfer can be
+            negative.
         ts: When it happened.
     """
 
     id: str
-    kind: Literal["deposit"]
+    kind: CashMovementKind
     amount: MoneyMicros
     ts: datetime
 

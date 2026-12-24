@@ -80,7 +80,10 @@ _UNEXPLAINED_CASH_MICROS = 7_000_000
 #: Compared in full rather than with a `match=` substring, because a substring
 #: assertion passes just as well against a message that grew a second, wrong
 #: half.
-_MISMATCH_MESSAGE = "exchange verification mismatch beyond tolerance"
+_MISMATCH_MESSAGE = (
+    "The account has $7.00 less than the books explain. "
+    "No new bets until it's sorted out."
+)
 
 #: A webhook destination whose *path* is a bearer token, of the shape issue
 #: #274 found `_denied()` echoing whole. Every one of these fragments is

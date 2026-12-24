@@ -709,7 +709,7 @@ class PaperExchange:
                 recorded book on the anchor, so the recording's internal timing
                 is preserved while its absolute dates become measurable against
                 the run's own clock.
-            account_history: The recorded paydays and market results, or
+            account_history: The recorded cash movements and market results, or
                 ``None`` for an account that only trades. It moves by the same
                 offset as the books.
 
@@ -959,7 +959,7 @@ class PaperExchange:
     def get_balances(self) -> BalanceSnapshot:
         """Return the account's cash, less what is spent and what is pledged.
 
-        It starts from the opening balance plus every payday and payout so far
+        It starts from the opening balance plus every movement and payout so far
         (:meth:`_cash_received_micros`).
 
         ``total`` is that less every *executed* trade: each
@@ -1034,10 +1034,10 @@ class PaperExchange:
         )
 
     def _cash_received_micros(self) -> int:
-        """Return the cash paydays and settled bets have brought in, in micros."""
-        paid_in = sum(movement.amount.value for movement in self._cash_movements)
+        """Return the cash that came in without a trade, less what left, in micros."""
+        moved = sum(movement.amount.value for movement in self._cash_movements)
         paid_out = sum(settlement.payout.value for settlement in self._settlements)
-        return paid_in + paid_out
+        return moved + paid_out
 
     def fill_cash_micros(self, fill: Fill) -> MoneyMicros:
         """Return the cash ``fill`` moved out of the account, in micros.
@@ -1214,22 +1214,15 @@ class PaperExchange:
         return totals
 
     def catch_up(self) -> None:
-        """Apply every recorded payday and result whose time has come.
+        """Apply every recorded cash movement and result whose time has come.
 
         Each is applied once, however often this is called.
         """
         now = self._clock()
         arrived = {movement.id for movement in self._cash_movements}
-        for deposit in self._history.deposits:
-            if deposit.at <= now and deposit.id not in arrived:
-                self._cash_movements.append(
-                    CashMovement(
-                        id=deposit.id,
-                        kind="deposit",
-                        amount=deposit.amount,
-                        ts=deposit.at,
-                    )
-                )
+        for movement in self._history.cash:
+            if movement.ts <= now and movement.id not in arrived:
+                self._cash_movements.append(movement)
         for result in self._history.results:
             if result.at <= now and result.ticker not in self._settled_tickers:
                 self._settle(result)
@@ -1284,7 +1277,7 @@ class PaperExchange:
         return MoneyMicros(gross - fee)
 
     def get_cash_movements(self) -> tuple[CashMovement, ...]:
-        """Return every payday that has arrived, oldest first."""
+        """Return every movement that has happened, oldest first."""
         return tuple(self._cash_movements)
 
     def get_settlements(self) -> tuple[Settlement, ...]:
