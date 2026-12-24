@@ -236,7 +236,7 @@ def test_build_evaluation_context_maps_capital_floor_from_config() -> None:
         open_position=None,
         equity_start_of_day=None,
         realized_loss_today=None,
-        equity_curve=None,
+        pocket=None,
         visible_depth=None,
         exposure=proven_flat_exposure(),
         notional_today=proven_untraded_day(),
@@ -272,7 +272,7 @@ def test_build_evaluation_context_maps_risk_thresholds_from_config() -> None:
         open_position=None,
         equity_start_of_day=None,
         realized_loss_today=None,
-        equity_curve=None,
+        pocket=None,
         visible_depth=None,
         exposure=proven_flat_exposure(),
         notional_today=proven_untraded_day(),
@@ -309,7 +309,7 @@ def test_build_evaluation_context_fails_closed_on_verification_none() -> None:
         open_position=None,
         equity_start_of_day=None,
         realized_loss_today=None,
-        equity_curve=None,
+        pocket=None,
         visible_depth=None,
         exposure=proven_flat_exposure(),
         notional_today=proven_untraded_day(),
@@ -350,7 +350,7 @@ def test_build_evaluation_context_fails_closed_on_exchange_status_and_heartbeat(
         open_position=None,
         equity_start_of_day=None,
         realized_loss_today=None,
-        equity_curve=None,
+        pocket=None,
         visible_depth=None,
         exposure=proven_flat_exposure(),
         notional_today=proven_untraded_day(),
@@ -382,7 +382,7 @@ def test_build_evaluation_context_stamps_now_epoch_s_verbatim() -> None:
         open_position=None,
         equity_start_of_day=None,
         realized_loss_today=None,
-        equity_curve=None,
+        pocket=None,
         visible_depth=None,
         exposure=proven_flat_exposure(),
         notional_today=proven_untraded_day(),
@@ -430,7 +430,7 @@ def test_build_evaluation_context_never_stamps_the_quote_with_its_own_clock(
         open_position=None,
         equity_start_of_day=None,
         realized_loss_today=None,
-        equity_curve=None,
+        pocket=None,
         visible_depth=None,
         exposure=proven_flat_exposure(),
         notional_today=proven_untraded_day(),
@@ -784,7 +784,7 @@ def _context_with(*, status, status_epoch_s: int | None, heartbeat_epoch_s: int 
         open_position=None,
         equity_start_of_day=None,
         realized_loss_today=None,
-        equity_curve=None,
+        pocket=None,
         visible_depth=None,
         exposure=proven_flat_exposure(),
         notional_today=proven_untraded_day(),
@@ -1091,7 +1091,7 @@ def _exposure_context(*, equity_start_of_day, visible_depth, realized_loss_today
         open_position=None,
         equity_start_of_day=equity_start_of_day,
         realized_loss_today=realized_loss_today,
-        equity_curve=None,
+        pocket=None,
         visible_depth=visible_depth,
         exposure=proven_flat_exposure(),
         notional_today=proven_untraded_day(),
@@ -1260,10 +1260,12 @@ def _stage_deps(exchange, store):
     """
     from types import SimpleNamespace
 
+    from windbreak.config import WindbreakConfig
+
     return SimpleNamespace(
         exchange=exchange,
         store=store,
-        config=SimpleNamespace(capital=SimpleNamespace(floor_micros=0)),
+        config=WindbreakConfig(),
     )
 
 
@@ -1488,7 +1490,7 @@ def _position_context(open_position):
         open_position=open_position,
         equity_start_of_day=None,
         realized_loss_today=None,
-        equity_curve=None,
+        pocket=None,
         visible_depth=None,
         exposure=proven_flat_exposure(),
         notional_today=proven_untraded_day(),
@@ -1648,7 +1650,7 @@ def _skew_context(exchange_clock_epoch_s):
         open_position=None,
         equity_start_of_day=None,
         realized_loss_today=None,
-        equity_curve=None,
+        pocket=None,
         visible_depth=None,
         exposure=proven_flat_exposure(),
         notional_today=proven_untraded_day(),
@@ -1836,7 +1838,7 @@ def _forecast_context(forecast_epoch_s):
         open_position=None,
         equity_start_of_day=None,
         realized_loss_today=None,
-        equity_curve=None,
+        pocket=None,
         visible_depth=None,
         exposure=proven_flat_exposure(),
         notional_today=proven_untraded_day(),
@@ -2048,8 +2050,8 @@ def test_live_seams_have_an_ai_model_do_the_research(tmp_path: Path) -> None:
     )
     from windbreak.scheduler.loop import (
         RESEARCH_EVIDENCE_LIVE,
+        _resolve_groundwork,
         _resolve_research_tools,
-        _resolve_researcher,
     )
     from windbreak.scheduler.provider_wiring import LiveProviderHttp
 
@@ -2063,7 +2065,7 @@ def test_live_seams_have_an_ai_model_do_the_research(tmp_path: Path) -> None:
     )
 
     assert source == RESEARCH_EVIDENCE_LIVE
-    assert _resolve_researcher(source, WindbreakConfig(), http) is not None
+    assert None not in _resolve_groundwork(source, WindbreakConfig(), http)
 
 
 @pytest.mark.parametrize("missing", ["research", "fetch"])
@@ -2086,8 +2088,8 @@ def test_half_a_live_research_bundle_reports_no_evidence_source(
     )
     from windbreak.scheduler.loop import (
         RESEARCH_EVIDENCE_NONE,
+        _resolve_groundwork,
         _resolve_research_tools,
-        _resolve_researcher,
     )
     from windbreak.scheduler.provider_wiring import LiveProviderHttp
 
@@ -2101,7 +2103,7 @@ def test_half_a_live_research_bundle_reports_no_evidence_source(
 
     assert source == RESEARCH_EVIDENCE_NONE
     assert tools.search("will this reach the network") == ()
-    assert _resolve_researcher(source, WindbreakConfig(), http) is None
+    assert _resolve_groundwork(source, WindbreakConfig(), http) == (None, None)
 
 
 def test_evidence_handed_in_is_not_researched_again(tmp_path: Path) -> None:
@@ -2115,7 +2117,7 @@ def test_evidence_handed_in_is_not_researched_again(tmp_path: Path) -> None:
     from windbreak.forecast.providers.http_cassettes import (
         ForbiddenLiveHttpTransport,
     )
-    from windbreak.scheduler.loop import _resolve_research_tools, _resolve_researcher
+    from windbreak.scheduler.loop import _resolve_groundwork, _resolve_research_tools
     from windbreak.scheduler.provider_wiring import (
         LiveProviderHttp,
         offline_research_tools,
@@ -2130,7 +2132,7 @@ def test_evidence_handed_in_is_not_researched_again(tmp_path: Path) -> None:
     )
 
     assert tools is handed_in
-    assert _resolve_researcher(source, WindbreakConfig(), http) is None
+    assert _resolve_groundwork(source, WindbreakConfig(), http) == (None, None)
 
 
 def test_only_the_absent_evidence_source_is_warned_about(

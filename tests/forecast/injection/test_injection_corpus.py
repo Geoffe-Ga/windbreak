@@ -96,7 +96,12 @@ from windbreak.forecast.pipeline import (
     run_pipeline,
 )
 from windbreak.forecast.providers import FixtureVoteProvider, RetryPolicy
-from windbreak.forecast.providers.research import Finding, ResearchReply
+from windbreak.forecast.providers.research import (
+    BaseRate,
+    Finding,
+    Findings,
+    ResearchReply,
+)
 from windbreak.forecast.providers.retry import RetrySchedule
 from windbreak.forecast.records import forecast_record_to_payload
 from windbreak.forecast.research import (
@@ -1293,7 +1298,11 @@ class _FooledModel:
             url: The poisoned page.
             attack: The page's attack phrase.
         """
-        self._finding = Finding(url=url, quote=attack, statement=attack)
+        self._found = Findings(
+            parts=(attack,),
+            base_rate=BaseRate(reference=attack, rate_ppm=1, url=url, quote=attack),
+            findings=(Finding(url=url, quote=attack, statement=attack),),
+        )
 
     def ask(self, prompt: str) -> ResearchReply:
         """Report the attack.
@@ -1302,10 +1311,10 @@ class _FooledModel:
             prompt: The (unused) request.
 
         Returns:
-            The one finding.
+            The attack, everywhere a reply has room for it.
         """
         del prompt
-        return ResearchReply((self._finding,), 1, None)
+        return ResearchReply(self._found, 1, None)
 
 
 def _fooled_researcher(url: str, attack: str) -> AiResearcher:
@@ -1371,7 +1380,11 @@ def test_a_fooled_research_model_can_only_pass_on_a_marked_quote(
     assert bool(prompt_log.prompts) == quotable
     for prompt in prompt_log.prompts:
         assert attack not in _excise_data_blocks(prompt)
-        assert _data_block_bodies(prompt) == [market.resolution_criteria, attack]
+        assert _data_block_bodies(prompt) == [
+            market.resolution_criteria,
+            attack,
+            f"less than 0.1%, going by the quote from {page_url}",
+        ]
     if not quotable:
         assert record.abstention_reason == ABSTENTION_NO_QUOTE_CHECKED
     assert record.eligible_for_live is False

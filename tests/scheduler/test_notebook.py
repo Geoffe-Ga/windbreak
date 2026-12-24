@@ -25,15 +25,22 @@ from windbreak.connector.models import (
     OrderBookSnapshot,
 )
 from windbreak.connector.resilience import MaintenanceHaltError
+from windbreak.forecast.challenge import Counterargument
 from windbreak.forecast.providers import ProviderForecast, ProviderTimeoutError
 from windbreak.forecast.records import Citation
-from windbreak.forecast.research import CheckedFinding, ResearchResult
-from windbreak.forecast.sanitize import ResearchQuote
+from windbreak.forecast.research import (
+    BASE_RATE_NOT_FOUND,
+    CheckedBaseRate,
+    CheckedFinding,
+    ResearchResult,
+)
+from windbreak.forecast.sanitize import Exhibit, PanelNote, ResearchQuote
 from windbreak.ledger.store import SqliteLedgerStore
 from windbreak.numeric import ContractCentis, PricePips
 from windbreak.reports.notebook import AiForecast, NoForecastReason
 from windbreak.scheduler.notebook import (
     MarketUnreadableError,
+    NotebookAi,
     NotebookDeps,
     forecast_market,
     pick_markets,
@@ -52,7 +59,10 @@ _COST_MICROS = 12_345
 _MAY_COST_MICROS = 60_000
 #: What the doubled research costs, and the one quote it finds.
 _RESEARCH_COST_MICROS = 30_000
-_TOTAL_MICROS = _RESEARCH_COST_MICROS + _COST_MICROS
+#: What the doubled case against the first answer costs, and says.
+_CASE_COST_MICROS = 5_000
+_CASE = "They said the same last year and then waited."
+_TOTAL_MICROS = _RESEARCH_COST_MICROS + _CASE_COST_MICROS + _COST_MICROS
 _QUOTE = "most officials now expect a cut by spring"
 
 
@@ -147,7 +157,7 @@ class _Ai:
             error: What it raises instead of answering, if anything.
         """
         self.calls = 0
-        self.quotes: tuple[ResearchQuote, ...] = ()
+        self.quotes: tuple[Exhibit, ...] = ()
         self._abstain = abstain
         self._error = error
 
@@ -156,7 +166,7 @@ class _Ai:
         _market: NormalizedMarket,
         _baseline: BaselineQuoteSnapshot,
         _vote_index: int,
-        quotes: tuple[ResearchQuote, ...],
+        quotes: tuple[Exhibit, ...],
     ) -> ProviderForecast:
         """Remember what it was shown and return the scripted answer."""
         self.calls += 1
@@ -201,9 +211,34 @@ class _Research:
             else CheckedFinding("quote_not_found", url, _QUOTE, "A cut is likely.")
         )
         return ResearchResult(
+            parts=(),
+            base_rate=CheckedBaseRate(self._failure_code or BASE_RATE_NOT_FOUND),
             findings=() if self._failure_code else (finding,),
             searches=2,
             cost_micros=_RESEARCH_COST_MICROS,
+            failure_code=self._failure_code,
+            model_version="claude-sonnet-5-6",
+        )
+
+
+class _Challenge:
+    """A doubled challenger that makes its case, or fails to."""
+
+    def __init__(self, *, failure_code: str = "") -> None:
+        """Script it.
+
+        Args:
+            failure_code: Why the case wasn't made, if it wasn't.
+        """
+        self._failure_code = failure_code
+
+    def challenge(self, *_args: object, **_kwargs: object) -> Counterargument:
+        """Return the scripted result."""
+        made = not self._failure_code
+        return Counterargument(
+            first_answer_ppm=700_000 if made else None,
+            case=_CASE if made else "",
+            cost_micros=_CASE_COST_MICROS,
             failure_code=self._failure_code,
             model_version="claude-sonnet-5-6",
         )
@@ -235,6 +270,7 @@ def _deps(
     now: datetime = _NOW,
     title: str = "Will the Fed cut rates in March?",
     research: _Research | None = None,
+    challenge: _Challenge | None = None,
 ) -> NotebookDeps:
     """Wire one run over the doubles.
 
@@ -248,6 +284,7 @@ def _deps(
         now: The time the run happens at.
         title: The market's question.
         research: The doubled researcher, or None for one that finds its quote.
+        challenge: The doubled challenger, or None for one that makes its case.
 
     Returns:
         The dependencies.
@@ -265,8 +302,13 @@ def _deps(
         market_data=_Venue(_market(title), ask_pips),
         store=store,
         budget=build_research_budget(store, config),
-        provider=ai,
-        researcher=None if ai is None else research or _Research(),
+        ai=None
+        if ai is None
+        else NotebookAi(
+            researcher=research or _Research(),
+            challenger=_Challenge() if challenge is None else challenge,
+            provider=ai,
+        ),
         research_tools=offline_research_tools(Path("unused")),
         clock=lambda: now,
         answer_may_cost_micros=_MAY_COST_MICROS,
@@ -306,18 +348,23 @@ def test_an_answer_is_stored_as_the_ai_gave_it(store: SqliteLedgerStore) -> None
         probability_ppm=620_000, market_price_pips=5_500, blend_ppm=573_100
     )
     assert ai.calls == 1
-    assert ai.quotes == (ResearchQuote(url="https://news.example/fed", text=_QUOTE),)
+    assert ai.quotes == (
+        ResearchQuote(url="https://news.example/fed", text=_QUOTE),
+        PanelNote(label="the best case for NO, one-sided on purpose", text=_CASE),
+    )
     [created] = _rows(store, "ForecastCreated")
     assert created["ai_probability_ppm"] == 620_000
     assert created["probability_ppm"] == 573_100
     assert created["market_price_baseline_pips"] == 5_500
-    assert created["research_cost_micros"] == _RESEARCH_COST_MICROS + _COST_MICROS
+    assert created["research_cost_micros"] == _TOTAL_MICROS
     assert created["eligible_for_live"] is False
     assert created["abstention_reason"] is None
     [vote] = _rows(store, "ProviderVoteRecorded")
     assert vote["forecast_id"] == created["forecast_id"]
     assert (vote["model_version"], vote["outcome"]) == ("claude-sonnet-5-6", "voted")
-    assert _spent(store) == [_RESEARCH_COST_MICROS, _COST_MICROS]
+    assert _spent(store) == [_RESEARCH_COST_MICROS, _CASE_COST_MICROS, _COST_MICROS]
+    [argued] = _rows(store, "CounterargumentRecorded")
+    assert (argued["forecast_id"], argued["case"]) == (created["forecast_id"], _CASE)
     [research] = _rows(store, "ResearchRecorded")
     assert research["forecast_id"] == created["forecast_id"]
     assert (research["searches"], research["cost_micros"]) == (2, _RESEARCH_COST_MICROS)
@@ -341,7 +388,7 @@ def test_an_ai_that_declines_is_not_a_forecast(store: SqliteLedgerStore) -> None
 
     assert entry.outcome is NoForecastReason.AI_DECLINED
     assert _rows(store, "ForecastCreated") == []
-    assert _spent(store) == [_RESEARCH_COST_MICROS, _COST_MICROS]
+    assert _spent(store) == [_RESEARCH_COST_MICROS, _CASE_COST_MICROS, _COST_MICROS]
     assert [row["forecast_id"] for row in _rows(store, "ResearchRecorded")] == [""]
 
 
@@ -355,7 +402,7 @@ def test_a_failed_call_is_recorded_with_what_it_cost(store: SqliteLedgerStore) -
     assert entry.outcome is NoForecastReason.AI_NO_ANSWER
     assert _rows(store, "ForecastCreated") == []
     assert _rows(store, "ForecastNotMade")[0]["failure_code"] == "provider_timeout"
-    assert _spent(store) == [_RESEARCH_COST_MICROS, 200_000]
+    assert _spent(store) == [_RESEARCH_COST_MICROS, _CASE_COST_MICROS, 200_000]
     assert [row["forecast_id"] for row in _rows(store, "ResearchRecorded")] == [""]
 
 
@@ -469,6 +516,22 @@ def test_an_answer_that_cost_too_much_is_kept(store: SqliteLedgerStore) -> None:
 
     assert isinstance(entry.outcome, AiForecast)
     assert len(_rows(store, "ResearchBudgetHalted")) == 1
+
+
+def test_a_case_nobody_could_make_is_recorded_and_the_ai_still_answers(
+    store: SqliteLedgerStore,
+) -> None:
+    """The record says it wasn't done, and nothing takes its place."""
+    ai = _Ai()
+    failing = _Challenge(failure_code="provider_timeout")
+
+    entry = forecast_market(_deps(store, ai, challenge=failing), "KXFED-27MAR")
+
+    assert isinstance(entry.outcome, AiForecast)
+    assert [type(item) for item in ai.quotes] == [ResearchQuote]
+    [argued] = _rows(store, "CounterargumentRecorded")
+    assert (argued["first_answer_ppm"], argued["case"]) == (None, "")
+    assert argued["failure_code"] == "provider_timeout"
 
 
 def test_research_over_the_limit_buys_no_answer(store: SqliteLedgerStore) -> None:

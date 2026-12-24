@@ -87,7 +87,7 @@ import json
 import logging
 import secrets
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Protocol, cast
@@ -115,6 +115,7 @@ from windbreak.forecast.budget import (
 )
 from windbreak.forecast.cassettes import ReplayCassette
 from windbreak.forecast.pipeline import (
+    CHALLENGE_DONE_EVENT,
     PROVIDER_GATE_HELD_EVENT,
     PROVIDER_VOTE_COSTED_EVENT,
     RESEARCH_DONE_EVENT,
@@ -143,10 +144,12 @@ from windbreak.ledger.events import (
     MarketSnapshotRecorded,
     ModeHeartbeat,
     PipelineHeartbeatRecorded,
+    PocketRestarted,
     PositionsSnapshotRecorded,
     ProviderGateHeld,
     ProviderVoteRecorded,
     SelectorDecisionRecorded,
+    counterargument_recorded,
     research_recorded,
 )
 from windbreak.ledger.store import (
@@ -175,6 +178,7 @@ from windbreak.riskkernel.kill import (
     KillFileWatcher,
     KillIntegration,
     KillSwitch,
+    KillTrigger,
     ReconciliationMismatchMonitor,
 )
 from windbreak.riskkernel.modes import Mode, ModeStateMachine
@@ -206,9 +210,11 @@ from windbreak.scheduler.fill_accounting import (
     LedgerFillBookkeeper,
 )
 from windbreak.scheduler.labels import Labeller, read_labels
+from windbreak.scheduler.pocket import Pocket, read_pocket, restart_to_record
 from windbreak.scheduler.provider_wiring import (
     FirstLookFactory,
     ProviderFactory,
+    build_challenger,
     build_corpus_research_tools,
     build_corpus_vote_transport,
     build_first_look,
@@ -223,7 +229,7 @@ from windbreak.scheduler.provider_wiring import (
     replay_corpus_source,
 )
 from windbreak.scheduler.research_budget import build_research_budget
-from windbreak.scheduler.savings_plan import SavingsPlan
+from windbreak.scheduler.savings_plan import SavingsPlan, money_outside_the_pocket
 from windbreak.scheduler.screening import (
     ScreenLedgerWriter,
     require_candidate_bound,
@@ -256,6 +262,7 @@ if TYPE_CHECKING:
     )
     from windbreak.connector.snapshot import MarketScreener
     from windbreak.forecast.cassettes import LlmTransport
+    from windbreak.forecast.challenge import Challenger
     from windbreak.forecast.corpus import ReplayCorpus
     from windbreak.forecast.records import ForecastRecord
     from windbreak.forecast.research import Researcher
@@ -754,29 +761,6 @@ class DayEquity:
         return MoneyMicros(self.baseline.value - self.trough.value)
 
 
-@dataclass(frozen=True, slots=True)
-class EquityCurve:
-    """The account's peak and current equity, folded from the whole series.
-
-    Both are points on the *same* series -- the ledger's own ``EquitySampled``
-    rows -- which is what makes their difference a drawdown at all (issue
-    #514). See :class:`~windbreak.riskkernel.context.AccountState` for why
-    worst-case equity is not the comparand.
-
-    Attributes:
-        high_water_mark: The highest equity ever sampled on this ledger. The
-            mark is all-time and ratchets: a "trailing" drawdown trails a peak
-            that never resets, so a mark rebuilt from one day's samples would
-            forgive every drawdown at UTC midnight.
-        latest: The newest sampled equity, taken by ``sequence_number`` -- the
-            row the loop appended last, not the highest stamp. Append order is
-            the ledger's own chained order and no clock can reorder it.
-    """
-
-    high_water_mark: MoneyMicros
-    latest: MoneyMicros
-
-
 def _day_samples(records: Iterable[LedgerRecord]) -> Iterator[tuple[int, int]]:
     """Yield each ``EquitySampled`` row's ``(epoch_s, equity_micros)`` pair.
 
@@ -923,206 +907,6 @@ def read_day_equity(store: LedgerStore, *, now_epoch_s: int) -> DayEquity | None
     return day_equity_micros(store.read_all(), now_epoch_s=now_epoch_s)
 
 
-def _curve_samples(records: Iterable[LedgerRecord]) -> Iterator[tuple[int, int]]:
-    """Yield each sample's ``(sequence_number, equity_micros)`` pair.
-
-    Args:
-        records: The ledger read, in any order. Rows of other types are
-            ignored.
-
-    Yields:
-        One ``(sequence_number, equity_micros)`` pair per sample.
-    """
-    for record in records:
-        if record.event_type == _EQUITY_SAMPLED_EVENT_TYPE:
-            _, equity_micros = _equity_sample(record)
-            yield record.sequence_number, equity_micros
-
-
-@dataclass(slots=True)
-class EquityCurveCursor:
-    """The per-process memo that bounds :func:`read_equity_curve`'s cost.
-
-    A high-water mark is a *maximum* over an all-time series, so unlike the
-    day's baseline (issue #370) it has no recency predicate a walk can stop on:
-    truncating the walk to a recent window would silently lower the mark, and
-    ``trailing_drawdown_limit``'s threshold is a ppm share *of* that mark, so a
-    lower mark is a looser cap -- the exact failure #513/#514 were filed for.
-
-    What this remembers instead is a *watermark*, which is a stopping predicate
-    that costs nothing: ``curve`` is the exact fold of every sample up to and
-    including ``covered_through``, so the next read only has to walk the rows
-    above it. The answer stays exactly the unbounded one because
-
-        max(all samples) == max(max(samples <= w), max(samples > w))
-
-    for any ``w`` -- an identity, not an approximation. The same holds for the
-    newest reading, which is selected by ``sequence_number`` and so can only
-    come from the rows above the watermark or from the memo (issue #516).
-
-    It is a memo and never a store: it lives for the life of one process, so a
-    restarted loop starts cold and re-folds the mark from the ledger's own rows
-    rather than resetting to whatever it samples first. That is the same
-    durability :func:`read_equity_curve` had when it re-folded on every tick,
-    at one whole-series fold per *process* instead of one per beat.
-
-    Mutable on purpose, and held by the frozen :class:`PaperTickDeps` the way
-    ``budget`` is: the bundle forbids rebinding the field, not advancing the
-    object, which is what lets the memo span every tick of one deployment.
-
-    Attributes:
-        curve: The fold of every sample at or below ``covered_through``, or
-            ``None`` while nothing has been folded.
-        covered_through: The highest ``sequence_number`` already folded in.
-            Zero on a cold cursor -- below every real sequence number, which
-            start at one -- so a cold read folds the whole series.
-    """
-
-    curve: EquityCurve | None = None
-    covered_through: int = 0
-
-
-def _samples_above_the_watermark(
-    store: ReverseTypeScan, covered_through: int
-) -> Iterator[tuple[int, int]]:
-    """Yield samples newest-first, stopping at ``covered_through``.
-
-    Walks ``EquitySampled`` rows alone, newest first, and stops at the first
-    row whose ``sequence_number`` is at or below the watermark: everything from
-    there down is already folded into the cursor's remembered maximum, so
-    re-reading it could not change the answer. The walk therefore costs
-    O(samples appended since the last read) -- one per tick in the steady state
-    -- rather than O(samples since ledger inception).
-
-    Args:
-        store: The ledger, declaring the reverse-walk capability.
-        covered_through: The highest ``sequence_number`` already folded. Zero
-            means nothing is, and the whole series is walked.
-
-    Yields:
-        One ``(sequence_number, equity_micros)`` pair per row above the
-        watermark.
-    """
-    for record in store.iter_records_of_type_reversed(_EQUITY_SAMPLED_EVENT_TYPE):
-        if record.sequence_number <= covered_through:
-            return
-        _, equity_micros = _equity_sample(record)
-        yield record.sequence_number, equity_micros
-
-
-def _fold_equity_curve(
-    samples: Iterable[tuple[int, int]], into: EquityCurveCursor
-) -> None:
-    """Fold ``samples`` into ``into``, advancing it to cover them.
-
-    Order-free: the peak is a maximum and the newest reading is selected by
-    ``sequence_number``, so the newest-first walk and the oldest-first fold
-    reach the same pair. Re-folding a sample already covered is therefore a
-    no-op too, which is what lets the ``read_all`` fallback path resume from a
-    warm cursor without double-counting anything.
-
-    Args:
-        samples: The ``(sequence_number, equity_micros)`` pairs to fold, in any
-            order.
-        into: The cursor the fold starts from and is written back into. A cold
-            cursor (the default-constructed one) makes this a fold from
-            scratch; a warm one resumes from its remembered maximum.
-    """
-    state: tuple[int, int, int] | None = (
-        None
-        if into.curve is None
-        else (
-            into.curve.high_water_mark.value,
-            into.covered_through,
-            into.curve.latest.value,
-        )
-    )
-    for sequence_number, equity_micros in samples:
-        if state is None:
-            state = (equity_micros, sequence_number, equity_micros)
-            continue
-        peak, latest_sequence_number, latest = state
-        if sequence_number > latest_sequence_number:
-            latest_sequence_number, latest = sequence_number, equity_micros
-        state = (max(peak, equity_micros), latest_sequence_number, latest)
-    if state is None:
-        return
-    into.curve = EquityCurve(
-        high_water_mark=MoneyMicros(state[0]), latest=MoneyMicros(state[2])
-    )
-    into.covered_through = state[1]
-
-
-def equity_curve_micros(records: Iterable[LedgerRecord]) -> EquityCurve | None:
-    """Fold the whole ledger's equity samples into a peak and a latest reading.
-
-    The reference definition of the answer both read paths must produce, and
-    the fallback for any store without the reverse walk.
-
-    Args:
-        records: The ledger read (``SqliteLedgerStore.read_all()``), in any
-            order. Non-``EquitySampled`` rows are ignored.
-
-    Returns:
-        The :class:`EquityCurve`, or ``None`` when the ledger holds no sample
-        at all -- which keeps ``trailing_drawdown_limit`` vetoing.
-
-    Raises:
-        KeyError: If an ``EquitySampled`` payload is missing the field this
-            reads -- a loud shape drift, never a silently zeroed mark.
-    """
-    folded = EquityCurveCursor()
-    _fold_equity_curve(_curve_samples(records), folded)
-    return folded.curve
-
-
-def read_equity_curve(
-    store: LedgerStore, *, cursor: EquityCurveCursor | None = None
-) -> EquityCurve | None:
-    """Read the account's peak and current equity from ``store``.
-
-    The tick's entry point for ``trailing_drawdown_limit``'s two terms, and the
-    one fold in this module whose bound is **not** a recency predicate: a
-    maximum over an all-time series has none, and a mark that stopped at one
-    would not be a high-water mark -- it would be a lower number, and so a
-    looser cap, which is the failure #513/#514 were filed for.
-
-    What bounds it instead is ``cursor``, the caller's per-process
-    :class:`EquityCurveCursor`. Given one, a store declaring
-    :class:`~windbreak.ledger.store.ReverseTypeScan` walks only the
-    ``EquitySampled`` rows appended since the last read -- one per tick in the
-    steady state -- and folds them into the remembered maximum, which is
-    *exactly* the unbounded answer rather than an approximation of it (see the
-    identity on :class:`EquityCurveCursor`). Without one, or on a store lacking
-    the capability, this is PR #515's whole-series fold unchanged: correct,
-    and O(samples since ledger inception) as it always was.
-
-    The mark still survives a process restart, because the cursor is a memo and
-    not a store: a fresh process starts cold and re-folds from the ledger's own
-    rows, recovering exactly the peak they attest to rather than resetting to
-    whatever the first tick after the restart happens to sample. Issue #516
-    moved that fold from once per beat to once per process; it did not move it
-    off the ledger.
-
-    Args:
-        store: The ledger to read the equity samples out of.
-        cursor: The per-process memo to resume from and advance, or ``None``
-            (the default) to fold the whole series afresh.
-
-    Returns:
-        The :class:`EquityCurve`, or ``None`` when the ledger holds no sample
-        at all.
-    """
-    resumed = EquityCurveCursor() if cursor is None else cursor
-    samples: Iterable[tuple[int, int]] = (
-        _samples_above_the_watermark(store, resumed.covered_through)
-        if isinstance(store, ReverseTypeScan)
-        else _curve_samples(store.read_all())
-    )
-    _fold_equity_curve(samples, resumed)
-    return resumed.curve
-
-
 def start_of_day_equity_micros(
     records: Iterable[LedgerRecord], *, now_epoch_s: int
 ) -> MoneyMicros | None:
@@ -1252,24 +1036,6 @@ def _with_paid_in(figure: MoneyMicros | None, paid_in: int) -> MoneyMicros | Non
         reading stays missing.
     """
     return None if figure is None else MoneyMicros(figure.value + paid_in)
-
-
-def _curve_with_paid_in(curve: EquityCurve | None, paid_in: int) -> EquityCurve | None:
-    """Add money paid in back to both points of the equity curve.
-
-    Args:
-        curve: The curve, or ``None`` when there's no sample to read.
-        paid_in: What has been paid in so far, net, in micros.
-
-    Returns:
-        The curve in the account's own terms, or ``None`` unchanged.
-    """
-    if curve is None:
-        return None
-    return EquityCurve(
-        high_water_mark=MoneyMicros(curve.high_water_mark.value + paid_in),
-        latest=MoneyMicros(curve.latest.value + paid_in),
-    )
 
 
 def read_start_of_day_equity_micros(
@@ -1972,46 +1738,31 @@ def _exposure_terms(
 def _equity_terms(
     equity_start_of_day: MoneyMicros | None,
     realized_loss_today: MoneyMicros | None,
-    equity_curve: EquityCurve | None,
+    pocket: Pocket | None,
 ) -> tuple[MoneyMicros, MoneyMicros, MoneyMicros, MoneyMicros]:
-    """Return the four equity-series terms, mapping absent evidence onto zero.
+    """Return the two loss limits' terms, mapping absent evidence onto zero.
 
-    All four are points on the ledger's own ``EquitySampled`` curve, and the
-    zeros they fall back to are fail-*closed* rather than permissive -- which
-    is a property of how they pair, not of the number itself:
-
-    * A zero baseline floors ``daily_loss_limit``'s threshold at zero, which
-      the zero loss beside it already reaches, so the check keeps vetoing on an
-      unsampled day exactly as PR #481 pinned. That is a veto for the *unknown
-      baseline*; issue #513's defect was the loss term, which was zero even
-      when the day was fully sampled.
-    * A zero mark floors ``trailing_drawdown_limit``'s threshold at zero, and
-      the zero current reading beside it makes the drawdown zero, so
-      ``0 >= 0`` vetoes. Zeroing only one side is what left that check inert:
-      with a real worst-case equity opposite a zero mark the drawdown was
-      *negative* and the cap could not bind at all (issue #514).
-
-    Both pairs come from one fold each, so a caller cannot supply half a pair.
+    Each limit compares a loss with a share of what it's counted from, and
+    vetoes on ``0 >= 0``. So a pair of zeros fails closed, as long as both sides
+    of it are missing together. Zeroing one side alone is what once left both
+    limits unable to bind at all (issues #513 and #514).
 
     Args:
         equity_start_of_day: The day's first ledgered equity sample, or
             ``None``.
         realized_loss_today: The day's realized loss, or ``None``.
-        equity_curve: The all-time peak and newest sample, or ``None`` when the
-            ledger holds no sample at all.
+        pocket: The pocket, or ``None`` when it couldn't be read.
 
     Returns:
-        The start-of-day equity, realized loss, high-water mark and newest
-        sampled equity, in that order.
+        The start-of-day equity, realized loss, pocket base and pocket value, in
+        that order.
     """
     zero = MoneyMicros(0)
-    mark = equity_curve.high_water_mark if equity_curve is not None else zero
-    sampled = equity_curve.latest if equity_curve is not None else zero
     return (
         equity_start_of_day if equity_start_of_day is not None else zero,
         realized_loss_today if realized_loss_today is not None else zero,
-        mark,
-        sampled,
+        pocket.base if pocket is not None else zero,
+        pocket.value if pocket is not None else zero,
     )
 
 
@@ -2047,7 +1798,7 @@ def _account_from_verification(
     verification: VerificationSnapshot | None,
     equity_start_of_day: MoneyMicros | None,
     realized_loss_today: MoneyMicros | None,
-    equity_curve: EquityCurve | None,
+    pocket: Pocket | None,
     exposure: ExposureProjection | None,
     notional_today: MoneyMicros | None,
     orders_last_hour: int | None,
@@ -2126,24 +1877,12 @@ def _account_from_verification(
     Both of ``velocity_limits``' terms are resolved together by
     :func:`_velocity_terms`, so neither can be wired differently from the other.
 
-    ``realized_loss_today`` comes from ``realized_loss_today`` (issue #513) and
-    ``equity_high_water_mark``/``sampled_equity`` from ``equity_curve`` (issue
-    #514). Both were hardcoded zero, and both zeros were permissive:
-
-    * ``0 >= _ppm_of(equity_start_of_day, daily_loss_limit_pct_ppm)`` is false
-      for every positive baseline, so ``daily_loss_limit`` could not veto at
-      any realized loss once the day had a ledgered sample.
-    * ``0 - worst_case_equity >= _ppm_of(0, ...)`` is ``negative >= 0``, false
-      for every solvent account, so ``trailing_drawdown_limit`` could not veto
-      at any drawdown until equity had already reached zero.
-
-    :func:`read_realized_loss_today_micros` and :func:`read_equity_curve` now
-    fold all three out of the ledger's own ``EquitySampled`` rows.
-    :func:`_equity_terms` documents why their ``None`` maps onto zero here
-    rather than onto a zeroed limit the way ``exposure`` and ``notional_today``
-    do: for these two caps *both* sides of the comparison come off the same
-    fold, so the paired zeros already veto, and a zeroed cap would be a branch
-    no input could reach.
+    ``realized_loss_today`` is folded out of the ledger's own ``EquitySampled``
+    rows (issue #513), and ``pocket_base``/``pocket_value`` come from ``pocket``
+    (issue #666). :func:`_equity_terms` documents why their ``None`` maps onto
+    zero here rather than onto a zeroed limit the way ``exposure`` and
+    ``notional_today`` do: for these two caps *both* sides of the comparison go
+    missing together, so the paired zeros already veto.
 
     Args:
         verification: The tick's verification snapshot, or ``None`` when no
@@ -2152,8 +1891,7 @@ def _account_from_verification(
             sample, or ``None`` when the day has none yet (also fail-closed).
         realized_loss_today: The loss the current UTC day has realized, or
             ``None`` when the day carries no sample at all.
-        equity_curve: The all-time high-water mark and the newest sampled
-            equity, or ``None`` when the ledger holds no sample at all.
+        pocket: Where the pocket stands, or ``None`` when it couldn't be read.
         exposure: The tick's projected exposure, or ``None`` when it could not
             be established -- in which case the caller must also have zeroed
             the concentration caps, as above.
@@ -2174,8 +1912,8 @@ def _account_from_verification(
         else zero
     )
     drift = verification.cash_drift if verification is not None else zero
-    baseline, loss, mark, sampled = _equity_terms(
-        equity_start_of_day, realized_loss_today, equity_curve
+    baseline, loss, pocket_base, pocket_value = _equity_terms(
+        equity_start_of_day, realized_loss_today, pocket
     )
     market, event, bucket, total = _exposure_terms(exposure)
     routed, day_notional = _velocity_terms(orders_last_hour, notional_today)
@@ -2186,8 +1924,8 @@ def _account_from_verification(
         unresolved_fee_upper_bounds=zero,
         reconciliation_uncertainty_buffer=drift,
         equity_start_of_day=baseline,
-        equity_high_water_mark=mark,
-        sampled_equity=sampled,
+        pocket_base=pocket_base,
+        pocket_value=pocket_value,
         realized_loss_today=loss,
         market_exposure=market,
         event_exposure=event,
@@ -2214,7 +1952,7 @@ def build_evaluation_context(
     open_position: ContractCentis | None,
     equity_start_of_day: MoneyMicros | None,
     realized_loss_today: MoneyMicros | None,
-    equity_curve: EquityCurve | None,
+    pocket: Pocket | None,
     visible_depth: ContractCentis | None,
     exposure: ExposureProjection | None,
     notional_today: MoneyMicros | None,
@@ -2341,12 +2079,10 @@ def build_evaluation_context(
             reason as the baseline: it was hardcoded to zero, and an account
             that looks to have lost nothing has its whole daily allowance left
             however much it has actually lost.
-        equity_curve: The all-time high-water mark and the newest sampled
-            equity, from :func:`read_equity_curve`, or ``None`` when the ledger
-            holds no sample at all (issue #514). One argument for both terms
-            because a drawdown is the distance between two readings of one
-            series; supplying a mark without the reading it is measured
-            against is what left that cap inert.
+        pocket: Where the pocket stands (issue #666), or ``None`` when it
+            couldn't be read, which fails closed. One argument for what it's
+            worth and what its losses are counted from, so a caller can't supply
+            half of the comparison.
         visible_depth: The visible book depth, in contract-centis, or ``None``
             when no book could be read -- which fails closed (issue #364). A
             genuinely empty book is ``0``, not ``None``: an observed absence of
@@ -2416,7 +2152,7 @@ def build_evaluation_context(
             verification,
             equity_start_of_day,
             realized_loss_today,
-            equity_curve,
+            pocket,
             exposure,
             notional_today,
             orders_last_hour,
@@ -2489,6 +2225,8 @@ class PaperTickDeps:
         search_price_micros: What each search those tools make costs, in micros.
         researcher: The AI model that does a live run's web research (issue
             #651), or ``None`` when the run's evidence is recorded or handed in.
+        challenger: The AI model that argues against a live run's first answer
+            (issue #653), or ``None`` likewise.
         report_dir: Where the weekly report stub is written each tick.
         clock: The injected zero-arg epoch-second clock, for determinism.
         budget: The research spend guard every tick's forecast runs under. This
@@ -2524,19 +2262,6 @@ class PaperTickDeps:
             deserves full research (SPEC S8.4), or ``None`` when no paid model
             answers this run. A replay costs nothing, so there is nothing for a
             first look to save.
-        equity_curve_cursor: The per-process memo :func:`read_equity_curve`
-            resumes its high-water fold from (issue #516). The bundle's second
-            deliberately *mutable* member, for the same reason as ``budget``:
-            the frozen dataclass forbids rebinding the field, not advancing the
-            object, and one instance per process is exactly what turns a fold
-            over every ``EquitySampled`` row ever written -- paid on every beat
-            of a loop epic #455 means to run for a week -- into a walk over the
-            rows appended since the previous beat. :func:`dataclasses.replace`
-            shares the same instance by design, so swapping the ``approval``
-            seam cannot silently restore the unbounded cost. It is defaulted
-            rather than required because a cold cursor is always a correct one:
-            the first read through it folds the whole series, exactly as
-            before, and only the reads after that are bounded.
     """
 
     config: WindbreakConfig
@@ -2555,6 +2280,7 @@ class PaperTickDeps:
     research_tools: ResearchTools
     search_price_micros: int
     researcher: Researcher | None
+    challenger: Challenger | None
     report_dir: Path
     clock: Callable[[], int]
     budget: ResearchBudget
@@ -2562,7 +2288,6 @@ class PaperTickDeps:
     provider_factory: ProviderFactory
     savings: SavingsPlan
     first_look: FirstLookFactory | None
-    equity_curve_cursor: EquityCurveCursor = field(default_factory=EquityCurveCursor)
 
 
 def _default_clock() -> int:
@@ -2762,10 +2487,10 @@ def _resolve_research_tools(
     return RESEARCH_EVIDENCE_NONE, offline_research_tools(cache_dir)
 
 
-def _resolve_researcher(
+def _resolve_groundwork(
     source: str, config: WindbreakConfig, provider_http: LiveProviderHttp | None
-) -> Researcher | None:
-    """Return the AI model that does this run's research, if it does its own.
+) -> tuple[Researcher | None, Challenger | None]:
+    """Return who works on a question before the votes, if this run does its own.
 
     Args:
         source: The token :func:`_resolve_research_tools` returned.
@@ -2773,13 +2498,13 @@ def _resolve_researcher(
         provider_http: The live HTTP seams, or ``None`` in cassette mode.
 
     Returns:
-        The researcher, or ``None`` when the evidence comes from somewhere else.
+        Who searches the web and who argues the other side, or two ``None`` when
+        the evidence comes from somewhere else.
     """
-    if source != RESEARCH_EVIDENCE_LIVE or provider_http is None:
-        return None
-    if provider_http.research is None:
-        return None
-    return build_researcher(config, provider_http.research)
+    http = None if provider_http is None else provider_http.research
+    if source != RESEARCH_EVIDENCE_LIVE or http is None:
+        return None, None
+    return build_researcher(config, http), build_challenger(config, http)
 
 
 def _search_price_micros(source: str, config: WindbreakConfig) -> int:
@@ -3476,6 +3201,7 @@ def build_paper_deps(
         research_tools, ledger_path, config, provider_http, corpus
     )
     _log_research_evidence(evidence_source)
+    researcher, challenger = _resolve_groundwork(evidence_source, config, provider_http)
     # The exchange must observe on the same clock the tick reads, or its status
     # attestation drifts against `now_epoch_s` and `exchange_status_ok` judges
     # freshness against two unrelated timelines (issue #342).
@@ -3541,7 +3267,8 @@ def build_paper_deps(
         transport=transport,
         research_tools=resolved_research_tools,
         search_price_micros=_search_price_micros(evidence_source, config),
-        researcher=_resolve_researcher(evidence_source, config, provider_http),
+        researcher=researcher,
+        challenger=challenger,
         report_dir=report_dir,
         clock=resolved_clock,
         budget=build_research_budget(store, config),
@@ -3758,6 +3485,7 @@ def _forecast_stage(
             research_tools=deps.research_tools,
             search_price_micros=deps.search_price_micros,
             researcher=deps.researcher,
+            challenger=deps.challenger,
             price_weight_ppm=deps.config.forecast.shrink_to_market_lambda_ppm,
             ledger=vote_ledger,
             budget=budget,
@@ -3804,32 +3532,39 @@ def _forecast_stage(
             ai_probability_ppm=forecast.ai_probability_ppm,
         )
     )
-    _ledger_research(deps, forecast, vote_ledger)
+    _ledger_groundwork(deps, forecast, vote_ledger)
     _ledger_provider_votes(deps, forecast.forecast_id, vote_ledger)
     _ledger_provider_gate_holds(deps, forecast, vote_ledger)
     return forecast
 
 
-def _ledger_research(
+def _ledger_groundwork(
     deps: PaperTickDeps, forecast: ForecastRecord, vote_ledger: InMemoryForecastLedger
 ) -> None:
-    """Append what the forecast's web research found, and what was thrown out.
+    """Append what was done on the question before the votes.
+
+    That is what the web research found and threw out, and the case against the
+    first answer, or that it wasn't made.
 
     Args:
         deps: The tick's dependency bundle.
-        forecast: The forecast the research was for, abstentions included.
-        vote_ledger: The buffer the pipeline recorded into. It holds no research
+        forecast: The forecast the work was for, abstentions included.
+        vote_ledger: The buffer the pipeline recorded into. It holds neither
             when the run's evidence was recorded or handed in.
     """
-    for event in vote_ledger.events_by_type(RESEARCH_DONE_EVENT):
-        deps.store.append(
-            research_recorded(
-                event.payload,
-                component=_COMPONENT,
-                forecast_id=forecast.forecast_id,
-                market_ticker=forecast.market_ticker,
+    for event_type, build_row in (
+        (RESEARCH_DONE_EVENT, research_recorded),
+        (CHALLENGE_DONE_EVENT, counterargument_recorded),
+    ):
+        for event in vote_ledger.events_by_type(event_type):
+            deps.store.append(
+                build_row(
+                    event.payload,
+                    component=_COMPONENT,
+                    forecast_id=forecast.forecast_id,
+                    market_ticker=forecast.market_ticker,
+                )
             )
-        )
 
 
 def _ledger_provider_gate_holds(
@@ -4022,6 +3757,75 @@ def read_candidate_exposure(
     )
 
 
+def _floor_micros(deps: PaperTickDeps) -> int:
+    """Return the equity no bet may take the account below (issue #666).
+
+    That is everything outside the pocket, so the floor invariant is what keeps
+    the bot inside it. A larger ``capital.floor_micros`` still wins: it is the
+    owner asking for more to be kept back.
+
+    Args:
+        deps: The tick's dependency bundle.
+
+    Returns:
+        The floor, in micros.
+    """
+    return max(
+        deps.config.capital.floor_micros,
+        money_outside_the_pocket(_moved_in_micros(deps), deps.config.savings),
+    )
+
+
+def _moved_in_micros(deps: PaperTickDeps) -> int:
+    """Return what the account opened with and has been paid since, net."""
+    return deps.exchange.balances.total.value + net_paid_in_micros(
+        deps.exchange.get_cash_movements()
+    )
+
+
+def _read_pocket(deps: PaperTickDeps) -> Pocket | None:
+    """Return where the pocket stands right now (issue #666).
+
+    Args:
+        deps: The tick's dependency bundle.
+
+    Returns:
+        The pocket, or ``None`` when the venue won't say what it holds. Counting
+        an unreadable holding as worth nothing would read as a loss.
+    """
+    try:
+        holdings = deps.exchange.get_positions()
+    except TwoSidedPositionError:
+        return None
+    return read_pocket(
+        deps.store,
+        equity_micros=_equity_micros(deps, holdings),
+        moved_in_micros=_moved_in_micros(deps),
+        settings=deps.config.savings,
+    )
+
+
+def _equity_micros(deps: PaperTickDeps, holdings: tuple[Position, ...]) -> int:
+    """Return the account's cash plus these holdings at what they cost, in micros."""
+    return compute_equity_micros(
+        available_cash=deps.exchange.get_balances().available,
+        positions_value=MoneyMicros(_positions_value_micros(holdings)),
+    ).value
+
+
+def _with_floor(config: WindbreakConfig, floor_micros: int) -> WindbreakConfig:
+    """Return ``config`` with the floor this tick is held to.
+
+    Args:
+        config: The configuration.
+        floor_micros: The floor, from :func:`_floor_micros`.
+
+    Returns:
+        A copy that differs only in ``capital.floor_micros``.
+    """
+    return replace(config, capital=replace(config.capital, floor_micros=floor_micros))
+
+
 def _position_input(
     deps: PaperTickDeps, ticker: str, exposure: ExposureProjection
 ) -> PositionReadModelInput:
@@ -4057,8 +3861,7 @@ def _position_input(
         stage reads.
     """
     available = deps.exchange.get_balances().available
-    floor = MoneyMicros(deps.config.capital.floor_micros)
-    above_floor = MoneyMicros(max(available.value - floor.value, 0))
+    above_floor = MoneyMicros(max(available.value - _floor_micros(deps), 0))
     return PositionReadModelInput(
         snapshot_id=f"{ticker}-positions",
         equity_micros=available,
@@ -4377,7 +4180,7 @@ def _approve_stage(
     now_epoch_s = deps.clock()
     paid_in = net_paid_in_micros(deps.exchange.get_cash_movements())
     context = build_evaluation_context(
-        deps.config,
+        _with_floor(deps.config, _floor_micros(deps)),
         now_epoch_s=now_epoch_s,
         verification=deps.kernel.latest_verification,
         instrument_whitelist=frozenset({candidate.ticker}),
@@ -4396,9 +4199,7 @@ def _approve_stage(
         realized_loss_today=read_realized_loss_today_micros(
             deps.store, now_epoch_s=now_epoch_s
         ),
-        equity_curve=_curve_with_paid_in(
-            read_equity_curve(deps.store, cursor=deps.equity_curve_cursor), paid_in
-        ),
+        pocket=_read_pocket(deps),
         visible_depth=visible_depth_centis(order_book),
         exposure=exposure,
         notional_today=read_notional_today_micros(deps.store, now_epoch_s=now_epoch_s),
@@ -4533,16 +4334,12 @@ def _equity_and_positions_stage(deps: PaperTickDeps, now_epoch_s: int) -> int:
         holdings: tuple[Position, ...] | None = deps.exchange.get_positions()
     except TwoSidedPositionError:
         holdings = None
-    positions_value = 0 if holdings is None else _positions_value_micros(holdings)
-    equity = compute_equity_micros(
-        available_cash=deps.exchange.get_balances().available,
-        positions_value=MoneyMicros(positions_value),
-    )
+    equity = _equity_micros(deps, holdings or ())
     deps.store.append(
         EquitySampled(
             component=_COMPONENT,
-            equity_micros=equity.value,
-            floor_micros=deps.config.capital.floor_micros,
+            equity_micros=equity,
+            floor_micros=_floor_micros(deps),
             epoch_s=now_epoch_s,
             paid_in_micros=net_paid_in_micros(deps.exchange.get_cash_movements()),
         )
@@ -4553,7 +4350,7 @@ def _equity_and_positions_stage(deps: PaperTickDeps, now_epoch_s: int) -> int:
                 component=_COMPONENT, positions=_position_rows(holdings)
             )
         )
-    return equity.value
+    return equity
 
 
 def _heartbeat_stage(deps: PaperTickDeps, now_epoch_s: int) -> int:
@@ -4627,6 +4424,38 @@ def _account_stage(deps: PaperTickDeps) -> None:
     """
     deps.savings.run(deps.clock())
     deps.exchange.catch_up()
+
+
+def _pocket_stage(deps: PaperTickDeps) -> None:
+    """Stop the bot when the pocket has lost its share (issue #666).
+
+    The stop is the kill switch, so it lasts through a restart and waits for the
+    owner. It is looked for before any market is researched, so a loss that has
+    just settled doesn't buy one more forecast.
+
+    When the owner has lifted the last stop, what's left is written down first,
+    and losses are counted from there. Otherwise the same loss would stop the bot
+    again on the next beat.
+
+    Args:
+        deps: The tick's dependency bundle.
+    """
+    pocket = _read_pocket(deps)
+    if pocket is None:
+        return
+    lifted = restart_to_record(deps.store)
+    if lifted is not None:
+        deps.store.append(
+            PocketRestarted(
+                component=_COMPONENT,
+                kill_sequence=lifted,
+                value_micros=pocket.value.value,
+                moved_in_micros=pocket.moved_in.value,
+            )
+        )
+        return
+    if pocket.must_stop(deps.config.risk.max_drawdown_pct_ppm):
+        deps.kernel.engage_kill(KillTrigger.POCKET_STOP)
 
 
 def _verification_stage(deps: PaperTickDeps) -> None:
@@ -5035,6 +4864,7 @@ def run_single_tick(deps: PaperTickDeps, *, beat: int) -> TickOutcome:
     candidates = _screen_stage(deps)
     heartbeat_epoch_s = _heartbeat_stage(deps, now_epoch_s)
     _verification_stage(deps)
+    _pocket_stage(deps)
     # Read *after* the verification cycle, so the reconciliation auto-kill that
     # fires inside it stops this tick by the same door the operator's KILL file
     # does. The question asked is `Mode.may_research` -- "may this mode spend

@@ -91,9 +91,7 @@ if TYPE_CHECKING:
     from windbreak.connector.live import MarketDataSource
     from windbreak.dashboard.app import DashboardStatus
     from windbreak.evaluation.ingest import MarketClaim, ResolutionFold
-    from windbreak.forecast.providers.base import ForecastProvider
     from windbreak.forecast.providers.track_record import ProviderTrackRecord
-    from windbreak.forecast.research import Researcher
     from windbreak.forecast.sandbox import ResearchTools
     from windbreak.ledger import Event, LedgerStore
     from windbreak.net.allowlist import OutboundAllowlist
@@ -102,7 +100,7 @@ if TYPE_CHECKING:
     from windbreak.riskkernel.kill import KillIntegration
     from windbreak.riskkernel.process import KernelLedgerWriter, RiskKernel
     from windbreak.riskkernel.verification import ReadOnlyVerifier
-    from windbreak.scheduler.notebook import NotebookDeps
+    from windbreak.scheduler.notebook import NotebookAi, NotebookDeps
     from windbreak.scheduler.provider_wiring import LiveProviderHttp
     from windbreak.scheduler.results import ResultsRead
 
@@ -2554,12 +2552,10 @@ def _run_read_results(args: argparse.Namespace) -> int:
     return 0
 
 
-def _notebook_ai(
-    config: WindbreakConfig,
-) -> tuple[ForecastProvider, Researcher] | None:
-    """Pick the one AI model ``windbreak forecast`` uses, for both its jobs.
+def _notebook_ai(config: WindbreakConfig) -> NotebookAi | None:
+    """Pick the one AI model ``windbreak forecast`` uses, for all its jobs.
 
-    The same model searches the web and then answers, so
+    The same model searches the web, argues the other side and then answers, so
     ``forecast.research.model`` isn't read here: one key does everything.
 
     The first ``forecast.vote_ensemble`` member whose key is exported, so either
@@ -2571,14 +2567,16 @@ def _notebook_ai(
         config: The loaded configuration.
 
     Returns:
-        The model as the one that answers and as the one that searches, both
-        priced and retried as configured, or ``None`` when no member has a key.
+        The model in each of its jobs, priced and retried as configured, or
+        ``None`` when no member has a key.
 
     Raises:
         ValueError: If a member names a provider that can't be reached live.
     """
+    from windbreak.scheduler.notebook import NotebookAi
     from windbreak.scheduler.provider_wiring import (
         LiveProviderHttp,
+        build_challenger,
         build_live_llm_transport,
         build_provider_factory,
         build_researcher,
@@ -2610,9 +2608,10 @@ def _notebook_ai(
             only,
             LiveProviderHttp(llm={member.provider: http}, research=None, fetch=None),
         )
-        return (
-            build_provider_factory(only, live=True)(transport, member),
-            build_researcher(only, research_http),
+        return NotebookAi(
+            researcher=build_researcher(only, research_http),
+            challenger=build_challenger(only, research_http),
+            provider=build_provider_factory(only, live=True)(transport, member),
         )
     return None
 
@@ -2655,7 +2654,10 @@ def _run_forecast(args: argparse.Namespace) -> int:
     """
     from datetime import UTC, datetime
 
-    from windbreak.forecast.budget import FULL_PIPELINE_RESEARCH_COST_MICROS
+    from windbreak.forecast.budget import (
+        CHALLENGE_COST_MICROS,
+        FULL_PIPELINE_RESEARCH_COST_MICROS,
+    )
     from windbreak.reports.notebook import open_notebook
     from windbreak.scheduler.notebook import MarketUnreadableError, NotebookDeps
     from windbreak.scheduler.research_budget import build_research_budget
@@ -2667,17 +2669,16 @@ def _run_forecast(args: argparse.Namespace) -> int:
     try:
         notebook = open_notebook(args.report_dir)
         _record_results_if_possible(config, store)
-        provider, researcher = _notebook_ai(config) or (None, None)
         deps = NotebookDeps(
             market_data=_notebook_market_data(config),
             store=store,
             budget=build_research_budget(store, config),
-            provider=provider,
-            researcher=researcher,
+            ai=_notebook_ai(config),
             research_tools=_notebook_research_tools(config, args.ledger_path),
             clock=lambda: datetime.now(UTC),
             answer_may_cost_micros=(
                 FULL_PIPELINE_RESEARCH_COST_MICROS
+                + CHALLENGE_COST_MICROS
                 + config.forecast.provider_transport.retry.max_cost_micros
             ),
             price_weight_ppm=config.forecast.shrink_to_market_lambda_ppm,

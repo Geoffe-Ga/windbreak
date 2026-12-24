@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import dataclasses
 
-from tests.scheduler.conftest import proven_idle_hour
+from tests.scheduler.conftest import proven_idle_hour, untouched_pocket
 from windbreak.config.schema import (
     CapitalConfig,
     CorrelationConfig,
@@ -38,7 +38,7 @@ from windbreak.numeric import (
 from windbreak.riskkernel.checks import DEFAULT_CHECKS, OrderIntent
 from windbreak.riskkernel.context import ExchangeTradingStatus
 from windbreak.scheduler.exposure import HeldMarket, project_exposure
-from windbreak.scheduler.loop import EquityCurve, build_evaluation_context
+from windbreak.scheduler.loop import build_evaluation_context
 from windbreak.selector.correlation import BUCKET_WEATHER
 
 #: The offset-aware instant every declared tag below carries.
@@ -168,10 +168,7 @@ def _verdict(peer_micros: int) -> str | None:
         open_position=None,
         equity_start_of_day=MoneyMicros(_EQUITY_MICROS),
         realized_loss_today=MoneyMicros(0),
-        equity_curve=EquityCurve(
-            high_water_mark=MoneyMicros(_EQUITY_MICROS),
-            latest=MoneyMicros(_EQUITY_MICROS),
-        ),
+        pocket=untouched_pocket(_EQUITY_MICROS),
         visible_depth=ContractCentis(1_000_000),
         exposure=projection,
         notional_today=MoneyMicros(0),
@@ -286,10 +283,7 @@ class TestUnprovableExposureFailsClosed:
             open_position=None,
             equity_start_of_day=MoneyMicros(_EQUITY_MICROS),
             realized_loss_today=MoneyMicros(0),
-            equity_curve=EquityCurve(
-                high_water_mark=MoneyMicros(_EQUITY_MICROS),
-                latest=MoneyMicros(_EQUITY_MICROS),
-            ),
+            pocket=untouched_pocket(_EQUITY_MICROS),
             visible_depth=ContractCentis(1_000_000),
             exposure=projection,
             notional_today=MoneyMicros(0),
@@ -324,10 +318,7 @@ class TestUnprovableExposureFailsClosed:
             open_position=None,
             equity_start_of_day=MoneyMicros(_EQUITY_MICROS),
             realized_loss_today=MoneyMicros(0),
-            equity_curve=EquityCurve(
-                high_water_mark=MoneyMicros(_EQUITY_MICROS),
-                latest=MoneyMicros(_EQUITY_MICROS),
-            ),
+            pocket=untouched_pocket(_EQUITY_MICROS),
             visible_depth=ContractCentis(1_000_000),
             exposure=projection,
             notional_today=MoneyMicros(0),

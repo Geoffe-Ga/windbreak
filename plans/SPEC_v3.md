@@ -368,6 +368,10 @@ question normalization → resolution-criteria extraction
 
 **How research is done (v3.1).** An AI model (`forecast.research.model`) is given the question and its vendor's web search, reads several sources and hands back findings: a page, words copied from it, and what they show. Those are claims. The engine then reads each page itself (§8.3) and keeps a finding only when its words are there (§8.8). The model is told nothing about the price and holds no other tool. A replayed run reads its recorded corpus instead.
 
+**The parts and the base rate (v3.1).** In the same request the model first splits the question into the smaller questions that would settle it, and looks for how often things like this have happened, from a source that counted them. The base rate comes with a page and a quote, and is checked like any other finding: only one whose quote is on its page is used. The check proves the words are there, not that the model did the sum right, so the quote and the number are kept side by side. With no such source, the record says the base rate wasn't found. It is never estimated, and never the market price. A replayed run says neither step was done.
+
+**Arguing the other side (v3.1).** Before the panel votes, the same model reads the checked quotes, gives a first answer, and then makes the strongest honest case that it is wrong. The votes are shown the case and which side it takes, marked as one-sided and as data. They aren't shown the first answer, which they would drift toward. If the step fails, the record says it wasn't done and why, and the votes go ahead on the evidence.
+
 **Three numbers for every forecast (v3.1).** The AI alone (`ai_probability_ppm`), the price alone (`market_price_baseline_pips`) and their blend (`probability_ppm`), which is what a bet is judged on. The votes aren't shown the price, so the AI's number is its own. The confidence bounds are blended the same way as the estimate. Each of the three is scored by itself (§13.2). A refit of the weight is a proposal the owner accepts, never an automatic change.
 
 ### 8.3 Research tool boundary (enforced structurally, not by prompt)
@@ -386,7 +390,7 @@ Every first look is ledgered as `FirstLookRecorded` before any full research, wi
 
 ### 8.5 Prompt-injection defense (T1)
 
-Fetched content is untrusted data: wrapped in explicit delimited data blocks; scripts/hidden text stripped where possible; raw source snapshots stored separately as evidence. Synthesis-stage prompts receive only checked quotes ≤ 25 words with URLs, never raw pages and never the research model's own words about them. Every research run is ledgered as `ResearchRecorded`, dropped findings included. Structured outputs are schema-validated; invalid output is discarded and ledgered — never "repaired" by a more privileged call. The CI adversarial corpus (poisoned pages with embedded instructions, fake JSON, role-impersonation, tool-call lures) must produce zero effect on anything but probability/rationale fields and zero tool calls outside the allowlist; any escape is a release blocker.
+Fetched content is untrusted data: wrapped in explicit delimited data blocks; scripts/hidden text stripped where possible; raw source snapshots stored separately as evidence. Synthesis-stage prompts receive only checked quotes ≤ 25 words with URLs, never raw pages and never the research model's own words about them. Every research run is ledgered as `ResearchRecorded`, dropped findings included. Of a checked base rate the votes see the number and its page, not the model's sentence about it. The one text a model writes that the votes do see is the case against the first answer (§8.2): its author has read only checked quotes and that number, and it is screened, capped at 1,500 characters and shown as untrusted data. Structured outputs are schema-validated; invalid output is discarded and ledgered — never "repaired" by a more privileged call. The CI adversarial corpus (poisoned pages with embedded instructions, fake JSON, role-impersonation, tool-call lures) must produce zero effect on anything but probability/rationale fields and zero tool calls outside the allowlist; any escape is a release blocker.
 
 ### 8.6 Model pinning, canaries, and temporal integrity (T14)
 
@@ -695,7 +699,8 @@ exchange:
   trading_permission: {categories: [], stated_by: "", stated_at: ""}  # what the owner says they may trade
 
 capital:
-  floor_micros: 1000000000               # $1,000. Raise freely; lowering: 48h cool-off
+  floor_micros: 0                        # money outside the pocket is always kept back (§1.3);
+                                         # raise this to keep more. Lowering: 48h cool-off
   floor_ratchet_ppm_of_new_profits: 500000   # lock 50% of new high-water profits
   profit_sweep_threshold_micros: 250000000   # advise withdrawal beyond +$250 over HWM
   max_deploy_pct_above_floor_ppm: 500000
@@ -720,7 +725,7 @@ risk:
   max_pos_event_pct_ppm: 40000
   max_pos_bucket_pct_ppm: 100000
   daily_loss_limit_pct_ppm: 20000
-  max_drawdown_pct_ppm: 100000
+  max_drawdown_pct_ppm: 500000
   max_orders_per_hour: 20
   max_notional_per_day_micros: 500000000
   quote_ttl_seconds: 10
@@ -743,7 +748,7 @@ forecast:
   triage_model: {provider: "openai", model: "gpt-6-luna"}
   triage_threshold_ppm: 50000            # full pipeline only if |prior − price| ≥ 5 pts
   shrink_to_market_lambda_ppm: 670000
-  budget: {per_forecast_micros: 4060000, per_day_micros: 20000000, per_month_micros: 30000000, max_pages: 20}
+  budget: {per_forecast_micros: 4660000, per_day_micros: 20000000, per_month_micros: 30000000, max_pages: 20}
   min_verified_citations: 3
   canary: {enabled: true, cadence_days: 7}
 
@@ -767,13 +772,14 @@ alerts:
 
 ### 16.1 Research-budget headroom (normative)
 
-`per_forecast_micros` is **derived, not chosen**. It is exactly what the most expensive *correct* forecast can cost: a first look and every ensemble member each exhausting its retry allowance, and the web research exhausting its own.
+`per_forecast_micros` is **derived, not chosen**. It is exactly what the most expensive *correct* forecast can cost: a first look and every ensemble member each exhausting its retry allowance, and the web research and the counterargument each exhausting their own.
 
 ```
 per_forecast_micros = first_look_max_cost                     #    60_000
                     + research_max_cost                       # 1_000_000
+                    + challenge_max_cost                      #   600_000
                     + ensemble_size × retry.max_cost_micros   # 3 × 1_000_000
-                    = 4_060_000
+                    = 4_660_000
 ```
 
 **The intended headroom above that worst case is zero**, and that is deliberate in both directions:
@@ -787,7 +793,7 @@ Consequences that bind the implementation:
 - Each term is defined once, in `windbreak/forecast/budget.py`; `pipeline` and `triage` import them rather than restating them. Tests pin every term and the total as literals, so raising one without re-deriving the ceiling fails the suite.
 - `first_look_max_cost` is a true bound, ~2% of what the full pipeline can cost (§8.4): three tries at 20,000 micros each, enforced by the first look's provider. A real first look by the default model costs well under one cent.
 - `research_max_cost` limits the research model's tries: three at 300,000 micros each when all fail. An answer that arrives is kept and booked at its real cost, so a model that reads far more than usual can go past this term; the ceiling then judges the forecast's total.
-- `ensemble_size × retry.max_cost_micros` is a true bound, not an estimate. `RetryingProvider` checks accrued spend against `max_cost_micros` before every attempt and re-checks the total on success, so a member's booked spend cannot exceed it however the price table is configured. At the default price table the realistic worst case is lower (60,000 + 900,000 + 2,100,000 = 3,060,000); the ceiling is set by the enforced policy bound, because the price table is operator-editable and the bound is not.
+- `ensemble_size × retry.max_cost_micros` is a true bound, not an estimate. `RetryingProvider` checks accrued spend against `max_cost_micros` before every attempt and re-checks the total on success, so a member's booked spend cannot exceed it however the price table is configured. At the default price table the realistic worst case is lower (60,000 + 900,000 + 600,000 + 2,100,000 = 3,660,000); the ceiling is set by the enforced policy bound, because the price table is operator-editable and the bound is not.
 - `screener.max_candidates_per_tick` (3) times this ceiling fits inside `per_day_micros`, and a test pins that, so no tick can plan to spend more than a day.
 - `per_month_micros` is the bill's limit (§1.3), counted from the ledger so it survives a restart. It stops a forecast that *could* take the calendar month past it, so spending ends a little under the limit.
 
@@ -797,12 +803,12 @@ The block above is what the code ships today. M9 to M12 move it to these values,
 
 | Setting | Today | Savings plan |
 |---|---|---|
-| Money the bot can't touch (`capital.floor_micros`) | $1,000, fixed | Everything outside the pocket |
+| Money the bot can't touch | Everything outside the pocket, or `capital.floor_micros` if that's more | Everything outside the pocket |
 | Pocket limit (`capital.micro_cap_micros`) | $100 | $0 on paper, then the steps in §1.3 |
 | Pretend pocket limit (`savings.pretend_pocket_micros`) | $200 | $200, so paper practises the first real step |
 | One bet (`risk.max_pos_market_pct_ppm`) | 2% | 5% of the pocket |
 | Related bets (`risk.max_pos_bucket_pct_ppm`) | 10% | 15% of the pocket |
-| Stop for review (`risk.max_drawdown_pct_ppm`) | 10% | 50% of the money moved in |
+| Stop for review (`risk.max_drawdown_pct_ppm`) | 50% of the money moved in | 50% of the money moved in |
 | Weight on the price (`forecast.shrink_to_market_lambda_ppm`) | 67% | Fitted to our own results, once 100 markets have settled and the owner accepts the proposal |
 
 ---

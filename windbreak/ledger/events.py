@@ -389,7 +389,7 @@ class DemotionTriggerFired(Event):
 class KillEngaged(Event):
     """Records that the Risk Kernel kill switch engaged (issue #35).
 
-    The single announcement event every kill emits, whichever of the four
+    The single announcement event every kill emits, whichever of the five
     triggers fired it. It never carries a sell/close/submit/dump action: a kill
     only halts and cancels, never trades (SPEC position-hold invariant).
 
@@ -776,6 +776,37 @@ class WarChestAccounted(Event):
                 "kind": self.kind,
                 "amount_delta_micros": self.amount_delta_micros,
                 "on": self.on,
+            },
+        )
+
+
+@dataclass(frozen=True)
+class PocketRestarted(Event):
+    """Records what was left in the pocket when the owner lifted its stop.
+
+    The pocket's losses are counted from here on (issue #666).
+
+    Attributes:
+        kill_sequence: The stop that was lifted.
+        value_micros: What the pocket was worth, in micros.
+        moved_in_micros: What had been moved into it by then, in micros.
+    """
+
+    kill_sequence: int
+    value_micros: int
+    moved_in_micros: int
+    event_type: str = field(init=False)
+    payload_schema_version: int = field(init=False)
+    payload: dict[str, object] = field(init=False)
+
+    def __post_init__(self) -> None:
+        """Assemble the payload and derive the base ``Event`` fields."""
+        _derive_typed_event(
+            self,
+            {
+                "kill_sequence": self.kill_sequence,
+                "value_micros": self.value_micros,
+                "moved_in_micros": self.moved_in_micros,
             },
         )
 
@@ -1856,6 +1887,10 @@ class ResearchRecorded(Event):
         findings: One mapping per finding with its ``outcome``, ``url``,
             ``quote`` and ``statement``. Only one whose outcome is ``"checked"``
             had its quote found on its page.
+        parts: The smaller questions the model split this one into (issue #652).
+        base_rate: How often things like this happen: ``rate_ppm``, what was
+            counted (``reference``), its ``url`` and ``quote``, and an ``outcome``
+            that is ``"checked"`` only when the quote was found on its page.
     """
 
     forecast_id: str
@@ -1865,6 +1900,8 @@ class ResearchRecorded(Event):
     cost_micros: int
     failure_code: str
     findings: tuple[Mapping[str, str], ...]
+    parts: tuple[str, ...]
+    base_rate: Mapping[str, object]
     event_type: str = field(init=False)
     payload_schema_version: int = field(init=False)
     payload: dict[str, object] = field(init=False)
@@ -1879,6 +1916,8 @@ class ResearchRecorded(Event):
             "cost_micros": self.cost_micros,
             "failure_code": self.failure_code,
             "findings": [dict(finding) for finding in self.findings],
+            "parts": list(self.parts),
+            "base_rate": dict(self.base_rate),
         }
         _derive_typed_event(self, payload)
 
@@ -1912,6 +1951,84 @@ def research_recorded(
         cost_micros=cast("int", payload["cost_micros"]),
         failure_code=cast("str", payload["failure_code"]),
         findings=tuple(cast("list[Mapping[str, str]]", payload["findings"])),
+        parts=tuple(cast("list[str]", payload["parts"])),
+        base_rate=cast("Mapping[str, object]", payload["base_rate"]),
+    )
+
+
+@dataclass(frozen=True)
+class CounterargumentRecorded(Event):
+    """Records an AI model's case against the first answer (issue #653).
+
+    Written once per try, done or not, so a forecast that went ahead without one
+    says so.
+
+    Attributes:
+        forecast_id: The forecast it was for, or ``""`` when it ended in none.
+        market_ticker: The market argued about.
+        first_answer_ppm: The answer argued against, or ``None`` when the step
+            wasn't done.
+        case: The argument the votes were shown, or ``""`` likewise.
+        cost_micros: What it cost, in micros. Already part of the forecast's own
+            ``research_cost_micros``.
+        failure_code: Why it wasn't done, or ``""``.
+        model_version: The model that was asked.
+    """
+
+    forecast_id: str
+    market_ticker: str
+    first_answer_ppm: int | None
+    case: str
+    cost_micros: int
+    failure_code: str
+    model_version: str
+    event_type: str = field(init=False)
+    payload_schema_version: int = field(init=False)
+    payload: dict[str, object] = field(init=False)
+
+    def __post_init__(self) -> None:
+        """Assemble the payload and derive the base ``Event`` fields."""
+        payload: dict[str, object] = {
+            "forecast_id": self.forecast_id,
+            "market_ticker": self.market_ticker,
+            "first_answer_ppm": self.first_answer_ppm,
+            "case": self.case,
+            "cost_micros": self.cost_micros,
+            "failure_code": self.failure_code,
+            "model_version": self.model_version,
+        }
+        _derive_typed_event(self, payload)
+
+
+def counterargument_recorded(
+    payload: Mapping[str, object],
+    *,
+    component: str,
+    forecast_id: str,
+    market_ticker: str,
+) -> CounterargumentRecorded:
+    """Build the row for one counterargument from what the engine reported.
+
+    Args:
+        payload: The engine's own account of the step, as
+            :meth:`windbreak.forecast.challenge.Counterargument.to_payload`
+            writes it.
+        component: The component recording it (keyword-only).
+        forecast_id: The forecast it was for, or ``""`` (keyword-only).
+        market_ticker: The market argued about (keyword-only).
+
+    Returns:
+        The event to append.
+    """
+    return CounterargumentRecorded(
+        component=component,
+        forecast_id=forecast_id,
+        market_ticker=market_ticker,
+        first_answer_ppm=cast("int | None", payload["first_answer_ppm"]),
+        case=cast("str", payload["case"]),
+        cost_micros=cast("int", payload["cost_micros"]),
+        failure_code=cast("str", payload["failure_code"]),
+        model_version=cast("str", payload["model_version"]),
     )
 
 
@@ -1990,6 +2107,7 @@ EVENT_TYPES: dict[str, type[Event]] = {
     "CashMovementAccounted": CashMovementAccounted,
     "SettlementAccounted": SettlementAccounted,
     "WarChestAccounted": WarChestAccounted,
+    "PocketRestarted": PocketRestarted,
     "SubmissionRefused": SubmissionRefused,
     "ReduceOnlyRefused": ReduceOnlyRefused,
     "ReduceOnlyViolation": ReduceOnlyViolation,
@@ -2015,6 +2133,7 @@ EVENT_TYPES: dict[str, type[Event]] = {
     "ResearchBudgetHalted": ResearchBudgetHalted,
     "FirstLookRecorded": FirstLookRecorded,
     "ResearchRecorded": ResearchRecorded,
+    "CounterargumentRecorded": CounterargumentRecorded,
     "ExchangeStatusObserved": ExchangeStatusObserved,
     "PipelineHeartbeatRecorded": PipelineHeartbeatRecorded,
 }

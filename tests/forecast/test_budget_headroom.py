@@ -51,6 +51,7 @@ from windbreak.config.schema import (
 )
 from windbreak.forecast.budget import (
     BUDGET_FORECAST_EXCEEDED_EVENT,
+    CHALLENGE_COST_MICROS,
     DEFAULT_PER_FORECAST_BUDGET_MICROS,
     DEFAULT_PER_MEMBER_VOTE_CEILING_MICROS,
     DEFAULT_PER_MONTH_BUDGET_MICROS,
@@ -77,6 +78,7 @@ _TICKER = "MKT-HEADROOM"
 #: everything charged *after* the Stage-0 prior on a PROCEED-path run.
 _POST_TRIAGE_WORST_CASE_MICROS = (
     FULL_PIPELINE_RESEARCH_COST_MICROS
+    + CHALLENGE_COST_MICROS
     + DEFAULT_VOTE_ENSEMBLE_SIZE * DEFAULT_PER_MEMBER_VOTE_CEILING_MICROS
 )
 
@@ -85,7 +87,7 @@ _POST_TRIAGE_WORST_CASE_MICROS = (
 
 
 def test_the_per_forecast_ceiling_equals_its_documented_worst_case() -> None:
-    """The ceiling is the exact sum of the four terms SPEC S16 names.
+    """The ceiling is the exact sum of the terms SPEC S16 names.
 
     Pinned as literals rather than recomputed from the module's own constants:
     a recomputation would agree with any edit and so could never fail, which is
@@ -93,9 +95,10 @@ def test_the_per_forecast_ceiling_equals_its_documented_worst_case() -> None:
     """
     assert STAGE0_PRIOR_COST_MICROS == 60_000
     assert FULL_PIPELINE_RESEARCH_COST_MICROS == 1_000_000
+    assert CHALLENGE_COST_MICROS == 600_000
     assert DEFAULT_VOTE_ENSEMBLE_SIZE == 3
     assert DEFAULT_PER_MEMBER_VOTE_CEILING_MICROS == 1_000_000
-    assert DEFAULT_PER_FORECAST_BUDGET_MICROS == 4_060_000
+    assert DEFAULT_PER_FORECAST_BUDGET_MICROS == 4_660_000
 
 
 def test_the_ceiling_is_the_sum_of_its_terms_and_not_merely_a_larger_number() -> None:

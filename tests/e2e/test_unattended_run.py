@@ -16,10 +16,10 @@ Epic #465's whole diagnosis is that no test in the suite crossed a process
 boundary, so every property that is only true *across a restart* was
 demonstrated in-process or not at all. Three fixes landed on exactly those
 properties -- #442 (a durable per-UTC-day research ceiling), #441 (the kill
-switch wired into the PAPER loop), #513/#514 (the day's realized loss and the
-equity high-water mark folded into the risk context) -- and each was proved at
-its own seam. This module is the outside view: the same properties, through the
-shipped entry point, observed from a second process, on durable evidence alone.
+switch wired into the PAPER loop), #513 (the day's realized loss folded into the
+risk context) -- and each was proved at its own seam. This module is the outside
+view: the same properties, through the shipped entry point, observed from a
+second process, on durable evidence alone.
 
 WHY THIS IS ONLY NOW POSSIBLE
 -----------------------------
@@ -229,15 +229,12 @@ CONFIGURED_SINK_DELIVERIES = [
 #: The severity :data:`windbreak.alerts.registry.AlertType.HALT_KILL` carries.
 HALT_KILL_SEVERITY = "critical"
 
-#: The two SPEC S10.3 checks that fail closed on the first tick of a *fresh*
-#: ledger, because neither the day's opening equity nor the equity high-water
-#: mark exists until that tick's own ``EquitySampled`` row does. A restarted run
-#: reads both back off the ledger (#513, #514), so its first tick does not carry
-#: these -- which is what makes them the discriminator this module uses.
-FRESH_LEDGER_VETO_REASONS = [
-    "daily loss limit reached",
-    "trailing drawdown limit reached",
-]
+#: The SPEC S10.3 check that fails closed on the first tick of a *fresh* ledger,
+#: because the day's opening equity doesn't exist until that tick's own
+#: ``EquitySampled`` row does. A restarted run reads it back off the ledger
+#: (#513), so its first tick does not carry this -- which is what makes it the
+#: discriminator this module uses.
+FRESH_LEDGER_VETO_REASONS = ["daily loss limit reached"]
 
 #: How many of the seven beats
 #: :func:`test_a_kill_survives_a_restart_that_lost_its_state_directory` runs are
@@ -278,7 +275,7 @@ PIPELINE_COMPONENT = "pipeline"
 def _opening_equity_micros() -> int:
     """Return the committed fixture's opening account equity, in micros.
 
-    Read out of the fixture rather than transcribed, so the high-water-mark
+    Read out of the fixture rather than transcribed, so the equity
     assertion below is an identity against its source.
 
     Returns:
@@ -665,26 +662,24 @@ def test_a_restart_on_the_same_ledger_resumes_instead_of_starting_over(
 ) -> None:
     """A hard-killed run restarts onto its own ledger and picks up where it was.
 
-    Issue #473's items 1 and 5, and the outside view of #513/#514. Phase one is
+    Issue #473's items 1 and 5, and the outside view of #513. Phase one is
     ended with ``SIGKILL`` to its whole process group -- a crash, not a
     shutdown -- and phase two is a *new process* on the same ledger path.
 
     **What proves resumption is a decision, not a row count.** On the first tick
-    of a fresh ledger the day's opening equity and the equity high-water mark do
-    not exist yet, so ``daily_loss_limit`` and ``trailing_drawdown`` both fail
-    closed and that tick's one intent is vetoed for exactly those two reasons.
-    Both terms are folded back out of the ledger's own ``EquitySampled`` rows, so
-    a run restarting onto a populated ledger has them on its *first* tick and
-    approves. The control run is what makes that comparison honest: the same
-    command line, the same committed fixtures, one beat, a ledger of its own --
+    of a fresh ledger the day's opening equity doesn't exist yet, so
+    ``daily_loss_limit`` fails closed and that tick's one intent is vetoed for
+    exactly that reason. It is folded back out of the ledger's own
+    ``EquitySampled`` rows, so a run restarting onto a populated ledger has it on
+    its *first* tick and approves. The control run is what makes that comparison
+    honest: the same command line, the same committed fixtures, one beat, a
+    ledger of its own --
     and it vetoes. Without it, "the restart approved" would be
     indistinguishable from "any first beat approves".
 
-    Those two veto reasons are exactly the checks #513 and #514 repaired --
-    ``daily_loss_limit`` reads the realized-loss baseline, ``trailing_drawdown``
-    reads the equity high-water mark -- so the comparison is a statement about
-    both, made through the kernel's own decision rather than through a number
-    this test recomputed.
+    That veto reason is the check #513 repaired, so the comparison is a statement
+    about its baseline, made through the kernel's own decision rather than
+    through a number this test recomputed.
 
     **What is deliberately not asserted, and why.** The equity *magnitude* is
     not durable and must not be treated as though it were: ``PaperExchange``

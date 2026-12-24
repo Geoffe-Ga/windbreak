@@ -59,9 +59,21 @@ _RESEARCH_REPLIES = {
     research_replies.OPENAI_URL: research_replies.openai_reply,
 }
 
+#: The same model's case against its first answer, by where it is asked.
+_CASE_REPLIES = {
+    "https://api.anthropic.com/v1/messages": research_replies.anthropic_text(
+        research_replies.CASE_REPLY
+    ),
+    "https://api.openai.com/v1/chat/completions": research_replies.openai_text(
+        research_replies.CASE_REPLY
+    ),
+}
+
 #: One market's research: 20,000 tokens in and 1,000 out at the default models'
 #: $2 and $10 a million, and two searches at a cent.
 _RESEARCH_MICROS = 40_000 + 10_000 + 20_000
+#: The case against the first answer: 500 tokens in and 200 out.
+_CASE_MICROS = 3_000
 #: Its answer: 500 tokens in and 2,000 out at the same prices.
 _ANSWER_MICROS = 21_000
 
@@ -92,9 +104,11 @@ class _Wire:
         """Start with a healthy venue and healthy AI vendors."""
         self.ai_requests: list[dict[str, Any]] = []
         self.research_requests: list[dict[str, Any]] = []
+        self.case_requests: list[dict[str, Any]] = []
         self.venue_hosts: set[str] = set()
         self.ai_status = 200
         self.findings: list[dict[str, str]] = [research_replies.finding()]
+        self.base_rate: Mapping[str, object] | None = None
         self.listings: tuple[Listing, ...] | None = None
         self.web = _Web()
 
@@ -141,15 +155,21 @@ class _Wire:
             The recorded reply, or an error with the scripted status.
         """
         body = json.loads(data)
-        researching = "tools" in body
-        (self.research_requests if researching else self.ai_requests).append(
+        if "tools" in body:
+            asked, reply = (
+                self.research_requests,
+                _RESEARCH_REPLIES[url](self.findings, base_rate=self.base_rate),
+            )
+        elif research_replies.CASE_REQUEST_OPENING in str(body):
+            asked, reply = self.case_requests, _CASE_REPLIES[url]
+        else:
+            asked, reply = self.ai_requests, _AI_REPLIES[url]
+        asked.append(
             {"method": method, "url": url, "headers": dict(headers), "body": body}
         )
         if self.ai_status != 200:
             return _Reply(self.ai_status, {"error": "no"})
-        if researching:
-            return _Reply(200, _RESEARCH_REPLIES[url](self.findings))
-        return _Reply(200, _AI_REPLIES[url])
+        return _Reply(200, reply)
 
 
 class _Page:
@@ -309,7 +329,9 @@ def test_the_whole_path_ends_in_a_note(
     assert created["ai_probability_ppm"] == 620_000
     assert created["probability_ppm"] == 573_100
     assert created["market_price_baseline_pips"] == 5_500
-    assert created["research_cost_micros"] == _RESEARCH_MICROS + _ANSWER_MICROS
+    assert created["research_cost_micros"] == (
+        _RESEARCH_MICROS + _CASE_MICROS + _ANSWER_MICROS
+    )
 
 
 @pytest.mark.parametrize(
@@ -344,6 +366,46 @@ def test_the_same_model_researches_first_with_its_one_key(
     [created] = _rows(tmp_path, "ForecastCreated")
     assert research["forecast_id"] == created["forecast_id"]
     assert research_replies.NEWS_QUOTE in str(research["findings"])
+
+
+def test_the_stored_record_shows_the_base_rate_its_source_and_the_parts(
+    wire: _Wire, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #652's first criterion, through the command the owner runs."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", _ANTHROPIC_CANARY)
+    wire.base_rate = research_replies.BASE_RATE
+
+    assert _run(tmp_path) == 0
+
+    [row] = _rows(tmp_path, "ResearchRecorded")
+    assert row["parts"] == list(research_replies.PARTS)
+    assert row["base_rate"] == {
+        "outcome": "checked",
+        "rate_ppm": 250_000,
+        "reference": "The bank cut at a meeting",
+        "url": research_replies.NEWS_URL,
+        "quote": research_replies.COUNT_QUOTE,
+    }
+    assert "25%, going by the quote from" in str(wire.ai_requests[0]["body"])
+
+
+def test_the_model_argues_against_itself_before_it_answers(
+    wire: _Wire, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its answer is given with the other side in view, and both are recorded."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", _ANTHROPIC_CANARY)
+
+    assert _run(tmp_path) == 0
+
+    [argued] = wire.case_requests
+    assert research_replies.NEWS_QUOTE in str(argued["body"])
+    assert research_replies.CASE in str(wire.ai_requests[0]["body"])
+    [row] = _rows(tmp_path, "CounterargumentRecorded")
+    [created] = _rows(tmp_path, "ForecastCreated")
+    assert (row["case"], row["forecast_id"]) == (
+        research_replies.CASE,
+        created["forecast_id"],
+    )
 
 
 def test_a_quote_nobody_can_find_buys_no_forecast(
@@ -420,7 +482,7 @@ def test_a_full_month_stops_the_ai_and_the_note_says_so(
     monkeypatch.setenv("ANTHROPIC_API_KEY", _ANTHROPIC_CANARY)
     config = tmp_path / "windbreak.yaml"
     config.write_text(
-        "forecast:\n  budget: {per_month_micros: 2090999}\n", encoding="utf-8"
+        "forecast:\n  budget: {per_month_micros: 2693999}\n", encoding="utf-8"
     )
 
     assert _run(tmp_path, "--config", str(config)) == 0
@@ -428,7 +490,7 @@ def test_a_full_month_stops_the_ai_and_the_note_says_so(
     assert _run(tmp_path, "--config", str(config)) == 0
 
     assert "AI 62%" in first.out
-    assert "AI spending this month: 91000 of 2090999 micros" in first.err
+    assert "AI spending this month: 94000 of 2693999 micros" in first.err
     assert capsys.readouterr().out == (
         "Will the Fed cut rates in March? No forecast: this month's AI spending "
         "limit is reached.\n"

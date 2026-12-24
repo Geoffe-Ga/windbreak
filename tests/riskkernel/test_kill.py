@@ -353,18 +353,19 @@ def _build_switch(
     return switch, effective_writer, mode_machine, alert_sink
 
 
-# --- KillTrigger: the four named trigger sources --------------------------------
+# --- KillTrigger: the five named trigger sources --------------------------------
 
 
-def test_kill_trigger_has_exactly_the_four_named_sources() -> None:
-    """`KillTrigger` has exactly CLI/KILL_FILE/DASHBOARD/AUTO_RECONCILIATION."""
+def test_kill_trigger_has_exactly_the_five_named_sources() -> None:
+    """Nothing else can engage the switch."""
     assert {member.name for member in KillTrigger} == {
         "CLI",
         "KILL_FILE",
         "DASHBOARD",
         "AUTO_RECONCILIATION",
+        "POCKET_STOP",
     }
-    assert len(KillTrigger) == 4
+    assert len(KillTrigger) == 5
 
 
 # --- New ledger events: KillEngaged / CancelAllDirective / KillReArmed ----------
@@ -1995,3 +1996,11 @@ def test_replay_recovers_kill_state_with_and_without_the_alert_row() -> None:
     assert kill_state_in(modern_history) == ReplayedKillState(
         last_kill_sequence=_RESTORED_KILL_SEQUENCE, killed=True
     )
+
+
+def test_a_stop_with_no_switch_wired_is_loud() -> None:
+    """A stop that can't be made to stick must not look like one that was."""
+    kernel = RiskKernel(InMemoryKernelLedgerWriter())
+
+    with pytest.raises(RuntimeError, match="no kill switch is wired"):
+        kernel.engage_kill(KillTrigger.POCKET_STOP)

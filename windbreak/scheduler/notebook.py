@@ -52,6 +52,7 @@ from windbreak.ledger.events import (
     Event,
     ForecastCreated,
     ProviderVoteRecorded,
+    counterargument_recorded,
     research_recorded,
 )
 from windbreak.reports.notebook import AiForecast, NoForecastReason, NotebookEntry
@@ -70,9 +71,11 @@ if TYPE_CHECKING:
     from windbreak.config.schema import ScreenerConfig
     from windbreak.connector.models import NormalizedMarket, OrderBookSnapshot
     from windbreak.forecast.budget import ResearchBudget
+    from windbreak.forecast.challenge import Challenger, Counterargument
     from windbreak.forecast.providers.base import ForecastProvider, ProviderForecast
     from windbreak.forecast.research import Researcher, ResearchResult
     from windbreak.forecast.sandbox import ResearchTools
+    from windbreak.forecast.sanitize import Exhibit
     from windbreak.ledger.store import SqliteLedgerStore
     from windbreak.scheduler.screening import MarketList
 
@@ -158,6 +161,22 @@ class ForecastNotMade(Event):
 
 
 @dataclass(frozen=True, slots=True)
+class NotebookAi:
+    """The one AI model a run uses, in each of its three jobs.
+
+    Attributes:
+        researcher: It searches the web for the question.
+        challenger: It argues against its first answer.
+        provider: It gives the answer that is kept. Priced and retried, like the
+            other two.
+    """
+
+    researcher: Researcher
+    challenger: Challenger
+    provider: ForecastProvider
+
+
+@dataclass(frozen=True, slots=True)
 class NotebookDeps:
     """Everything one look at a market needs.
 
@@ -165,10 +184,8 @@ class NotebookDeps:
         market_data: The venue, narrowed to its public reads.
         store: The ledger every row is appended to.
         budget: The AI spending guard, opened on the ledger's own day so far.
-        provider: The one AI model to ask, already priced and retried, or None
-            when no key for one is set.
+        ai: The one AI model to use, or None when no key for one is set.
         clock: Returns the current time, with a UTC offset.
-        researcher: The AI model that searches the web first.
         research_tools: The sandboxed tools the pages it names are read through.
         answer_may_cost_micros: The most one answer may cost, its research
             included, in micros. The month's limit is kept by not asking once
@@ -179,12 +196,40 @@ class NotebookDeps:
     market_data: MarketReader
     store: SqliteLedgerStore
     budget: ResearchBudget
-    provider: ForecastProvider | None
-    researcher: Researcher | None
+    ai: NotebookAi | None
     research_tools: ResearchTools
     clock: Callable[[], datetime]
     answer_may_cost_micros: int
     price_weight_ppm: int
+
+
+@dataclass(frozen=True, slots=True)
+class _Groundwork:
+    """What is done on a question before the model gives its answer.
+
+    Attributes:
+        research: What was found on the web.
+        counterargument: What came of arguing the other side, or ``None`` before
+            that is tried.
+        budget: What is left for this forecast, its own limit included.
+    """
+
+    research: ResearchResult
+    counterargument: Counterargument | None
+    budget: ResearchBudget
+
+    @property
+    def exhibits(self) -> tuple[Exhibit, ...]:
+        """Return what the model is shown beside the question."""
+        note = None if self.counterargument is None else self.counterargument.note()
+        shown = self.research.exhibits
+        return shown if note is None else (*shown, note)
+
+    @property
+    def cost_micros(self) -> int:
+        """Return what the work cost, in micros."""
+        argued = self.counterargument
+        return self.research.cost_micros + (0 if argued is None else argued.cost_micros)
 
 
 class _NoForecastError(Exception):
@@ -337,7 +382,7 @@ def _forecast(deps: NotebookDeps, market: NormalizedMarket) -> AiForecast:
         _NoForecastError: If any step means no AI model answered.
         MarketUnreadableError: If the market's book can't be read.
     """
-    if deps.provider is None or deps.researcher is None:
+    if deps.ai is None:
         raise _NoForecastError(NoForecastReason.AI_UNAVAILABLE)
     baseline = _price_now(deps, market)
     asked_at = deps.clock()
@@ -349,21 +394,14 @@ def _forecast(deps: NotebookDeps, market: NormalizedMarket) -> AiForecast:
         raise _NoForecastError(NoForecastReason.MONTHLY_SPENDING_LIMIT) from error
     except DailyBudgetExhaustedError as error:
         raise _NoForecastError(NoForecastReason.SPENDING_LIMIT) from error
-    research, budget = _research(deps, deps.researcher, market, asked_at)
-    answer = _ask(
-        replace(deps, budget=budget),
-        deps.provider,
-        market,
-        baseline,
-        asked_at,
-        research,
-    )
+    work = _prepare(deps, deps.ai, market, asked_at)
+    answer = _ask(deps, deps.ai.provider, market, baseline, asked_at, work)
     blend_ppm = shrink_toward_baseline(
         answer.probability_ppm,
         baseline_probability_ppm(baseline),
         deps.price_weight_ppm,
     )
-    _ledger_forecast(deps, market, baseline, answer, blend_ppm, asked_at, research)
+    _ledger_forecast(deps, market, baseline, answer, blend_ppm, asked_at, work)
     return AiForecast(
         probability_ppm=answer.probability_ppm,
         market_price_pips=baseline.price_pips,
@@ -399,67 +437,106 @@ def _price_now(deps: NotebookDeps, market: NormalizedMarket) -> BaselineQuoteSna
     )
 
 
-def _research(
-    deps: NotebookDeps,
-    researcher: Researcher,
-    market: NormalizedMarket,
-    asked_at: datetime,
-) -> tuple[ResearchResult, ResearchBudget]:
-    """Have the web searched for the question, and charge whatever that cost.
+def _prepare(
+    deps: NotebookDeps, ai: NotebookAi, market: NormalizedMarket, asked_at: datetime
+) -> _Groundwork:
+    """Research the question and argue the other side, charging what each costs.
 
     Args:
         deps: The run's dependencies.
-        researcher: The AI model that searches.
-        market: The market to find out about.
+        ai: The model doing the work.
+        market: The market to work on.
         asked_at: When it was asked, which picks the day it is charged to.
 
     Returns:
-        What was found, with at least one checked quote, and the budget for the
-        rest of this forecast, which remembers what the research cost.
+        The evidence, with at least one checked quote, and the case against the
+        first answer, or that it wasn't made.
 
     Raises:
         _NoForecastError: If the model gave no answer, nothing it found could be
-            checked, or the research alone went over what one forecast may cost.
+            checked, or the work went over what one forecast may cost.
     """
-    result = researcher.research(
+    research = ai.researcher.research(
         market,
         tools=deps.research_tools,
         created_at=asked_at,
         max_pages=deps.budget.max_pages,
     )
-    try:
-        budget = deps.budget.charge_stage(
-            result.cost_micros, market_ticker=market.ticker, at=asked_at
-        )
-    except PerForecastBudgetExceededError as error:
-        _ledger_research(deps, market, result, forecast_id="")
-        raise _NoForecastError(NoForecastReason.RESEARCH_TOO_COSTLY) from error
-    if result.abstention_reason is not None:
-        _ledger_research(deps, market, result, forecast_id="")
-        if result.failure_code:
-            raise _NoForecastError(NoForecastReason.AI_NO_ANSWER, result.failure_code)
-        raise _NoForecastError(NoForecastReason.NO_EVIDENCE, result.abstention_reason)
-    return result, budget
+    work = _Groundwork(research, None, deps.budget)
+    work = _charge_step(deps, market, work, research.cost_micros, asked_at)
+    if research.abstention_reason is not None:
+        _ledger_groundwork(deps, market, work, forecast_id="")
+        if research.failure_code:
+            raise _NoForecastError(NoForecastReason.AI_NO_ANSWER, research.failure_code)
+        raise _NoForecastError(NoForecastReason.NO_EVIDENCE, research.abstention_reason)
+    argued = ai.challenger.challenge(
+        market, quotes=research.exhibits, asked_at=asked_at
+    )
+    work = replace(work, counterargument=argued)
+    return _charge_step(deps, market, work, argued.cost_micros, asked_at)
 
 
-def _ledger_research(
+def _charge_step(
     deps: NotebookDeps,
     market: NormalizedMarket,
-    result: ResearchResult,
-    *,
-    forecast_id: str,
-) -> None:
-    """Append what the research found, and what was thrown out.
+    work: _Groundwork,
+    cost_micros: int,
+    asked_at: datetime,
+) -> _Groundwork:
+    """Charge one step before the answer, against this forecast's own limit.
 
     Args:
         deps: The run's dependencies.
-        market: The market researched.
-        result: What came of it.
+        market: The market the money was spent on.
+        work: What has been done, the step included.
+        cost_micros: What the step cost, in micros.
+        asked_at: When it was asked, which picks the day it is charged to.
+
+    Returns:
+        ``work`` with the budget left for the rest of the forecast.
+
+    Raises:
+        _NoForecastError: If the forecast is now over what it may cost, so no
+            answer is bought.
+    """
+    try:
+        budget = work.budget.charge_stage(
+            cost_micros, market_ticker=market.ticker, at=asked_at
+        )
+    except PerForecastBudgetExceededError as error:
+        _ledger_groundwork(deps, market, work, forecast_id="")
+        raise _NoForecastError(NoForecastReason.RESEARCH_TOO_COSTLY) from error
+    return replace(work, budget=budget)
+
+
+def _ledger_groundwork(
+    deps: NotebookDeps,
+    market: NormalizedMarket,
+    work: _Groundwork,
+    *,
+    forecast_id: str,
+) -> None:
+    """Append what was done on the question before the answer.
+
+    Args:
+        deps: The run's dependencies.
+        market: The market worked on.
+        work: What was found, what was thrown out, and what was argued.
         forecast_id: The forecast it fed, or ``""`` for none (keyword-only).
     """
     deps.store.append(
         research_recorded(
-            result.to_payload(),
+            work.research.to_payload(),
+            component=_COMPONENT,
+            forecast_id=forecast_id,
+            market_ticker=market.ticker,
+        )
+    )
+    if work.counterargument is None:
+        return
+    deps.store.append(
+        counterargument_recorded(
+            work.counterargument.to_payload(),
             component=_COMPONENT,
             forecast_id=forecast_id,
             market_ticker=market.ticker,
@@ -473,7 +550,7 @@ def _ask(
     market: NormalizedMarket,
     baseline: BaselineQuoteSnapshot,
     asked_at: datetime,
-    research: ResearchResult,
+    work: _Groundwork,
 ) -> ProviderForecast:
     """Ask the AI model once, and charge whatever that cost.
 
@@ -483,7 +560,8 @@ def _ask(
         market: The market to ask about.
         baseline: The price the question is asked against.
         asked_at: When it was asked, which picks the day it is charged to.
-        research: What was found on the web, whose checked quotes it is shown.
+        work: What it is shown: the checked quotes and the case against the
+            first answer.
 
     Returns:
         The model's usable answer.
@@ -492,22 +570,25 @@ def _ask(
         _NoForecastError: If the call failed or the model declined.
     """
     try:
-        answer = provider.forecast(market, baseline, _VOTE_INDEX, research.quotes)
+        answer = provider.forecast(market, baseline, _VOTE_INDEX, work.exhibits)
     except ProviderVoteError as error:
-        _charge(deps, market, error.cost_micros, asked_at)
-        _ledger_research(deps, market, research, forecast_id="")
+        _charge(work.budget, market, error.cost_micros, asked_at)
+        _ledger_groundwork(deps, market, work, forecast_id="")
         raise _NoForecastError(
             NoForecastReason.AI_NO_ANSWER, error.failure_code
         ) from error
-    _charge(deps, market, answer.cost_micros, asked_at)
+    _charge(work.budget, market, answer.cost_micros, asked_at)
     if answer.abstain:
-        _ledger_research(deps, market, research, forecast_id="")
+        _ledger_groundwork(deps, market, work, forecast_id="")
         raise _NoForecastError(NoForecastReason.AI_DECLINED)
     return answer
 
 
 def _charge(
-    deps: NotebookDeps, market: NormalizedMarket, cost_micros: int, asked_at: datetime
+    budget: ResearchBudget,
+    market: NormalizedMarket,
+    cost_micros: int,
+    asked_at: datetime,
 ) -> None:
     """Count one call's cost against the day.
 
@@ -516,15 +597,13 @@ def _charge(
     forecast wouldn't bring it back.
 
     Args:
-        deps: The run's dependencies.
+        budget: What is left for this forecast.
         market: The market the money was spent on.
         cost_micros: What the call cost, in micros.
         asked_at: When it was asked.
     """
     try:
-        deps.budget.charge_forecast(
-            cost_micros, market_ticker=market.ticker, at=asked_at
-        )
+        budget.charge_forecast(cost_micros, market_ticker=market.ticker, at=asked_at)
     except PerForecastBudgetExceededError:
         return
 
@@ -536,7 +615,7 @@ def _ledger_forecast(
     answer: ProviderForecast,
     blend_ppm: int,
     asked_at: datetime,
-    research: ResearchResult,
+    work: _Groundwork,
 ) -> None:
     """Append the forecast and the model that made it.
 
@@ -547,7 +626,7 @@ def _ledger_forecast(
         answer: The model's answer.
         blend_ppm: That answer blended with the price, in ppm.
         asked_at: When it was asked.
-        research: What it was based on.
+        work: What it was based on.
     """
     identity = [normalize_question(market), baseline.snapshot_id, iso_z(asked_at)]
     forecast_id = hashlib.sha256(
@@ -562,11 +641,11 @@ def _ledger_forecast(
             ai_probability_ppm=answer.probability_ppm,
             eligible_for_live=False,
             abstention_reason=None,
-            research_cost_micros=research.cost_micros + answer.cost_micros,
+            research_cost_micros=work.cost_micros + answer.cost_micros,
             market_price_baseline_pips=baseline.price_pips,
         )
     )
-    _ledger_research(deps, market, research, forecast_id=forecast_id)
+    _ledger_groundwork(deps, market, work, forecast_id=forecast_id)
     deps.store.append(
         ProviderVoteRecorded(
             component=_COMPONENT,

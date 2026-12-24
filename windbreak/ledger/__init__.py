@@ -51,6 +51,7 @@ from windbreak.ledger.events import (
     GENESIS_PREV_HASH,
     AlertEmitted,
     ConfigLoaded,
+    CounterargumentRecorded,
     EquitySampled,
     Event,
     ExchangeStatusObserved,
@@ -74,6 +75,7 @@ from windbreak.ledger.events import (
     SelectorDecisionRecorded,
     SubmissionRefused,
     canonical_json,
+    counterargument_recorded,
     research_recorded,
 )
 from windbreak.ledger.rebuild import rebuild, rebuild_command
@@ -102,6 +104,7 @@ __all__ = [
     "ChainHead",
     "ChainIntegrityError",
     "ConfigLoaded",
+    "CounterargumentRecorded",
     "EquitySampled",
     "Event",
     "ExchangeStatusObserved",
@@ -134,6 +137,7 @@ __all__ = [
     "anchor_head",
     "canonical_json",
     "compute_event_hash",
+    "counterargument_recorded",
     "events_from_records",
     "read_anchors",
     "rebuild",
