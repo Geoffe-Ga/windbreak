@@ -670,6 +670,10 @@ after the AI bill, where the money is, and what was won and lost.
 - **What is still needed** lists the conditions in SPEC §1.3 that aren't met, as
   things stand today. The 30 days with no help are always on it until the program
   can count them (issue #675).
+- **When the account is well ahead** it suggests an amount to move to real savings:
+  `capital.floor_ratchet_ppm_of_new_profits` of the gain, once the gain reaches
+  `capital.profit_sweep_threshold_micros`. Only you can move it. Once you have, the
+  books see the transfer, the run carries on, and the suggestion goes away.
 - Each amount is rounded once, to the cent and against you, so adding up the
   rounded ones by hand can come out a cent apart.
 

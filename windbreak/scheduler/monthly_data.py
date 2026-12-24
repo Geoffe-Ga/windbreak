@@ -2,19 +2,24 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date, timedelta
 from typing import TYPE_CHECKING, Final
 
 from windbreak.reports.books import read_books
 from windbreak.reports.monthly import (
     MonthlyStatement,
+    gain_to_take_out,
     work_out_results,
     worth_in_savings,
 )
 from windbreak.scheduler.weekly_data import bill_between, score_so_far
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from windbreak.config import WindbreakConfig
+    from windbreak.config.schema import CapitalConfig
     from windbreak.ledger.store import LedgerRecord
     from windbreak.reports.books import Entry
 
@@ -71,8 +76,50 @@ def _paid_in(entries: list[Entry], since: date) -> int:
     return sum(
         entry.amount_micros
         for entry in entries
-        if entry.kind in ("moved", "war_chest") and entry.at.date() >= since
+        if entry.kind in ("moved", "war_chest")
+        and entry.at.date() >= since
+        and not _is_taken_out(entry)
     )
+
+
+def _total(entries: Iterable[Entry]) -> int:
+    """Add up some entries, in micros."""
+    return sum(entry.amount_micros for entry in entries)
+
+
+def _is_war_chest(entry: Entry) -> bool:
+    """Say whether an entry is money reaching or leaving the war chest."""
+    return entry.kind == "war_chest"
+
+
+def _is_taken_out(entry: Entry) -> bool:
+    """Say whether an entry is the owner moving money out of the pocket."""
+    return entry.kind == "moved" and entry.amount_micros < 0
+
+
+def _with_nudge(
+    statement: MonthlyStatement, capital: CapitalConfig
+) -> MonthlyStatement:
+    """Add the suggestion to take some of the gain out, if there's enough of it.
+
+    What the owner has taken out already is counted as gain first, so the
+    suggestion goes away once it's followed (issue #691).
+
+    Args:
+        statement: The month's figures.
+        capital: How big a gain has to be, and the share of it to suggest.
+
+    Returns:
+        The statement, with an amount or without.
+    """
+    free = statement.held_micros - statement.waiting_micros - statement.open_cost_micros
+    amount = gain_to_take_out(
+        statement.since_start.before_bill_micros - statement.taken_out_micros,
+        free,
+        enough_micros=capital.profit_sweep_threshold_micros,
+        share_ppm=capital.floor_ratchet_ppm_of_new_profits,
+    )
+    return replace(statement, take_out_micros=amount)
 
 
 def _open_bets(entries: list[Entry]) -> list[Entry]:
@@ -101,8 +148,8 @@ def build_monthly_statement(
         records: The full ledger read, in append order.
         month: Any day of the month wanted.
         today: The day the statement is written.
-        config: The loaded settings, for the savings rate and the owner's word on
-            what they may trade.
+        config: The loaded settings: the savings rate, what counts as a big gain,
+            and the owner's word on what they may trade.
 
     Returns:
         The statement, or ``None`` when no money had come in by the end of it.
@@ -118,16 +165,15 @@ def build_monthly_statement(
         return None
     open_bets = _open_bets(entries)
     last = end - timedelta(days=1)
-    return MonthlyStatement(
+    statement = MonthlyStatement(
         month=first,
         over=end == next_month,
         paid_in_micros=_paid_in(entries, _THE_START),
         paid_in_this_month_micros=_paid_in(entries, first),
-        waiting_micros=sum(
-            entry.amount_micros for entry in entries if entry.kind == "war_chest"
-        ),
+        taken_out_micros=-_total(filter(_is_taken_out, entries)),
+        waiting_micros=_total(filter(_is_war_chest, entries)),
         open_bets=len({entry.market for entry in open_bets}),
-        open_cost_micros=-sum(entry.amount_micros for entry in open_bets),
+        open_cost_micros=-_total(open_bets),
         this_month=work_out_results(
             entries, first, end, bill_micros=bill_between(records, first, last)
         ),
@@ -143,3 +189,4 @@ def build_monthly_statement(
         savings_rate_ppm=config.risk.idle_cash_apr_ppm,
         still_needed=_still_needed(records, config),
     )
+    return _with_nudge(statement, config.capital)

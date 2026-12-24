@@ -29,8 +29,14 @@ if TYPE_CHECKING:
 
     from windbreak.reports.books import Entry
 
+#: Millionths in a whole.
+_PPM: Final = 1_000_000
+
+#: Micros in one dollar.
+_MICROS_PER_DOLLAR: Final = 1_000_000
+
 #: What a year of a rate given in millionths comes to in days.
-_PPM_DAYS_PER_YEAR: Final = 365 * 1_000_000
+_PPM_DAYS_PER_YEAR: Final = 365 * _PPM
 
 #: How many decimals turn millionths into percent.
 _PERCENT_PLACES: Final = 4
@@ -74,8 +80,9 @@ class MonthlyStatement:
     Attributes:
         month: The first day of the month.
         over: Whether the month has ended.
-        paid_in_micros: Everything paid in by then, less what was taken out.
+        paid_in_micros: Everything paid in by then.
         paid_in_this_month_micros: The part of it that came this month.
+        taken_out_micros: What the owner has moved out of the pocket by then.
         waiting_micros: The part of it in the war chest, which the bot can't use.
         open_bets: Markets with a bet that hadn't finished.
         open_cost_micros: What those bets cost, fees included.
@@ -84,12 +91,15 @@ class MonthlyStatement:
         savings_micros: What the money paid in would be worth in a savings account.
         savings_rate_ppm: The yearly rate that account pays.
         still_needed: What the bot waits for before the next step, in words.
+        take_out_micros: How much of the gain to suggest moving to real savings;
+            zero when the account isn't far enough ahead.
     """
 
     month: date
     over: bool
     paid_in_micros: int
     paid_in_this_month_micros: int
+    taken_out_micros: int
     waiting_micros: int
     open_bets: int
     open_cost_micros: int
@@ -98,6 +108,16 @@ class MonthlyStatement:
     savings_micros: int
     savings_rate_ppm: int
     still_needed: tuple[str, ...]
+    take_out_micros: int = 0
+
+    @property
+    def held_micros(self) -> int:
+        """Return what the pocket and the war chest hold, open bets at cost."""
+        return (
+            self.paid_in_micros
+            - self.taken_out_micros
+            + self.since_start.before_bill_micros
+        )
 
 
 def _cents_up(micros: int) -> int:
@@ -209,6 +229,27 @@ def _down(micros: int) -> str:
     return format_cents(_cents_down(micros))
 
 
+def gain_to_take_out(
+    gain_micros: int, cash_micros: int, *, enough_micros: int, share_ppm: int
+) -> int:
+    """Work out how much of a gain to suggest taking out (issue #691).
+
+    Args:
+        gain_micros: The gain still in the account.
+        cash_micros: The cash that isn't in a bet.
+        enough_micros: How big the gain has to be before anything is suggested.
+        share_ppm: The share of it to suggest, in millionths.
+
+    Returns:
+        Whole dollars, in micros, and never more than the cash; zero when the gain
+        isn't big enough.
+    """
+    if gain_micros < enough_micros:
+        return 0
+    share = min(gain_micros * share_ppm // _PPM, cash_micros)
+    return max(share, 0) // _MICROS_PER_DOLLAR * _MICROS_PER_DOLLAR
+
+
 def _bets(count: int) -> str:
     """Word a number of bets."""
     return "1 bet" if count == 1 else f"{count} bets"
@@ -233,17 +274,29 @@ def _bill_lines(results: Results) -> tuple[str, ...]:
 
 def _money_lines(statement: MonthlyStatement) -> tuple[str, ...]:
     """Word where the money is."""
-    everything = statement.paid_in_micros + statement.since_start.before_bill_micros
-    pocket = _down(everything - statement.waiting_micros)
+    pocket = _down(statement.held_micros - statement.waiting_micros)
     if statement.open_bets:
         cost = format_cents(_cents_up(statement.open_cost_micros))
         pocket += f", {cost} of it in {_bets(statement.open_bets)} not finished"
+    taken_out = statement.taken_out_micros
     return (
         f"- Paid in: {_down(statement.paid_in_micros)}, "
         f"{_down(statement.paid_in_this_month_micros)} of it this month",
+        *((f"- Taken out: {_down(taken_out)}",) if taken_out else ()),
         f"- In the pocket: {pocket}",
         f"- Waiting in the war chest: {_down(statement.waiting_micros)}",
-        f"- Pocket and war chest together: {_down(everything)}",
+        f"- Pocket and war chest together: {_down(statement.held_micros)}",
+    )
+
+
+def _nudge_lines(statement: MonthlyStatement) -> tuple[str, ...]:
+    """Suggest taking some of the gain out, when there is enough of it."""
+    if not statement.take_out_micros:
+        return ()
+    return (
+        "",
+        f"You're well ahead. Think about moving {_down(statement.take_out_micros)} "
+        "of the gain to a real savings account. Only you can move it.",
     )
 
 
@@ -284,6 +337,7 @@ def render_monthly_statement(statement: MonthlyStatement) -> str:
         *_bill_lines(statement.since_start),
         f"- What you paid in, in a savings account at {rate}%: "
         f"{_down(statement.savings_micros)}",
+        *_nudge_lines(statement),
     ]
     if statement.still_needed:
         lines += ["", "Still needed before the next step:", ""]

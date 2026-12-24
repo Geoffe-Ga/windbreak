@@ -379,6 +379,79 @@ def test_only_what_is_missing_is_listed(ledger: Path) -> None:
     ]
 
 
+def _taken_out(amount: int, day: int) -> CashMovementAccounted:
+    """Build the owner moving money out of the pocket in July."""
+    return CashMovementAccounted(
+        component="scheduler",
+        movement_id=f"out-{day}",
+        kind="transfer",
+        cash_delta_micros=-amount,
+        happened_at=_at(day),
+    )
+
+
+def test_a_big_gain_brings_a_suggestion_with_an_amount(ledger: Path) -> None:
+    """Half of it by the settings, in whole dollars, and it's the owner's to do."""
+    _write(ledger, *_payday(1), _bet("A", 10_000_000, 2), _paid("A", 311_500_000, 3))
+
+    page = _page(ledger)
+
+    assert (
+        "You're well ahead. Think about moving $150.00 of the gain to a real "
+        "savings account. Only you can move it."
+    ) in page
+
+
+@pytest.mark.parametrize(
+    ("payout", "suggested"), [(259_999_999, 0), (260_000_000, 125)]
+)
+def test_the_suggestion_starts_at_the_setting(
+    ledger: Path, payout: int, suggested: int
+) -> None:
+    """A smaller gain is left alone."""
+    _write(ledger, *_payday(1), _bet("A", 10_000_000, 2), _paid("A", payout, 3))
+
+    statement = _statement(ledger)
+
+    assert statement is not None
+    assert statement.take_out_micros == suggested * 1_000_000
+
+
+def test_money_in_open_bets_is_not_suggested(ledger: Path) -> None:
+    """Only cash can be moved."""
+    _write(
+        ledger,
+        *_payday(1),
+        _bet("A", 10_000_000, 2),
+        _paid("A", 310_000_000, 3),
+        _bet("B", 379_500_000, 4),
+    )
+
+    statement = _statement(ledger)
+
+    assert statement is not None
+    assert statement.take_out_micros == 20_000_000
+
+
+def test_taking_the_gain_out_is_recognised(ledger: Path) -> None:
+    """It isn't a loss, the page shows it, and the suggestion goes away."""
+    _write(
+        ledger,
+        *_payday(1),
+        _bet("A", 10_000_000, 2),
+        _paid("A", 310_000_000, 3),
+        _taken_out(150_000_000, 5),
+    )
+
+    page = _page(ledger)
+
+    assert "The month: up $300.00 after the AI bill." in page
+    assert "- Paid in: $100.00, $100.00 of it this month" in page
+    assert "- Taken out: $150.00" in page
+    assert "- Pocket and war chest together: $250.00" in page
+    assert "well ahead" not in page
+
+
 def test_a_savings_account_earns_from_the_day_money_came(ledger: Path) -> None:
     """A payday late in the month earns for its own days only."""
     _write(ledger, *_payday(1), *_payday(31))
