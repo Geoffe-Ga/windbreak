@@ -125,6 +125,7 @@ from windbreak.ledger.events import (
     Event,
     ExchangeStatusObserved,
     FillAccounted,
+    FirstLookRecorded,
     ForecastCreated,
     GateComputationMismatch,
     GatePlanChanged,
@@ -578,6 +579,7 @@ def test_event_types_registry_maps_type_name_to_class() -> None:
         "ProviderVoteRecorded": ProviderVoteRecorded,
         "ProviderGateHeld": ProviderGateHeld,
         "ResearchBudgetHalted": ResearchBudgetHalted,
+        "FirstLookRecorded": FirstLookRecorded,
         "ExchangeStatusObserved": ExchangeStatusObserved,
         "PipelineHeartbeatRecorded": PipelineHeartbeatRecorded,
     } == EVENT_TYPES
@@ -1128,6 +1130,35 @@ def test_event_types_registry_round_trips_promotion_blocked() -> None:
     rebuilt = rebuilt_cls(component=envelope["component"], **envelope["data"])
 
     assert rebuilt == original
+
+
+# --- Issue #655: FirstLookRecorded, what the cheap first look said -----------
+
+
+@pytest.mark.parametrize("first_look_ppm", [460_000, None])
+def test_a_first_look_round_trips_with_its_number_beside_the_price(
+    first_look_ppm: int | None,
+) -> None:
+    """Everything needed to check a skipped market later is on the row."""
+    fields = {
+        "market_ticker": "MKT-DEEP",
+        "outcome": "skipped",
+        "first_look_ppm": first_look_ppm,
+        "price_ppm": 450_000,
+        "threshold_ppm": 50_000,
+        "forced": False,
+        "provider": "openai",
+        "model_version": "gpt-6-luna",
+        "cost_micros": 700,
+        "failure_code": "",
+    }
+
+    event = FirstLookRecorded(component="scheduler", **fields)
+
+    assert (event.event_type, event.payload_schema_version) == ("FirstLookRecorded", 1)
+    assert event.payload == fields
+    data = json.loads(event.envelope_json)["data"]
+    assert EVENT_TYPES["FirstLookRecorded"](component="scheduler", **data) == event
 
 
 # --- Issue #281: ProviderVoteRecorded, the per-provider vote-cost event ------

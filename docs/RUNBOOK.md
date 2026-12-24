@@ -266,6 +266,29 @@ forecast:
     unknown_provider_price_micros: 1000000
 ```
 
+Live, every market gets a **first look** before any full forecast is bought
+(SPEC S8.4). One cheap model reads the question and the rules and gives its own
+number, without seeing the price. If that number is within five points of the
+price, the market is skipped:
+
+```yaml
+forecast:
+  triage_model: {provider: openai, model: gpt-6-luna}   # the default
+  triage_threshold_ppm: 50000                           # five points
+```
+
+- Every first look is a `FirstLookRecorded` row in the ledger: the number, the
+  price, the cost, and whether the market was `researched`, `skipped` or
+  `failed`. Skipped markets keep their number, so you can check later whether
+  skipping was right.
+- A first look that **fails** makes no forecast. The log says `no first look at
+  <ticker>, so no forecast`. If you see it on every market, check the key and the
+  model name.
+- The model's provider needs its key exported too, even if no vote uses that
+  provider. To run on one vendor's key, name that vendor's model here as well.
+- If you list your own `token_prices`, include this model. A model with no price
+  is booked at two cents a look.
+
 Then export the keys the config *names* and start the loop as usual:
 
 ```bash
@@ -288,7 +311,7 @@ windbreak run --paper-books-dir ... --cassette-path ... --ledger-path ... \
 - **Egress is still gated twice.** Each provider endpoint is screened against
   the deployment's own outbound allowlist *before any session exists* (SPEC
   S15); a provider host only reaches that allowlist by being named in
-  `forecast.vote_ensemble`. The transport is then additionally pinned to that
+  `forecast.vote_ensemble` or `forecast.triage_model`. The transport is then additionally pinned to that
   one host. Redirects are refused, so an on-path responder cannot steer a dial
   elsewhere.
 - **A half-configuration refuses to start**, in either direction -- live mode

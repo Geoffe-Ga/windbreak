@@ -35,6 +35,7 @@ from windbreak.config import (
     ConfigError,
     InMemoryConfigEventRecorder,
     LedgerConfigEventRecorder,
+    ModelRef,
     config_hash,
     load_config,
     load_default_config,
@@ -2561,7 +2562,13 @@ def _notebook_provider(config: WindbreakConfig) -> ForecastProvider | None:
             continue
         only = dataclasses.replace(
             config,
-            forecast=dataclasses.replace(config.forecast, vote_ensemble=(member,)),
+            forecast=dataclasses.replace(
+                config.forecast,
+                vote_ensemble=(member,),
+                # Asking about a named market is a request for a full answer, so
+                # no first look is taken and only this one key is needed.
+                triage_model=ModelRef(member.provider, member.model_version),
+            ),
         )
         transport = build_live_llm_transport(
             only, LiveProviderHttp(llm={member.provider: http}, search=None, fetch=None)
@@ -3211,10 +3218,10 @@ def _live_llm_http(provider: str, config: WindbreakConfig) -> LiveHttpTransport:
         from windbreak.scheduler.provider_wiring import routable_live_providers
 
         msg = (
-            f"forecast.vote_ensemble names provider {provider!r}, which has "
-            f"no live transport; live-routable providers are "
-            f"{sorted(routable_live_providers())}. "
-            f"Remove it from the ensemble or select the 'cassette' transport"
+            f"forecast.vote_ensemble or forecast.triage_model names provider "
+            f"{provider!r}, which has no live transport; live-routable providers "
+            f"are {sorted(routable_live_providers())}. Name another model or "
+            f"select the 'cassette' transport"
         )
         raise ValueError(msg)
     endpoint_url, key_env_field, build_headers = routing
@@ -3243,11 +3250,12 @@ def _resolve_provider_http(config: WindbreakConfig) -> LiveProviderHttp | None:
     first provider's key to the second provider's endpoint.
 
     Transports are built for exactly the providers ``forecast.vote_ensemble``
-    names, not for every provider this module knows how to route. That keeps the
-    demand for credentials honest -- an Anthropic-only ensemble does not require
-    an OpenAI key to exist -- and it is what makes an unroutable ensemble member
-    structurally impossible to build a bundle for: the provider that has no
-    routing entry is refused here, by name, rather than discovered mid-tick.
+    and ``forecast.triage_model`` name, not for every provider this module knows
+    how to route. That keeps the demand for credentials honest -- a deployment
+    that names only Anthropic models needs no OpenAI key -- and it is what makes
+    an unroutable model structurally impossible to build a bundle for: the
+    provider that has no routing entry is refused here, by name, rather than
+    discovered mid-tick.
 
     Args:
         config: The loaded configuration naming the transport mode, the vote
@@ -3267,14 +3275,14 @@ def _resolve_provider_http(config: WindbreakConfig) -> LiveProviderHttp | None:
     from windbreak.scheduler.provider_wiring import (
         LiveProviderHttp,
         is_live_mode,
-        live_vote_providers,
+        live_model_providers,
     )
 
     if not is_live_mode(config):
         return None
     llm = {
         provider: _live_llm_http(provider, config)
-        for provider in live_vote_providers(config)
+        for provider in live_model_providers(config)
     }
     timeout_seconds = config.forecast.provider_transport.request_timeout_seconds
     search, fetch = _live_research_http(config, timeout_seconds)
