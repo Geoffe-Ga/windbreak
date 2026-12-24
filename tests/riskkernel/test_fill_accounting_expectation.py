@@ -1204,6 +1204,22 @@ def test_an_arrival_repeating_a_still_resting_order_id_is_a_gap() -> None:
     )
 
 
+def test_cancelling_an_order_from_before_the_start_frees_nothing() -> None:
+    """The opening balance was read with that order already out of it."""
+    venue = _MutableVenue(
+        available=MoneyMicros(100_000_000), open_orders=(_resting("old-1", 300),)
+    )
+    cancelled = RestingOrderCancelled(component="scheduler", venue_order_id="old-1")
+    source = LedgerExpectationSource(
+        [], venue, fill_accounting=_StubFeed(batches=[(cancelled,)])
+    )
+
+    after = source.get_expectations()
+
+    assert after.expected_available_cash == MoneyMicros(100_000_000)
+    assert after.expected_open_order_ids == frozenset()
+
+
 def test_a_startup_captured_resting_order_releases_no_collateral() -> None:
     """An order already resting at startup has its reservation *inside* the seed.
 

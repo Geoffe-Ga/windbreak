@@ -19,10 +19,14 @@ from tests.riskkernel.test_governance import _build, _Harness
 from tests.riskkernel.test_human_ack import _SpyReleaser
 from tests.riskkernel.test_kill import _build_switch, _FakeDirectiveSink
 from tests.riskkernel.test_promotion import _ALL_PASSING_EVIDENCE, _kernel_at
-from tests.riskkernel.test_verification import _kernel_with_verifier
+from tests.riskkernel.test_verification import (
+    _BASELINE_EXPECTED_POSITIONS,
+    _kernel_with_verifier,
+    _make_verifier,
+)
 from windbreak.alerts.dispatch import AlertDispatcher, LoggingLedgerWriter
 from windbreak.ledger.store import SqliteLedgerStore
-from windbreak.numeric.types import MoneyMicros
+from windbreak.numeric.types import ContractCentis, MoneyMicros
 from windbreak.riskkernel import checks
 from windbreak.riskkernel.evidence import anchored_paper_window_days
 from windbreak.riskkernel.governance import (
@@ -63,7 +67,9 @@ from windbreak.riskkernel.promotion import (
     GatePlanUnavailableError,
     OverrideAcknowledgementError,
 )
-from windbreak.riskkernel.reservations import ReservationLedger
+from windbreak.riskkernel.reservations import ApprovalPipeline, ReservationLedger
+from windbreak.riskkernel.tokens import TokenIssuer
+from windbreak.riskkernel.verification import VerificationOutcome
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -675,6 +681,11 @@ def test_a_ledger_with_no_plan_says_so(tmp_path: Path) -> None:
             "exchange clock unknown",
         ),
         (
+            "approval_token_uniqueness",
+            {"used_intent_ids": frozenset({make_intent().intent_id})},
+            "approval token already issued for intent id",
+        ),
+        (
             "idempotency_key_uniqueness",
             {"used_idempotency_keys": frozenset({make_intent().idempotency_key})},
             "idempotency key already used",
@@ -693,3 +704,132 @@ def test_a_veto_says_which_limit_stopped_the_bet(
     )
 
     assert decision.reasons == (reason,)
+
+
+# --- Checking the books -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("expected", "said"),
+    [
+        (
+            {"expected_available_cash": MoneyMicros(0)},
+            "The account has $95.00 more than the books explain. "
+            "No new bets until it's sorted out.",
+        ),
+        (
+            {
+                "expected_positions": {"NOT-HELD": ContractCentis(1)},
+                "expected_open_order_ids": frozenset({"order-1"}),
+            },
+            "The bets it holds aren't the ones in the books. "
+            "Its open orders aren't the ones in the books. "
+            "No new bets until it's sorted out.",
+        ),
+    ],
+)
+def test_the_owner_is_told_exactly_what_doesn_t_match(
+    expected: dict[str, object], said: str
+) -> None:
+    """Each part that is off is named, and nothing that matches is."""
+    verifier, _, phone = _make_verifier("clean", **expected)
+
+    verifier.run_cycle(DEFAULT_NOW_EPOCH_S)
+
+    assert [message for _, _, message in phone.calls] == [said]
+
+
+def test_each_check_of_the_books_is_written_down_whole() -> None:
+    """The row carries every part of the verdict, not only the outcome."""
+    verifier, writer, _ = _make_verifier("clean")
+
+    snapshot = verifier.run_cycle(DEFAULT_NOW_EPOCH_S)
+
+    assert _rows(writer.events) == [
+        (
+            "VerificationPassed",
+            {
+                "outcome": "CLEAN",
+                "balance_ok": True,
+                "position_ok": True,
+                "open_order_ok": True,
+                "verified_at_epoch_s": DEFAULT_NOW_EPOCH_S,
+                "exchange_verified_available_cash": (
+                    snapshot.exchange_verified_available_cash.value
+                ),
+                "cash_drift": 0,
+                "semantics_fully_known": True,
+            },
+        )
+    ]
+
+
+def test_the_smallest_gap_is_still_a_gap() -> None:
+    """One micro, or one contract-centi, inside the tolerance is drift, not clean."""
+    clean, _, _ = _make_verifier("clean")
+    cash = clean.run_cycle(DEFAULT_NOW_EPOCH_S).exchange_verified_available_cash
+    one_micro_out, _, _ = _make_verifier(
+        "clean",
+        expected_available_cash=cash - MoneyMicros(1),
+        balance_tolerance=MoneyMicros(1),
+    )
+    one_centi_out, _, _ = _make_verifier(
+        "clean",
+        expected_positions={
+            **_BASELINE_EXPECTED_POSITIONS,
+            "NOT-HELD": ContractCentis(1),
+        },
+        position_tolerance=ContractCentis(1),
+    )
+
+    for verifier in (one_micro_out, one_centi_out):
+        outcome = verifier.run_cycle(DEFAULT_NOW_EPOCH_S).outcome
+        assert outcome is VerificationOutcome.DRIFT_WITHIN_TOLERANCE
+
+
+# --- What an approval allows ------------------------------------------------------
+
+
+def test_an_approval_s_fee_cap_leaves_out_the_rounding_buffer() -> None:
+    """The buffer is set aside but isn't a fee the order may be charged."""
+    writer = InMemoryKernelLedgerWriter()
+    ledger = ReservationLedger(writer)
+    pipeline = ApprovalPipeline(
+        ledger, TokenIssuer.from_key_material(b"k" * 32), config_hash="config"
+    )
+
+    token = pipeline.approve(
+        make_intent(intent_id="bet-1"),
+        make_context(
+            max_trading_fee=MoneyMicros(30),
+            max_settlement_fee=MoneyMicros(4),
+            rounding_buffer=MoneyMicros(1_000),
+        ),
+    ).token
+
+    assert token is not None
+    assert token.claims.max_fee_micros == MoneyMicros(34)
+    assert ledger.total_reserved() == MoneyMicros(5_001_034)
+    assert _rows(writer.events[-1:]) == [
+        (
+            "ApprovalTokenIssued",
+            {
+                "intent_id": "bet-1",
+                "sequence_number": 1,
+                "expires_at": DEFAULT_NOW_EPOCH_S + 60,
+            },
+        )
+    ]
+
+
+def test_a_rebuilt_kernel_still_reads_the_plan_it_was_given(tmp_path: Path) -> None:
+    """After a restart the plan is looked for in the ledger, not called missing."""
+    kernel = RiskKernel.from_events(
+        [],
+        InMemoryKernelLedgerWriter(),
+        mode_machine=ModeStateMachine(mode_ceiling=Mode.LIVE, mode=Mode.PAPER),
+        gate_plan_store=SqliteLedgerStore(tmp_path / "ledger.db"),
+    )
+
+    with pytest.raises(GatePlanUnavailableError, match=r"^no registered gate plan;"):
+        kernel.request_promotion(_ALL_PASSING_EVIDENCE)
