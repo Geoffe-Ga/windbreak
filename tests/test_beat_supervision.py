@@ -56,6 +56,7 @@ from windbreak.alerts.factory import AlertSinkConfigError
 from windbreak.config.schema import WindbreakConfig
 from windbreak.connector.kalshi.client import KalshiApiError
 from windbreak.connector.resilience import ConnectorHaltError, MaintenanceHaltError
+from windbreak.forecast.providers.http_cassettes import HttpRequest, HttpResponse
 from windbreak.ledger import ModeHeartbeat, SqliteLedgerStore
 from windbreak.logging_setup import configure_logging, redact_text
 from windbreak.main import (
@@ -74,6 +75,7 @@ from windbreak.main import (
     run_loop,
 )
 from windbreak.riskkernel.modes import Mode
+from windbreak.scheduler.provider_wiring import LiveProviderHttp
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -1160,7 +1162,9 @@ def test_the_paper_hook_reports_the_kernel_mode_and_both_halt_flags(
     deps = _FakeDeps(kernel=_FakeKernel(mode=_FakeMode(name=mode_name)))
     outcome = _FakeOutcome(kernel_halted=kernel_halted, research_halted=research_halted)
     monkeypatch.setattr(loop_module, "build_paper_deps", lambda **_kwargs: deps)
-    monkeypatch.setattr(loop_module, "run_single_tick", lambda _deps, *, beat: outcome)
+    monkeypatch.setattr(
+        loop_module, "run_single_tick", lambda _deps, **_kwargs: outcome
+    )
 
     hook = _build_paper_on_beat(
         _paper_args(tmp_path), WindbreakConfig(), dispatcher=_log_only_dispatcher()
@@ -1183,8 +1187,9 @@ def test_the_paper_hook_does_nothing_while_the_disk_is_full(
     room = {"mb": 999}
     ticks: list[int] = []
 
-    def _tick(_deps: _FakeDeps, *, beat: int) -> _FakeOutcome:
+    def _tick(_deps: _FakeDeps, *, beat: int, forecasts_paused: bool) -> _FakeOutcome:
         """Count a tick."""
+        assert not forecasts_paused
         ticks.append(beat)
         return _FakeOutcome(kernel_halted=False, research_halted=False)
 
@@ -1207,6 +1212,57 @@ def test_the_paper_hook_does_nothing_while_the_disk_is_full(
     assert ticks == [2]
 
 
+def test_the_paper_hook_buys_no_forecasts_while_a_key_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The tick goes on, for the bets that are open (issue #693)."""
+    from windbreak.scheduler import loop as loop_module
+
+    paused: list[bool] = []
+
+    def _tick(
+        _deps: SimpleNamespace, *, beat: int, forecasts_paused: bool
+    ) -> _FakeOutcome:
+        """Note whether forecasts were paused."""
+        del beat
+        paused.append(forecasts_paused)
+        return _FakeOutcome(kernel_halted=False, research_halted=False)
+
+    class _Company:
+        """An AI company that takes or refuses the key."""
+
+        status = 401
+
+        def send(self, _request: HttpRequest) -> HttpResponse:
+            """Answer every question the same way."""
+            return HttpResponse(self.status, "{}")
+
+    company = _Company()
+    clock = iter((0, 3_600))
+    deps = SimpleNamespace(
+        kernel=_FakeKernel(mode=_FakeMode(name="PAPER")),
+        messages=SimpleNamespace(send_once=lambda *_args: None),
+        clock=lambda: next(clock),
+    )
+    monkeypatch.setattr(loop_module, "build_paper_deps", lambda **_kwargs: deps)
+    monkeypatch.setattr(loop_module, "run_single_tick", _tick)
+    monkeypatch.setattr(
+        "windbreak.main._resolve_provider_http",
+        lambda _config: LiveProviderHttp(
+            llm={"openai": company}, research=company, fetch=None
+        ),
+    )
+    hook = _build_paper_on_beat(
+        _paper_args(tmp_path), WindbreakConfig(), dispatcher=_log_only_dispatcher()
+    )
+
+    hook(1)
+    company.status = 200
+    hook(2)
+
+    assert paused == [True, False]
+
+
 def test_the_paper_hooks_tick_failure_is_supervised_end_to_end(
     caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
@@ -1221,12 +1277,13 @@ def test_the_paper_hooks_tick_failure_is_supervised_end_to_end(
     caplog.set_level(logging.INFO)
     from windbreak.scheduler import loop as loop_module
 
-    def _explode(_deps: object, *, beat: int) -> _FakeOutcome:
+    def _explode(_deps: object, *, beat: int, **_kwargs: bool) -> _FakeOutcome:
         """Fail the tick the way a full ledger volume does.
 
         Args:
             _deps: The (unused) dependency bundle.
             beat: The 1-based beat sequence number.
+            _kwargs: What else the hook says, unused.
 
         Returns:
             Never returns.

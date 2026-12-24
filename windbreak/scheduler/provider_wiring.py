@@ -71,6 +71,7 @@ from windbreak.config.schema import (
     REPLAY_CORPUS_DISABLED,
     REPLAY_CORPUS_REPLAY,
     UNCONFIGURED_PLACEHOLDER,
+    ModelRef,
     ReplayCorpusConfig,
 )
 from windbreak.forecast.budget import (
@@ -453,6 +454,22 @@ def live_model_providers(config: WindbreakConfig) -> tuple[str, ...]:
     forecast = config.forecast
     votes = (member.provider for member in forecast.vote_ensemble)
     return tuple(dict.fromkeys((*votes, forecast.triage_model.provider)))
+
+
+def models_in_use(config: WindbreakConfig) -> tuple[ModelRef, ...]:
+    """Return every distinct AI model a live run asks (issue #693).
+
+    Args:
+        config: The active configuration.
+    """
+    forecast = config.forecast
+    votes = (
+        ModelRef(member.provider, member.model_version)
+        for member in forecast.vote_ensemble
+    )
+    return tuple(
+        dict.fromkeys((*votes, forecast.triage_model, forecast.research.model))
+    )
 
 
 def _require_routable(config: WindbreakConfig, provider_http: LiveProviderHttp) -> None:

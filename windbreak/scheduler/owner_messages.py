@@ -44,9 +44,9 @@ class OwnerMessageSent(Event):
     """Records that the owner was sent one message, so it's sent once.
 
     Attributes:
-        kind: ``payday``, ``statement`` or ``key``.
+        kind: ``payday``, ``statement``, ``key`` or ``model``.
         about: The payday's date, the first day of the statement's month, or the
-            key's name and last day.
+            key's or AI model's name and last day.
     """
 
     kind: str
@@ -138,7 +138,7 @@ class OwnerMessages:
                 words = _payday_words(
                     date.fromisoformat(row["on"]), int(row["amount_delta_micros"])
                 )
-                self._send(
+                self.send_once(
                     "payday", row["on"], AlertType.PAYDAY_REMINDER, words, now_epoch_s
                 )
                 return
@@ -165,7 +165,9 @@ class OwnerMessages:
             self._sent.add(("statement", about))
             return
         words = render_monthly_statement(statement)
-        self._send("statement", about, AlertType.MONTHLY_STATEMENT, words, now_epoch_s)
+        self.send_once(
+            "statement", about, AlertType.MONTHLY_STATEMENT, words, now_epoch_s
+        )
 
     def _remind_of_keys(self, today: date, now_epoch_s: int) -> None:
         """Remind the owner of each key that is about to stop working."""
@@ -174,7 +176,7 @@ class OwnerMessages:
             if today < last_day - _KEY_REMINDER:
                 continue
             verb = "stops" if today <= last_day else "stopped"
-            self._send(
+            self.send_once(
                 "key",
                 f"{entry.key} {entry.last_day}",
                 AlertType.KEY_ENDING,
@@ -187,7 +189,7 @@ class OwnerMessages:
         """Say whether the last try failed too recently for another."""
         return now_epoch_s < self._try_again_at.get(kind, now_epoch_s)
 
-    def _send(
+    def send_once(
         self,
         kind: str,
         about: str,
@@ -195,7 +197,15 @@ class OwnerMessages:
         words: str,
         now_epoch_s: int,
     ) -> None:
-        """Send one message and record it, unless it has been sent already."""
+        """Send one message and record it, unless it has been sent already.
+
+        Args:
+            kind: What sort of message it is, as :class:`OwnerMessageSent` has it.
+            about: What tells it apart from others of its sort.
+            alert_type: The alert to send it as.
+            words: The message.
+            now_epoch_s: The current time.
+        """
         if (kind, about) in self._sent or self._is_waiting(kind, now_epoch_s):
             return
         # With no channel set up, the log is where the owner has asked for messages, so

@@ -235,3 +235,18 @@ def test_each_stop_is_one_message_with_what_to_do(
     assert says in words
     assert "What to do: " in words
     assert "start the bot again" in words
+
+
+def test_paused_forecasts_cost_nothing_and_the_books_go_on(
+    tmp_path: Path, phone: _Phone
+) -> None:
+    """What a missing AI model does to a beat (issue #693)."""
+    run = _Run(tmp_path, StoryClock(), phone)
+
+    outcome = run_single_tick(run.deps, beat=1, forecasts_paused=True)
+
+    kinds = {record.event_type for record in run.deps.store.read_all()}
+    assert outcome.candidate_tickers != ()
+    assert outcome.forecast_ids == ()
+    assert "EquitySampled" in kinds
+    assert "ResearchSpendRecorded" not in kinds

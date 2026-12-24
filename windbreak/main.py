@@ -106,6 +106,8 @@ if TYPE_CHECKING:
     from windbreak.riskkernel.kill import KillIntegration
     from windbreak.riskkernel.process import KernelLedgerWriter, RiskKernel
     from windbreak.riskkernel.verification import ReadOnlyVerifier
+    from windbreak.scheduler.ai_watch import AiWatch
+    from windbreak.scheduler.loop import PaperTickDeps
     from windbreak.scheduler.notebook import NotebookAi, NotebookDeps
     from windbreak.scheduler.provider_wiring import LiveProviderHttp
     from windbreak.scheduler.results import ResultsRead
@@ -3695,6 +3697,47 @@ def _log_order_checks(config: WindbreakConfig, component: str) -> None:
         _LOGGER.info("%s", line, extra={"component": component})
 
 
+def _build_ai_watch(
+    config: WindbreakConfig,
+    provider_http: LiveProviderHttp | None,
+    deps: PaperTickDeps,
+    dispatcher: AlertDispatcher,
+) -> AiWatch | None:
+    """Watch the AI models and keys this run depends on (issue #693).
+
+    Args:
+        config: The configuration naming the models and the keys' variables.
+        provider_http: How each AI company is reached, or ``None`` for a run on
+            recorded answers, which depends on neither.
+        deps: The loop's bundle, whose ledger remembers what was said.
+        dispatcher: Sends a message to the owner.
+
+    Returns:
+        The watch, or ``None`` when no paid model answers this run.
+    """
+    if provider_http is None:
+        return None
+    from windbreak.scheduler.ai_watch import AiWatch
+    from windbreak.scheduler.provider_wiring import models_in_use
+
+    transport = config.forecast.provider_transport
+    https = dict(provider_http.llm)
+    if provider_http.research is not None:
+        https.setdefault(
+            config.forecast.research.model.provider, provider_http.research
+        )
+    return AiWatch(
+        models_in_use(config),
+        https,
+        key_names={
+            provider: getattr(transport, field)
+            for provider, (_, field, _) in _LIVE_LLM_PROVIDERS.items()
+        },
+        dispatcher=dispatcher,
+        send_once=deps.messages.send_once,
+    )
+
+
 def _build_paper_on_beat(
     args: argparse.Namespace,
     config: WindbreakConfig,
@@ -3753,6 +3796,7 @@ def _build_paper_on_beat(
         dispatcher=dispatcher,
         think_in_background=provider_http is not None,
     )
+    ai = _build_ai_watch(config, provider_http, deps, dispatcher)
 
     _log_order_checks(config, args.process)
 
@@ -3771,7 +3815,8 @@ def _build_paper_on_beat(
         """
         if disk.is_full():
             return BeatReport(mode=MODE_DISK_FULL, stopped=True)
-        outcome = run_single_tick(deps, beat=seq)
+        paused = ai is not None and ai.is_paused(deps.clock())
+        outcome = run_single_tick(deps, beat=seq, forecasts_paused=paused)
         return BeatReport(
             mode=deps.kernel.mode.name,
             halted=outcome.kernel_halted,
