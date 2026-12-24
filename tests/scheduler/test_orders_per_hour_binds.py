@@ -26,6 +26,7 @@ from itertools import chain, repeat
 from typing import TYPE_CHECKING, Any
 
 from windbreak.config.schema import CapitalConfig, RiskConfig, WindbreakConfig
+from windbreak.connector.fees import FeeModel
 from windbreak.connector.models import (
     BalanceSnapshot,
     CashMovement,
@@ -42,7 +43,7 @@ from windbreak.order_gateway.ledger_writer import (
     apply_and_ledger,
 )
 from windbreak.order_gateway.state_machine import OrderEvent, OrderState
-from windbreak.riskkernel.checks import DEFAULT_CHECKS, OrderIntent
+from windbreak.riskkernel.checks import ALL_CHECKS, OrderIntent
 from windbreak.scheduler.loop import (
     _ORDER_TRANSITION_EVENT_TYPE,
     _REQUEST_SUBMISSION_EVENT,
@@ -281,6 +282,18 @@ class _StubExchange:
         """
         return ()
 
+    def get_fee_model(self, market_or_series: str) -> FeeModel:
+        """Charge nothing.
+
+        Args:
+            market_or_series: The market asked about, which makes no difference.
+
+        Returns:
+            A schedule with every rate at zero.
+        """
+        del market_or_series
+        return FeeModel("free", 0, 0, 0)
+
     def get_balances(self) -> BalanceSnapshot:
         """Report the money it opened with, untouched.
 
@@ -423,7 +436,7 @@ def _verdict(context: EvaluationContext) -> str | None:
         max_trading_fee=MoneyMicros(0),
         max_settlement_fee=MoneyMicros(0),
     )
-    check = next(c for c in DEFAULT_CHECKS if c.name == "velocity_limits")
+    check = next(c for c in ALL_CHECKS if c.name == "velocity_limits")
     result = check(_intent(), dataclasses.replace(context, fees=fees))
     return result.reason if result.vetoed else None
 

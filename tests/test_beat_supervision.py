@@ -165,10 +165,10 @@ def _heartbeat_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
         caplog: The pytest log capture fixture.
 
     Returns:
-        Every captured message containing ``heartbeat``, in order.
+        Every captured message containing ``heartbeat seq``, in order.
     """
     return [
-        record.message for record in caplog.records if "heartbeat" in record.message
+        record.message for record in caplog.records if "heartbeat seq" in record.message
     ]
 
 

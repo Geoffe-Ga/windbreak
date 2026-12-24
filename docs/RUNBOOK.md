@@ -668,39 +668,32 @@ before it decides anything, which records exactly one `VerificationPassed`,
 `VerificationDrift`, or `VerificationMismatch` row. The weekly report stub
 (below) is also (re-)written each tick.
 
-**Known limitation -- today's tick still never fills, but no longer for any
-verification reason.** The `approve` stage composes the real
-`RiskKernel.evaluate_intent` with the real `ApprovalPipeline.approve`
-(`KernelApproval` in `windbreak/scheduler/loop.py`). Three earlier causes have
-been removed: issue #340 made `jurisdiction_product_eligibility` a real check,
-issue #342 wired real exchange-status and pipeline-heartbeat evidence, and
-issue #353 wired the read-only verification cycle so the three reconciliation
-checks evaluate a real snapshot and pass on a clean one.
+##### What an order has to pass (issue #672)
 
-The two remaining causes are both honest zero/`None` feeds in the *account and
-market view* `windbreak/scheduler/loop.py` composes, not in the kernel:
+Fifteen checks stand behind the eight money rules of SPEC §10.3, and every order
+passes all of them. No setting turns one off. Nine more are parked.
 
-- `daily_loss_limit` vetoes because `equity_start_of_day` is `0`, which floors
-  the loss threshold at `0`; a flat account's `realized_loss_today` of `0`
-  already "reaches" it.
-- `participation_cap_compliance` vetoes because `visible_depth` is `None`.
+Startup logs one line for each group:
 
-Both are left honest on purpose: inventing a start-of-day equity or a depth
-figure would loosen two real exposure limits on fabricated evidence.
-`tests/integration/test_paper_verification.py::test_loop_production_context_vetoes_carry_no_verification_reason`
-pins this exact remaining reason set, so it cannot drift unnoticed.
+```
+order checks on (15): instrument_whitelist, jurisdiction_product_eligibility, …
+order checks parked (9): settlement_fee_upper_bound, daily_loss_limit, …
+```
 
-Note the status **value** is read from the connector every tick and never
-synthesized, so a `paused` or `closed` exchange still vetoes -- with the
-distinct reason `exchange not open for trading` rather than `stale or missing`,
-so an operator can tell "the venue is shut" from "we have no reading".
+To turn a parked check back on, name it:
 
-So a real PAPER tick ledgers a full decision trail (snapshot, forecast,
-selector decision, verification outcome, and an `IntentVetoed`) but routes
-nothing and fills nothing; `filled_centis` on every tick's outcome is `0`.
-Don't be surprised to see nothing but vetoes in the dashboard's decisions view
-or `selector_decisions.json` -- that is the expected, honestly-ledgered state
-of the loop today.
+```yaml
+risk:
+  extra_checks: [daily_loss_limit, velocity_limits]
+```
+
+A name that isn't a parked check stops the run at startup and lists the ones that
+are. The limits that parked checks read, such as `risk.daily_loss_limit_pct_ppm`,
+do nothing until the check is on.
+
+A refused order leaves an `IntentVetoed` row with every reason. The exchange's
+status is read on every beat and never assumed, so "exchange not open for
+trading" means the venue is shut and "stale or missing" means there's no reading.
 
 **Operationally important -- a verification breach HALTs the kernel.** The
 baseline the cycle reconciles against is frozen at process start from the
@@ -849,7 +842,8 @@ is venue-supplied text and the chain is unredactable (issue #274).
 
 In the live modes, an order whose worst-case cost exceeds
 `risk.require_human_ack_above_micros` is **held** — not routed — until an
-operator explicitly acknowledges it (SPEC S10.8). Each held order opens a
+operator explicitly acknowledges it (SPEC S10.8). That check is parked, so it also
+needs `human_ack_satisfied` in `risk.extra_checks`. Each held order opens a
 pending acknowledgement with a single-use, unguessable 32-hex `approval_id` and
 a ttl; if nobody acknowledges it before the ttl, the approval lapses and its
 capital reservation is released. Every request, grant, and lapse is ledgered.
@@ -1270,15 +1264,6 @@ verb removes, reached one command later.
 
 ### Known limitations (summary)
 
-- The real Risk Kernel currently vetoes every intent, but no longer because of
-  a stub or of any missing evidence feed in the kernel: issue #340 made
-  `jurisdiction_product_eligibility` a real check, issue #342 wired real
-  exchange-status and pipeline-heartbeat evidence, and issue #353 wired the
-  read-only verification cycle the three reconciliation checks consume. The two
-  remaining causes are honest zeros in the loop's own account/market view --
-  `equity_start_of_day=0` (so `daily_loss_limit` vetoes) and
-  `visible_depth=None` (so `participation_cap_compliance` vetoes). So no PAPER
-  tick fills yet: expect vetoes, not fills, in the ledger and dashboard.
 - A verification `BREACH` HALTs the kernel and it stays halted for the life of
   the process (see "What one PAPER tick actually does"), and a halted loop
   researches nothing from that tick onward (issue #526). Watch

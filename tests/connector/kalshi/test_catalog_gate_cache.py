@@ -30,7 +30,7 @@ import pytest
 from tests.riskkernel.conftest import DEFAULT_NOW_EPOCH_S, make_context, make_intent
 from windbreak.connector.interface import UnknownMarketError
 from windbreak.connector.kalshi.adapter import KalshiConnector
-from windbreak.riskkernel.checks import DEFAULT_CHECKS
+from windbreak.riskkernel.checks import ALL_CHECKS
 
 if TYPE_CHECKING:
     from windbreak.connector.kalshi.client import KalshiClient
@@ -110,9 +110,9 @@ def _check_named(name: str) -> Check:
         name: The check's ``name`` attribute.
 
     Returns:
-        The check callable from :data:`DEFAULT_CHECKS`.
+        The check callable from :data:`ALL_CHECKS`.
     """
-    return next(check for check in DEFAULT_CHECKS if check.name == name)
+    return next(check for check in ALL_CHECKS if check.name == name)
 
 
 def test_repeated_book_reads_fetch_the_market_catalog_once(

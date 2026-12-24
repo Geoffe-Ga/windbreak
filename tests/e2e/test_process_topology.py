@@ -250,10 +250,9 @@ TRANSITION_EVENT = "OrderTransitionLedgered"
 #: The four order-state edges one approved intent walks in a beat.
 ORDER_EDGES = ["APPROVE", "REQUEST_SUBMISSION", "SUBMIT", "ACK"]
 
-#: Beats and cadence for the hermetic demonstration run. Two beats because the
-#: first beat of a fresh ledger fails ``daily_loss_limit`` closed; no interval
-#: because nothing has to observe it while it runs.
-HERMETIC_DEMO_BEATS = "2"
+#: Beats and cadence for the hermetic demonstration run. One beat is enough to
+#: bet; no interval because nothing has to observe it while it runs.
+HERMETIC_DEMO_BEATS = "1"
 HERMETIC_DEMO_INTERVAL = "0"
 
 
@@ -897,10 +896,7 @@ def test_the_whole_intent_chain_crosses_a_process_boundary(
     Nothing about the topology changes. The pipeline is the same shipped entry
     point in its own operating-system process with its own configuration; the
     only difference from the run above is which committed fixtures it is pointed
-    at. Two beats, because the risk kernel fails ``daily_loss_limit`` closed on
-    the first beat of a fresh ledger -- ``equity_start_of_day`` does not exist
-    until that beat's own ``EquitySampled`` row does -- so an approval is only
-    observable on the second.
+    at.
 
     The whole chain is read back off the shared volume **after the writing
     process is dead and reaped**, asserted rather than assumed, so no
@@ -942,11 +938,10 @@ def test_the_whole_intent_chain_crosses_a_process_boundary(
         HERMETIC_DEMO_BEATS
     )
     approvals = _payloads(run_root.ledger_path, APPROVAL_EVENT)
-    assert len(approvals) == 1
-    assert approvals[0]["reasons"] == []
+    assert [approval["reasons"] for approval in approvals] == [[]]
     assert [
         token["intent_id"] for token in _payloads(run_root.ledger_path, TOKEN_EVENT)
-    ] == [approvals[0]["intent_id"]]
+    ] == [approval["intent_id"] for approval in approvals]
     assert [
         edge["event"] for edge in _payloads(run_root.ledger_path, TRANSITION_EVENT)
     ] == ORDER_EDGES

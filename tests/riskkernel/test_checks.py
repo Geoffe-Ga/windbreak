@@ -83,7 +83,7 @@ from windbreak.numeric.types import (
 )
 from windbreak.riskkernel import checks as checks_module
 from windbreak.riskkernel.checks import (
-    DEFAULT_CHECKS,
+    ALL_CHECKS,
     CheckResult,
     evaluate_intent,
 )
@@ -164,7 +164,7 @@ REAL_CHECK_NAMES: tuple[str, ...] = (
 #: self-reported name (not by zipping against `EXPECTED_CHECK_NAMES`), so a
 #: per-check test's result is independent of the separately-pinned ordering
 #: test below.
-_CHECK_BY_NAME: dict[str, Check] = {check.name: check for check in DEFAULT_CHECKS}
+_CHECK_BY_NAME: dict[str, Check] = {check.name: check for check in ALL_CHECKS}
 
 
 def _real_check(name: str) -> Check:
@@ -175,7 +175,7 @@ def _real_check(name: str) -> Check:
         name: The check's SPEC S10.3 name.
 
     Returns:
-        The check callable from `DEFAULT_CHECKS`.
+        The check callable from `ALL_CHECKS`.
     """
     return _CHECK_BY_NAME[name]
 
@@ -1916,13 +1916,13 @@ def test_pipeline_heartbeat_ok_reads_a_distinct_configured_ttl() -> None:
     assert result.reason == "pipeline heartbeat stale or missing"
 
 
-# --- exchange_status_ok / pipeline_heartbeat_ok: DEFAULT_CHECKS routing (#110) ------
+# --- exchange_status_ok / pipeline_heartbeat_ok: ALL_CHECKS routing (#110) ------
 
 
 def test_default_checks_routes_the_real_exchange_status_ok_check() -> None:
-    """`evaluate_intent` over `DEFAULT_CHECKS` surfaces the exchange-status
+    """`evaluate_intent` over `ALL_CHECKS` surfaces the exchange-status
     veto reason when only `exchange_status` is missing -- proving
-    `DEFAULT_CHECKS` wires the real check, not the retired stub.
+    `ALL_CHECKS` wires the real check, not the retired stub.
     """
     intent = make_intent()
     context = make_context(exchange_status=None)
@@ -1933,14 +1933,15 @@ def test_default_checks_routes_the_real_exchange_status_ok_check() -> None:
 
 
 def test_default_checks_routes_the_real_pipeline_heartbeat_ok_check() -> None:
-    """`evaluate_intent` over `DEFAULT_CHECKS` surfaces the heartbeat veto
-    reason when only the heartbeat is stale -- proving `DEFAULT_CHECKS`
+    """`evaluate_intent` over `ALL_CHECKS` surfaces the heartbeat veto
+    reason when only the heartbeat is stale -- proving `ALL_CHECKS`
     wires the real check, not the retired stub.
     """
     intent = make_intent()
     context = make_context(
         pipeline_heartbeat_ttl_seconds=3_600,
         pipeline_heartbeat_epoch_s=DEFAULT_NOW_EPOCH_S - 3_601,
+        extra_checks=frozenset({"pipeline_heartbeat_ok"}),
     )
 
     decision = evaluate_intent(intent, context)
@@ -2008,10 +2009,10 @@ def test_reduce_only_provable_vetoes_an_unknown_action() -> None:
 
 
 def test_default_checks_names_match_spec_10_3_exactly_in_order() -> None:
-    """`DEFAULT_CHECKS`' `.name`s equal the pinned SPEC S10.3 sequence
+    """`ALL_CHECKS`' `.name`s equal the pinned SPEC S10.3 sequence
     exactly, in order -- unchanged by issue #30."""
-    assert len(DEFAULT_CHECKS) == _EXPECTED_CHECK_COUNT
-    assert tuple(check.name for check in DEFAULT_CHECKS) == EXPECTED_CHECK_NAMES
+    assert len(ALL_CHECKS) == _EXPECTED_CHECK_COUNT
+    assert tuple(check.name for check in ALL_CHECKS) == EXPECTED_CHECK_NAMES
 
 
 def test_default_checks_over_a_permissive_context_approves() -> None:
@@ -2038,7 +2039,7 @@ def test_evaluate_intent_fail_closed_converts_a_raised_exception_to_a_veto() -> 
     """
     intent = make_intent()
     context = make_context()
-    checks = (*DEFAULT_CHECKS[:2], _RaisingCheck(), *DEFAULT_CHECKS[2:])
+    checks = (*ALL_CHECKS[:2], _RaisingCheck(), *ALL_CHECKS[2:])
 
     decision = evaluate_intent(intent, context, checks=checks)
 

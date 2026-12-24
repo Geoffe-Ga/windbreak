@@ -88,6 +88,8 @@ _SHALLOW_SIDE_CENTIS = 300
 #: What still vetoes `tests.riskkernel.conftest.make_intent` under the loop's
 #: own composed context, reason by reason, in SPEC S10.3 check order:
 #:
+#: * `concentration limit exceeded` -- the intent is exactly the most one market
+#:   may hold, and its fee takes it over (issue #672).
 #: * `participation cap exceeded` -- the intent's 1000 centis is over the 25%
 #:   (`max_participation_ppm`) share of the fixture book's 300-centi shallower
 #:   side. This *replaces* `visible depth unknown`: the check now measures a
@@ -103,7 +105,10 @@ _SHALLOW_SIDE_CENTIS = 300
 #: membership check: it is the repo's designated measurement of what actually
 #: gates a PAPER fill, and a membership assertion would silently tolerate a new
 #: veto -- or a silently loosened check.
-_SURVIVING_VETO_REASONS = ("participation cap exceeded",)
+_SURVIVING_VETO_REASONS = (
+    "concentration limit exceeded",
+    "participation cap exceeded",
+)
 
 #: What `_SURVIVING_VETO_REASONS` becomes once the run's clock has advanced
 #: past `quote_ttl_seconds` while the replay stayed where it was, in SPEC S10.3
@@ -123,6 +128,7 @@ _SURVIVING_VETO_REASONS = ("participation cap exceeded",)
 #: prove either veto arrived in the right place, nor that nothing *else*
 #: changed when the clock moved.
 _STALE_QUOTE_VETO_REASONS = (
+    "concentration limit exceeded",
     "quote is stale or missing",
     "participation cap exceeded",
     "clock skew exceeds limit",
@@ -157,6 +163,7 @@ def _production_context(deps, *, now_epoch_s: int = DEFAULT_NOW_EPOCH_S):
     """
     from windbreak.scheduler.eligibility import project_exchange_status
     from windbreak.scheduler.loop import (
+        _fee_bounds,
         _read_pocket,
         build_evaluation_context,
         read_exchange_clock_epoch_s,
@@ -193,6 +200,7 @@ def _production_context(deps, *, now_epoch_s: int = DEFAULT_NOW_EPOCH_S):
         exposure=proven_flat_exposure(_TICKER),
         notional_today=proven_untraded_day(),
         orders_last_hour=proven_idle_hour(),
+        fees=_fee_bounds(deps, make_intent(market_ticker=_TICKER)),
     )
 
 
@@ -752,12 +760,12 @@ def _forecast_freshness_check():
     """Return the real SPEC S10.3 `forecast_freshness` check.
 
     Returns:
-        The production check callable, taken from `DEFAULT_CHECKS` rather than
+        The production check callable, taken from `ALL_CHECKS` rather than
         reconstructed, so the assertion runs the very check the kernel runs.
     """
-    from windbreak.riskkernel.checks import DEFAULT_CHECKS
+    from windbreak.riskkernel.checks import ALL_CHECKS
 
-    return next(check for check in DEFAULT_CHECKS if check.name == "forecast_freshness")
+    return next(check for check in ALL_CHECKS if check.name == "forecast_freshness")
 
 
 def test_a_slow_forecast_stage_ages_its_own_forecast_out_of_the_approval(

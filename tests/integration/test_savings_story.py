@@ -49,14 +49,13 @@ def _payloads(deps: PaperTickDeps, event_type: str) -> list[dict[str, object]]:
 
 
 def _tell_the_story(tmp_path: Path) -> PaperTickDeps:
-    """Run the story's four ticks and return the wired loop afterwards."""
+    """Run the story's three ticks and return the wired loop afterwards."""
     clock = StoryClock()
     deps = build_story(tmp_path, clock)
     run_single_tick(deps, beat=1)
-    run_single_tick(deps, beat=2)
     clock.now += 1
+    run_single_tick(deps, beat=2)
     run_single_tick(deps, beat=3)
-    run_single_tick(deps, beat=4)
     return deps
 
 
@@ -69,22 +68,19 @@ def test_a_payday_a_bet_a_win_and_a_second_bet_from_the_winnings(
     assert deps.exchange.get_balances().available.value == 0
 
     first = run_single_tick(deps, beat=1)
-    assert first.equity_micros == PAYDAY_MICROS
-
-    second = run_single_tick(deps, beat=2)
-    assert second.filled_centis > 0
+    assert first.filled_centis > 0
     assert [p.ticker for p in deps.exchange.get_positions()] == [FIRST_MARKET]
 
     clock.now += 1
-    third = run_single_tick(deps, beat=3)
-    winnings = second.filled_centis * WIN_MICROS_PER_CENTI
-    assert third.candidate_tickers == (NEXT_MARKET,)
-    assert third.filled_centis > second.filled_centis
+    second = run_single_tick(deps, beat=2)
+    winnings = first.filled_centis * WIN_MICROS_PER_CENTI
+    assert second.candidate_tickers == (NEXT_MARKET,)
+    assert second.filled_centis > first.filled_centis
     assert [p.ticker for p in deps.exchange.get_positions()] == [NEXT_MARKET]
 
-    fourth = run_single_tick(deps, beat=4)
-    assert fourth.equity_micros > PAYDAY_MICROS + winnings - winnings // 4
-    ticks = (first, second, third, fourth)
+    third = run_single_tick(deps, beat=3)
+    assert third.equity_micros > PAYDAY_MICROS + winnings - winnings // 4
+    ticks = (first, second, third)
     assert not any(tick.kernel_halted for tick in ticks)
     assert deps.kernel.mode is Mode.PAPER
     deps.store.verify_chain()
@@ -114,10 +110,9 @@ def test_money_set_aside_for_a_bet_is_let_go_once_the_account_shows_it(
     clock = StoryClock()
     deps = build_story(tmp_path, clock)
     run_single_tick(deps, beat=1)
-    run_single_tick(deps, beat=2)
     assert deps.reservations.total_reserved().value > 0
 
-    run_single_tick(deps, beat=3)
+    run_single_tick(deps, beat=2)
 
     [released] = _payloads(deps, "ReservationReleased")
     assert released["reason"] == "the verified balance shows it"
@@ -128,16 +123,16 @@ def test_money_stays_set_aside_while_the_books_don_t_match(tmp_path: Path) -> No
     clock = StoryClock()
     deps = build_story(tmp_path, clock)
     run_single_tick(deps, beat=1)
-    run_single_tick(deps, beat=2)
     held = deps.reservations.total_reserved()
     opening = deps.exchange.balances
     deps.exchange.balances = dataclasses.replace(
         opening, available=MoneyMicros(opening.available.value + 1)
     )
 
-    outcome = run_single_tick(deps, beat=3)
+    outcome = run_single_tick(deps, beat=2)
 
     assert outcome.kernel_halted
+    assert held.value > 0
     assert deps.reservations.total_reserved() == held
 
 
@@ -145,7 +140,7 @@ def test_the_books_match_the_account_on_every_tick(tmp_path: Path) -> None:
     """The payday and the payout are booked, so every check of the books passes."""
     deps = _tell_the_story(tmp_path)
 
-    assert len(_payloads(deps, "VerificationPassed")) == 4
+    assert len(_payloads(deps, "VerificationPassed")) == 3
     assert _payloads(deps, "VerificationMismatch") == []
     assert _payloads(deps, "CashMovementAccounted") == [
         {

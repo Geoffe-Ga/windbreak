@@ -46,6 +46,7 @@ risk:
   cancel_on_move_ticks: 2
   clock_skew_max_seconds: 2
   require_human_ack_above_micros: null
+  extra_checks: []
 
 screener:
   category_blocklist: [sports, crypto_price, celebrity, insider_prone]

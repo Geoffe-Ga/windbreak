@@ -99,14 +99,13 @@ def test_every_ending_leaves_the_books_matching(
     """Won, lost, voided or corrected: every check of the books passes."""
     clock = StoryClock()
     deps = _story_ending(tmp_path, clock, *results)
-    run_single_tick(deps, beat=1)
-    bought = run_single_tick(deps, beat=2).filled_centis
+    bought = run_single_tick(deps, beat=1).filled_centis
     assert bought > 0
     clock.now += 1
-    run_single_tick(deps, beat=3)
+    run_single_tick(deps, beat=2)
     clock.now += 1
+    run_single_tick(deps, beat=3)
     run_single_tick(deps, beat=4)
-    run_single_tick(deps, beat=5)
 
     assert _payloads(deps, "VerificationMismatch") == []
     assert deps.kernel.mode is Mode.PAPER
@@ -159,15 +158,14 @@ def test_an_order_left_waiting_goes_with_its_market_and_betting_goes_on(
     """The part of a bet nobody would sell is dropped when the market settles."""
     clock = StoryClock()
     deps = _story_ending(tmp_path, clock, YES_WON)
-    run_single_tick(deps, beat=1)
     as_shown = deps.exchange.max_participation_ppm
     deps.exchange.max_participation_ppm = as_shown // 100
-    run_single_tick(deps, beat=2)
+    run_single_tick(deps, beat=1)
     deps.exchange.max_participation_ppm = as_shown
     [waiting] = deps.exchange.get_open_orders()
     clock.now += 1
 
-    settled = run_single_tick(deps, beat=3)
+    settled = run_single_tick(deps, beat=2)
 
     assert settled.filled_centis > 0
     assert [p.ticker for p in deps.exchange.get_positions()] == [NEXT_MARKET]
@@ -218,12 +216,11 @@ def test_a_bet_on_live_prices_is_paid_when_the_venue_says_so(tmp_path: Path) -> 
     (books / "balances.json").write_text(json.dumps(balances), encoding="utf-8")
     venue = _LiveStory(clock)
     deps = build_story(tmp_path, clock, books=books, market_data=venue)
-    run_single_tick(deps, beat=1)
-    bought = run_single_tick(deps, beat=2)
+    bought = run_single_tick(deps, beat=1)
     assert bought.filled_centis > 0
 
     venue.ending = MarketEnding.YES
-    paid = run_single_tick(deps, beat=3)
+    paid = run_single_tick(deps, beat=2)
 
     assert paid.candidate_tickers == ()
     [entry] = _payloads(deps, "SettlementAccounted")

@@ -12,7 +12,7 @@ for that grant. This module supplies the missing coordinator:
       :class:`~windbreak.riskkernel.human_ack.HumanAckQueue` pair. Its
       :meth:`~AckGatedApprovalPipeline.submit` stamps the queue's currently
       granted intent ids onto the context (mirroring
-      ``ApprovalPipeline._effective_context``'s ledger-stamping precedent),
+      ``ApprovalPipeline.effective_context``'s ledger-stamping precedent),
       runs the wrapped pipeline, and turns a veto whose *sole* reason is
       ``human_ack_satisfied`` into a HELD outcome that opens a pending
       acknowledgement -- while a veto carrying any *other* reason stays a plain,

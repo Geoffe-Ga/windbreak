@@ -35,7 +35,7 @@ from windbreak.numeric import (
     PricePips,
     ProbabilityPpm,
 )
-from windbreak.riskkernel.checks import DEFAULT_CHECKS, OrderIntent
+from windbreak.riskkernel.checks import ALL_CHECKS, OrderIntent
 from windbreak.riskkernel.context import ExchangeTradingStatus
 from windbreak.scheduler.exposure import HeldMarket, project_exposure
 from windbreak.scheduler.loop import build_evaluation_context
@@ -201,7 +201,7 @@ def _verdict(peer_micros: int) -> str | None:
         implied_probability=ProbabilityPpm(500_000),
         idempotency_key="key-407",
     )
-    check = next(c for c in DEFAULT_CHECKS if c.name == "concentration_limits")
+    check = next(c for c in ALL_CHECKS if c.name == "concentration_limits")
     result = check(intent, context)
     return result.reason if result.vetoed else None
 

@@ -3456,6 +3456,19 @@ def _live_page_http(config: WindbreakConfig) -> PublicWebTransport:
     )
 
 
+def _log_order_checks(config: WindbreakConfig, component: str) -> None:
+    """Log which order checks are on and which are parked (issue #672).
+
+    Args:
+        config: The loaded configuration.
+        component: The process saying so.
+    """
+    from windbreak.riskkernel.checks import describe_checks
+
+    for line in describe_checks(config.risk.extra_checks):
+        _LOGGER.info("%s", line, extra={"component": component})
+
+
 def _build_paper_on_beat(
     args: argparse.Namespace,
     config: WindbreakConfig,
@@ -3505,6 +3518,8 @@ def _build_paper_on_beat(
         provider_http=_resolve_provider_http(config),
         dispatcher=dispatcher,
     )
+
+    _log_order_checks(config, args.process)
 
     def _on_beat(seq: int) -> BeatReport:
         """Run one PAPER tick and report what it found (issue #447).
@@ -4234,6 +4249,7 @@ def _drive_risk_kernel(
     except (OSError, ValueError, ChainIntegrityError, AlertSinkConfigError) as exc:
         _LOGGER.critical("FATAL: %s", exc)
         return 1
+    _log_order_checks(config, args.process)
     state = ShutdownState()
     _install_signal_handlers(state)
     kernel.run(

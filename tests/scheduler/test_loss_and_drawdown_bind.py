@@ -23,6 +23,7 @@ from windbreak.config.schema import (
     SavingsConfig,
     WindbreakConfig,
 )
+from windbreak.connector.fees import FeeModel
 from windbreak.connector.models import (
     BalanceSnapshot,
     CashMovement,
@@ -35,7 +36,7 @@ from windbreak.connector.paper import TwoSidedPositionError
 from windbreak.ledger.events import EquitySampled
 from windbreak.ledger.store import LedgerStore, SqliteLedgerStore
 from windbreak.numeric import ContractCentis, MoneyMicros, PricePips, ProbabilityPpm
-from windbreak.riskkernel.checks import DEFAULT_CHECKS, OrderIntent
+from windbreak.riskkernel.checks import ALL_CHECKS, OrderIntent
 from windbreak.scheduler.loop import (
     _EQUITY_MICROS_KEY,
     _EQUITY_SAMPLED_EVENT_TYPE,
@@ -340,6 +341,18 @@ class _StubExchange:
             raise TwoSidedPositionError(_TICKER)
         return self.positions
 
+    def get_fee_model(self, market_or_series: str) -> FeeModel:
+        """Charge nothing.
+
+        Args:
+            market_or_series: The market asked about, which makes no difference.
+
+        Returns:
+            A schedule with every rate at zero.
+        """
+        del market_or_series
+        return FeeModel("free", 0, 0, 0)
+
     def get_balances(self) -> BalanceSnapshot:
         """Report the configured available cash.
 
@@ -495,7 +508,7 @@ def _verdict(context: EvaluationContext, name: str) -> str | None:
         max_trading_fee=MoneyMicros(0),
         max_settlement_fee=MoneyMicros(0),
     )
-    check = next(c for c in DEFAULT_CHECKS if c.name == name)
+    check = next(c for c in ALL_CHECKS if c.name == name)
     result = check(_intent(), dataclasses.replace(context, fees=fees))
     return result.reason if result.vetoed else None
 
