@@ -1122,7 +1122,7 @@ def test_a_live_ensemble_naming_an_unroutable_provider_refuses_to_start(
 ) -> None:
     """The misconfiguration is refused at composition, not discovered mid-tick.
 
-    Reachable by an operator adding ``futuresearch`` to a live ensemble, or
+    Reachable by an operator adding a vendor windbreak has no adapter for, or
     simply typo'ing a provider name.
     """
     from windbreak.config.schema import EnsembleMemberConfig
@@ -1132,11 +1132,11 @@ def test_a_live_ensemble_naming_an_unroutable_provider_refuses_to_start(
         base.forecast,
         vote_ensemble=(
             EnsembleMemberConfig("anthropic", "claude-pinned", "2025-07-31"),
-            EnsembleMemberConfig("futuresearch", "fs-pinned", "2025-07-31"),
+            EnsembleMemberConfig("mistral", "m-pinned", "2025-07-31"),
         ),
     )
 
-    with pytest.raises(ValueError, match="futuresearch"):
+    with pytest.raises(ValueError, match="mistral"):
         _build_deps(
             books_dir=books_dir,
             cassette_path=cassette_path,
@@ -1181,3 +1181,77 @@ def test_a_total_provider_outage_abstains_rather_than_inventing_a_value(
     assert forecasts != []
     assert all(not forecast["eligible_for_live"] for forecast in forecasts)
     assert all(forecast["abstention_reason"] for forecast in forecasts)
+
+
+class _FutureSearchHttp:
+    """A made-up FutureSearch whose forecast is ready at once."""
+
+    def __init__(self) -> None:
+        """Start with nothing asked."""
+        self.started = 0
+
+    def send(self, request: HttpRequest) -> HttpResponse:
+        """Answer a start, a look, or a question about the bill.
+
+        Args:
+            request: The request.
+
+        Returns:
+            The service's reply.
+        """
+        self.started += request.method == "POST"
+        if request.url.endswith("/cost"):
+            return HttpResponse(200, '{"status": "settled", "cost_dollars": 0.42}')
+        reply = {
+            "task_id": "0b7f6a34-6a0e-4c0e-9a55-0f6b8a4f2f11",
+            "status": "completed",
+            "data": [{"probability": 71, "rationale": "Two sources agree."}],
+        }
+        return HttpResponse(200, json.dumps(reply))
+
+
+def test_a_tick_can_rest_on_a_forecaster_that_does_its_own_research(
+    books_dir: Path, cassette_path: Path, report_dir: Path, tmp_path: Path
+) -> None:
+    """Issues #555 and #556, through the shipped wiring.
+
+    The first look disputes the price, FutureSearch is asked, and its answer is
+    the forecast at the price it billed. No vote is asked of another vendor, and
+    nothing is searched or read here.
+    """
+    from windbreak.config.schema import EnsembleMemberConfig
+    from windbreak.scheduler.loop import run_single_tick
+
+    futuresearch = _FutureSearchHttp()
+    openai = _FirstLookHttpTransport(HttpResponse(200, _openai_envelope()))
+    config = _config(mode=PROVIDER_TRANSPORT_LIVE)
+    member = EnsembleMemberConfig("futuresearch", "low", "server-managed")
+    deps = _build_deps(
+        books_dir=books_dir,
+        cassette_path=cassette_path,
+        report_dir=report_dir,
+        tmp_path=tmp_path,
+        config=dataclasses.replace(
+            config,
+            forecast=dataclasses.replace(config.forecast, vote_ensemble=(member,)),
+        ),
+        provider_http=dataclasses.replace(
+            _live_http(anthropic=_NeverCalledHttpTransport(), openai=openai),
+            research=None,
+            fetch=None,
+            futuresearch=futuresearch,
+        ),
+    )
+
+    run_single_tick(deps, beat=1)
+
+    pairs = read_event_type_payload_pairs(deps.store.read_all())
+    [forecast] = _payloads(pairs, _FORECAST_EVENT)
+    assert forecast["ai_probability_ppm"] == 710_000
+    assert forecast["abstention_reason"] is None
+    assert forecast["eligible_for_live"] is False
+    [vote] = _payloads(pairs, _VOTE_EVENT)
+    assert (vote["provider"], vote["model_version"]) == ("futuresearch", "low")
+    assert vote["cost_micros"] == 420_000
+    assert futuresearch.started == 1
+    assert _payloads(pairs, "ResearchRecorded") == []

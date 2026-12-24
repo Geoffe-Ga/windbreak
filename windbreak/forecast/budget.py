@@ -438,13 +438,11 @@ _OPENAI_PROVIDER_PRICE_MICROS: Final = 200_000
 #: Per-attempt list price for the Anthropic provider, in micros.
 _ANTHROPIC_PROVIDER_PRICE_MICROS: Final = 300_000
 
-#: Per-attempt list price for the FutureSearch provider, in micros.
-_FUTURESEARCH_PROVIDER_PRICE_MICROS: Final = 500_000
-
-#: The pinned default per-attempt price table covering the three real hosted
-#: providers. The network-free fixture provider is deliberately absent: its true
-#: cost is ``0`` and rides on ``ProviderForecast.cost_micros`` directly rather
-#: than through this fail-closed (never-zero) list-price table.
+#: The pinned default per-attempt price table covering the two AI vendors asked
+#: for votes. Two providers are deliberately absent. The network-free fixture's
+#: true cost is ``0``. The FutureSearch one says what each forecast was billed at.
+#: Both ride on ``ProviderForecast.cost_micros`` directly rather than through this
+#: fail-closed (never-zero) list-price table.
 #:
 #: NOTE: sourcing these list prices from ``windbreak.config`` is a follow-up; it
 #: is deliberately NOT wired to ``config.schema`` here (SPEC S8.3 keeps the
@@ -453,7 +451,6 @@ DEFAULT_PROVIDER_PRICE_TABLE: Final[ProviderPriceTable] = ProviderPriceTable(
     prices_micros={
         "openai": _OPENAI_PROVIDER_PRICE_MICROS,
         "anthropic": _ANTHROPIC_PROVIDER_PRICE_MICROS,
-        "futuresearch": _FUTURESEARCH_PROVIDER_PRICE_MICROS,
     },
     unknown_provider_price_micros=DEFAULT_UNKNOWN_PROVIDER_PRICE_MICROS,
 )

@@ -67,22 +67,18 @@ def test_retry_defaults_mirror_the_forecast_engines_own_constants() -> None:
 
 
 def test_price_defaults_agree_with_the_engines_default_price_table() -> None:
-    """Where the two tables overlap they must not disagree on a price."""
+    """The two tables price the same vendors, at the same prices."""
     configured = {
         price.provider: price.price_micros for price in ProviderTransportConfig().prices
     }
-    engine = dict(DEFAULT_PROVIDER_PRICE_TABLE.prices_micros)
 
-    assert all(engine[provider] == price for provider, price in configured.items())
+    assert configured == dict(DEFAULT_PROVIDER_PRICE_TABLE.prices_micros)
 
 
 def test_price_defaults_cover_exactly_the_live_routable_providers() -> None:
     """The default table must not advertise a provider the root would refuse.
 
-    ``futuresearch`` is priced by the *engine's* table but has no routed
-    completion transport (its provider does its own research and is not an
-    ``LlmTransport``), so listing it here would imply live support that startup
-    validation then rejects.
+    ``futuresearch`` is in neither: it says what each forecast was billed at.
     """
     from windbreak.scheduler.provider_wiring import routable_live_providers
 

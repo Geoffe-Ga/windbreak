@@ -54,8 +54,10 @@ from windbreak.scheduler.provider_wiring import (
     build_live_research_tools,
     build_provider_factory,
     build_researcher,
+    forecasters_do_research,
     is_live_mode,
     live_model_providers,
+    models_in_use,
     offline_research_tools,
     price_table_from_config,
     rate_table_from_config,
@@ -634,11 +636,121 @@ def test_an_unroutable_provider_failure_is_not_retried() -> None:
 
 def test_a_live_ensemble_naming_an_unroutable_provider_refuses_to_start() -> None:
     """The misconfiguration is refused cleanly, before any tick runs."""
-    with pytest.raises(ValueError, match="futuresearch"):
+    with pytest.raises(ValueError, match="mistral"):
         build_live_llm_transport(
-            _ensemble_config("futuresearch"),
-            _live_http({"futuresearch": _StubHttpTransport()}),
+            _ensemble_config("mistral"),
+            _live_http({"mistral": _StubHttpTransport()}),
         )
+
+
+# --- FutureSearch, a forecaster that does its own research (issue #555) -----------
+
+
+def _futuresearch_config(
+    *efforts: str, votes: tuple[str, ...] = (), per_forecast_micros: int = 4_660_000
+) -> WindbreakConfig:
+    """Build a live config whose ensemble buys FutureSearch at ``efforts``.
+
+    Args:
+        *efforts: The effort level of each FutureSearch member.
+        votes: The AI vendors that vote beside it (keyword-only).
+        per_forecast_micros: The most one forecast may cost (keyword-only).
+
+    Returns:
+        The configuration under test.
+    """
+    base = _ensemble_config(*votes)
+    members = tuple(
+        EnsembleMemberConfig("futuresearch", effort, "server-managed")
+        for effort in efforts
+    )
+    return dataclasses.replace(
+        base,
+        forecast=dataclasses.replace(
+            base.forecast,
+            vote_ensemble=base.forecast.vote_ensemble + members,
+            budget=dataclasses.replace(
+                base.forecast.budget, per_forecast_micros=per_forecast_micros
+            ),
+        ),
+    )
+
+
+def _with_futuresearch() -> LiveProviderHttp:
+    """Build the live seams with FutureSearch's among them."""
+    return dataclasses.replace(_live_http(), futuresearch=_StubHttpTransport())
+
+
+def test_a_futuresearch_member_starts_beside_the_first_looks_vendor() -> None:
+    """Its transport is its own, so it is never sent another vendor's prompt."""
+    config = _futuresearch_config("low")
+
+    build_live_llm_transport(config, _with_futuresearch())
+
+    assert live_model_providers(config) == ("anthropic",)
+    assert models_in_use(config) == (ModelRef("anthropic", "small-and-cheap"),)
+
+
+@pytest.mark.parametrize(
+    ("config", "http", "said"),
+    [
+        pytest.param(
+            _futuresearch_config("fs-pinned"),
+            _with_futuresearch(),
+            r"\['fs-pinned'\].*\['high', 'low'\]",
+            id="an effort it does not sell",
+        ),
+        pytest.param(
+            _futuresearch_config("low"),
+            _live_http(),
+            "no live HTTP seam",
+            id="no transport",
+        ),
+        pytest.param(
+            _futuresearch_config("high"),
+            _with_futuresearch(),
+            "5060000 micros.*per_forecast_micros",
+            id="dearer than a forecast may be",
+        ),
+        pytest.param(
+            _futuresearch_config("low", "low"),
+            _with_futuresearch(),
+            "6060000 micros",
+            id="two of them together",
+        ),
+    ],
+)
+def test_a_futuresearch_forecast_that_could_only_fail_is_never_started(
+    config: WindbreakConfig, http: LiveProviderHttp, said: str
+) -> None:
+    """The refusal comes at startup, before one is bought (issue #558)."""
+    with pytest.raises(ValueError, match=said):
+        build_live_llm_transport(config, http)
+
+
+def test_the_dearer_effort_starts_once_the_limit_is_raised_for_it() -> None:
+    """Exactly what a first look and one forecast may cost is enough."""
+    config = _futuresearch_config("high", per_forecast_micros=5_060_000)
+
+    assert build_live_llm_transport(config, _with_futuresearch()) is not None
+
+
+@pytest.mark.parametrize(
+    ("efforts", "votes", "expected"),
+    [
+        (("low",), (), True),
+        (("low", "high"), (), True),
+        (("low",), ("openai",), False),
+        ((), ("openai",), False),
+    ],
+)
+def test_research_is_left_to_the_forecasters_only_when_all_of_them_do_it(
+    efforts: tuple[str, ...], votes: tuple[str, ...], expected: bool
+) -> None:
+    """One AI vote among them still needs evidence to go on (issue #556)."""
+    config = _futuresearch_config(*efforts, votes=votes)
+
+    assert forecasters_do_research(config) is expected
 
 
 def test_the_refusal_names_the_routable_providers() -> None:
@@ -679,7 +791,7 @@ def test_a_provider_with_no_adapter_is_dropped_rather_than_guessed_at() -> None:
 
     with pytest.raises(ProviderNotRoutableError):
         transport.complete(
-            LlmRequest(provider="futuresearch", model_version="v", prompt="p")
+            LlmRequest(provider="mistral", model_version="v", prompt="p")
         )
 
 

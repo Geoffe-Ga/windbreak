@@ -31,6 +31,10 @@ this before funding any exchange account this software will trade against.
 - **Silent LLM provider drift.** A forecasting model provider can change model
   behavior behind a pinned version string, silently degrading forecast
   quality without any error or exception windbreak can detect on its own.
+  A hosted forecaster adds a way to hide it: FutureSearch can pull each answer
+  toward its earlier ones, so a test question keeps getting the old answer from
+  a changed model. windbreak turns that off and throws away an answer that says
+  it was adjusted, but it has only the service's word for it.
 
 None of these are hypothetical edge cases invented for legal cover — they are
 the concrete, named failure modes this design is built around, and no

@@ -374,6 +374,8 @@ question normalization → resolution-criteria extraction
 
 **Three numbers for every forecast (v3.1).** The AI alone (`ai_probability_ppm`), the price alone (`market_price_baseline_pips`) and their blend (`probability_ppm`), which is what a bet is judged on. The votes aren't shown the price, so the AI's number is its own. The confidence bounds are blended the same way as the estimate. Each of the three is scored by itself (§13.2). A refit of the weight is a proposal the owner accepts, never an automatic change.
 
+**A forecaster that does its own research (v3.1).** An ensemble member may be a hosted forecaster (`provider: futuresearch`), asked the question and never shown evidence. When every member is one, the run does no research of its own, and the record says so. Such a forecast is scored like any other but can't back a live order, because no source was checked here (§8.8). It is asked for an answer of its own, not one adjusted to agree with earlier forecasts. ADR-0005 has the reasons.
+
 ### 8.3 Research tool boundary (enforced structurally, not by prompt)
 
 Allowed: `search`, `fetch`, citation verification. Forbidden: ledger queries, config reads, balance/position reads, order-book reads after the baseline snapshot, risk APIs, order APIs, filesystem outside the research cache, shell, any network destination that isn't a public website, and the exchange's own site.

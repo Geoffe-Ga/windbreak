@@ -114,6 +114,7 @@ from windbreak.forecast.budget import (
 from windbreak.forecast.cassettes import ReplayCassette
 from windbreak.forecast.pipeline import (
     CHALLENGE_DONE_EVENT,
+    DEFAULT_MIN_ENSEMBLE_VOTES,
     PROVIDER_GATE_HELD_EVENT,
     PROVIDER_VOTE_COSTED_EVENT,
     RESEARCH_DONE_EVENT,
@@ -231,6 +232,7 @@ from windbreak.scheduler.provider_wiring import (
     build_live_research_tools,
     build_provider_factory,
     build_researcher,
+    forecasters_do_research,
     is_live_mode,
     load_corpus,
     offline_research_tools,
@@ -312,6 +314,10 @@ RESEARCH_EVIDENCE_CORPUS: Final = "replay-corpus"
 #: Evidence source token for the live search/fetch transports (issue #344).
 RESEARCH_EVIDENCE_LIVE: Final = "live-search"
 
+#: Evidence source token for a run whose every vote does its own research, so that
+#: nothing is searched or read here (issue #556).
+RESEARCH_EVIDENCE_FORECASTERS: Final = "forecasters"
+
 #: Evidence source token for the offline bundle whose search finds nothing by
 #: construction. A run wired to it must abstain on ``no_verified_citations``
 #: before a single vote, every tick, forever.
@@ -323,13 +329,14 @@ RESEARCH_EVIDENCE_NONE: Final = "none"
 RESEARCH_EVIDENCE_SOURCES: Final = (
     RESEARCH_EVIDENCE_INJECTED,
     RESEARCH_EVIDENCE_CORPUS,
+    RESEARCH_EVIDENCE_FORECASTERS,
     RESEARCH_EVIDENCE_LIVE,
     RESEARCH_EVIDENCE_NONE,
 )
 
 #: The sources whose searches reach no paid service, so nothing is booked for them.
 _FREE_EVIDENCE_SOURCES: Final = frozenset(
-    {RESEARCH_EVIDENCE_CORPUS, RESEARCH_EVIDENCE_NONE}
+    {RESEARCH_EVIDENCE_CORPUS, RESEARCH_EVIDENCE_FORECASTERS, RESEARCH_EVIDENCE_NONE}
 )
 
 #: What an operator is told, once at startup, when this deployment composed no
@@ -2296,6 +2303,8 @@ class PaperTickDeps:
             #651), or ``None`` when the run's evidence is recorded or handed in.
         challenger: The AI model that argues against a live run's first answer
             (issue #653), or ``None`` likewise.
+        forecasters_do_research: Whether every vote researches for itself, so
+            that nothing is searched or read here (issue #556).
         report_dir: Where the weekly report stub is written each tick.
         clock: The injected zero-arg epoch-second clock, for determinism.
         budget: The research spend guard every tick's forecast runs under. This
@@ -2358,6 +2367,7 @@ class PaperTickDeps:
     search_price_micros: int
     researcher: Researcher | None
     challenger: Challenger | None
+    forecasters_do_research: bool
     report_dir: Path
     clock: Callable[[], int]
     budget: ResearchBudget
@@ -2557,6 +2567,8 @@ def _resolve_research_tools(
         return RESEARCH_EVIDENCE_INJECTED, research_tools
     if corpus is not None:
         return RESEARCH_EVIDENCE_CORPUS, build_corpus_research_tools(corpus, cache_dir)
+    if provider_http is not None and forecasters_do_research(config):
+        return RESEARCH_EVIDENCE_FORECASTERS, offline_research_tools(cache_dir)
     if (
         provider_http is not None
         and provider_http.research is not None
@@ -3378,11 +3390,16 @@ def build_paper_deps(
         search_price_micros=_search_price_micros(evidence_source, config),
         researcher=researcher,
         challenger=challenger,
+        forecasters_do_research=evidence_source == RESEARCH_EVIDENCE_FORECASTERS,
         report_dir=report_dir,
         clock=resolved_clock,
         budget=build_research_budget(store, config),
         provider_gate=_build_provider_gate(report_dir, config),
-        provider_factory=build_provider_factory(config, live=live),
+        provider_factory=build_provider_factory(
+            config,
+            live=live,
+            futuresearch=None if provider_http is None else provider_http.futuresearch,
+        ),
         savings=SavingsPlan(config.savings, store, exchange, component=_COMPONENT),
         messages=OwnerMessages(
             store, _resolved_dispatcher(dispatcher), config, component=_COMPONENT
@@ -3632,6 +3649,12 @@ def _forecast_stage(
             search_price_micros=deps.search_price_micros,
             researcher=deps.researcher,
             challenger=deps.challenger,
+            forecasters_do_research=deps.forecasters_do_research,
+            # A hosted forecaster is a panel of its own, so one is enough. Held to
+            # the AI votes' quorum, a run with one would pay for it and abstain.
+            min_ensemble_votes=(
+                1 if deps.forecasters_do_research else DEFAULT_MIN_ENSEMBLE_VOTES
+            ),
             price_weight_ppm=deps.config.forecast.shrink_to_market_lambda_ppm,
             ledger=vote_ledger,
             budget=budget,

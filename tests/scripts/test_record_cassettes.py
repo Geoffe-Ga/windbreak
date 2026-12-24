@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 import pytest
+import requests
 
 from windbreak.config.schema import ResearchSettings
 from windbreak.forecast.cassettes import Completion
@@ -60,6 +61,7 @@ def _load_script(name: str) -> types.ModuleType:
 
 _RESEARCH: Final = _load_script("record_research_cassettes")
 _FIRST_LOOK: Final = _load_script("record_triage_stage0_cassette")
+_FUTURESEARCH: Final = _load_script("record_futuresearch_cassette")
 
 
 class _FakeResponse:
@@ -240,3 +242,68 @@ def test_the_first_look_recorder_asks_the_model_it_is_told_to(
 
     asked = [(request.provider, request.model_version) for request in adapter.requests]
     assert asked == [("openai", expected)]
+
+
+# --- FutureSearch --------------------------------------------------------------------
+
+
+class _FutureSearchSession:
+    """A ``requests`` session answering as FutureSearch does once it is done."""
+
+    def __init__(self) -> None:
+        """Start with no key seen."""
+        self.keys: set[str] = set()
+
+    def request(self, _method: str, url: str, **sending: object) -> requests.Response:
+        """Answer one request.
+
+        Args:
+            _method: The HTTP method, unused.
+            url: The address asked for.
+            **sending: The body, headers and limits.
+
+        Returns:
+            The canned reply.
+        """
+        self.keys.add(sending["headers"]["authorization"])
+        reply = {
+            "task_id": "0b7f6a34-6a0e-4c0e-9a55-0f6b8a4f2f11",
+            "status": "settled" if url.endswith("/cost") else "completed",
+            "data": [{"probability": 40, "rationale": "Why."}],
+            "cost_dollars": 1.5,
+        }
+        response = requests.Response()
+        response.status_code = 200
+        response._content = json.dumps(reply).encode()
+        return response
+
+
+def _futuresearch_arguments(out: Path) -> list[str]:
+    """Return the recorder's command line for one low-effort question."""
+    asked = "--question Will-it? --rules Yes-if-it-does. --closes 2027-01-31"
+    return [*asked.split(), "--effort", "low", "--out", str(out)]
+
+
+def test_a_recorded_futuresearch_forecast_never_holds_the_key(tmp_path: Path) -> None:
+    """The key goes out with every request and into no file."""
+    out = tmp_path / "forecast.json"
+    args = _FUTURESEARCH._parse_args(_futuresearch_arguments(out))
+    session = _FutureSearchSession()
+
+    forecast = _FUTURESEARCH.record(args, key="fs-canary", session=session)
+
+    assert (forecast.probability_ppm, forecast.cost_micros) == (400_000, 1_500_000)
+    assert session.keys == {"Bearer fs-canary"}
+    recorded = out.read_text(encoding="utf-8")
+    assert "fs-canary" not in recorded
+    assert len(json.loads(recorded)) == 4
+
+
+def test_the_futuresearch_recorder_buys_nothing_without_a_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It stops at once, and names the variable."""
+    monkeypatch.delenv("FUTURESEARCH_API_KEY", raising=False)
+
+    with pytest.raises(SystemExit, match="FUTURESEARCH_API_KEY"):
+        _FUTURESEARCH.main(_futuresearch_arguments(tmp_path / "forecast.json"))

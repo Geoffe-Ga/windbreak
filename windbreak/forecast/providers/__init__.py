@@ -64,8 +64,10 @@ from windbreak.forecast.providers.fetch_live import (
 )
 from windbreak.forecast.providers.fixture import FixtureVoteProvider
 from windbreak.forecast.providers.futuresearch import (
+    FUTURESEARCH_ENDPOINT,
+    FUTURESEARCH_PROVIDER,
+    MOST_ONE_FORECAST_COSTS_MICROS,
     FutureSearchProvider,
-    FutureSearchProviderConfig,
 )
 from windbreak.forecast.providers.http_cassettes import (
     ForbiddenLiveHttpTransport,
@@ -94,6 +96,9 @@ __all__ = [
     "DEFAULT_MODEL_RATE_TABLE",
     "DEFAULT_PROVIDER_PRICE_TABLE",
     "DEFAULT_VOTE_ENSEMBLE",
+    "FUTURESEARCH_ENDPOINT",
+    "FUTURESEARCH_PROVIDER",
+    "MOST_ONE_FORECAST_COSTS_MICROS",
     "OPENAI_CHAT_ENDPOINT",
     "AnthropicMessagesTransport",
     "BodyTooLargeError",
@@ -104,7 +109,6 @@ __all__ = [
     "ForbiddenLiveHttpTransport",
     "ForecastProvider",
     "FutureSearchProvider",
-    "FutureSearchProviderConfig",
     "HttpRequest",
     "HttpResponse",
     "HttpTransport",

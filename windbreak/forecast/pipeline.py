@@ -778,6 +778,20 @@ class _Evidence:
     abstention_reason: str | None
 
 
+#: What the votes are given when every one of them does its own research (issue
+#: #556): nothing, at no cost. With no source windbreak checked itself, such a
+#: forecast can't back a live order (issue #565).
+_LEFT_TO_THE_FORECASTERS: Final = _Evidence(
+    citations=(),
+    quotes=(),
+    source_notes=("no source was checked: the forecaster does its own research",),
+    summary="Research: done by the forecaster itself, and not checked here",
+    verified_count=0,
+    cost_micros=0,
+    abstention_reason=None,
+)
+
+
 def _recorded_evidence(
     market: NormalizedMarket,
     *,
@@ -855,6 +869,54 @@ def _researched_evidence(
         verified_count=result.source_count,
         cost_micros=result.cost_micros,
         abstention_reason=result.abstention_reason,
+    )
+
+
+def _gather_evidence(
+    market: NormalizedMarket,
+    *,
+    researcher: Researcher | None,
+    left_to_forecasters: bool,
+    tools: ResearchTools,
+    created_at: datetime,
+    max_pages: int | None,
+    search_price_micros: int,
+    ledger: ForecastLedgerWriter | None,
+) -> _Evidence:
+    """Find out about the market, whichever way this run does it.
+
+    Args:
+        market: The market under forecast.
+        researcher: Who does the research, or ``None`` to replay a recording
+            (keyword-only).
+        left_to_forecasters: Whether every vote does its own, so that nothing is
+            done here (keyword-only).
+        tools: The sandboxed tools pages are read through (keyword-only).
+        created_at: The run's creation instant (keyword-only).
+        max_pages: The most pages to read, or ``None`` (keyword-only).
+        search_price_micros: What a recorded search is booked at (keyword-only).
+        ledger: Where the research is recorded, or ``None`` (keyword-only).
+
+    Returns:
+        The evidence.
+    """
+    if left_to_forecasters:
+        return _LEFT_TO_THE_FORECASTERS
+    if researcher is None:
+        return _recorded_evidence(
+            market,
+            tools=tools,
+            created_at=created_at,
+            max_pages=max_pages,
+            search_price_micros=search_price_micros,
+        )
+    return _researched_evidence(
+        market,
+        researcher,
+        tools=tools,
+        created_at=created_at,
+        max_pages=max_pages,
+        ledger=ledger,
     )
 
 
@@ -2133,6 +2195,7 @@ def run_pipeline(
     price_weight_ppm: int = DEFAULT_PRICE_WEIGHT_PPM,
     researcher: Researcher | None = None,
     challenger: Challenger | None = None,
+    forecasters_do_research: bool = False,
 ) -> ForecastRecord:
     """Run the twelve-stage pipeline into a schema-valid forecast record.
 
@@ -2228,6 +2291,10 @@ def run_pipeline(
             every quote is checked on its page. When nothing it says checks out
             the run abstains, naming which of three things went wrong. ``None``
             replays recorded searches from ``research_tools`` instead.
+        forecasters_do_research: Whether every ensemble member researches for
+            itself (keyword-only; issue #556). Nothing is searched, read or booked
+            here then, and the record can't back a live order: no source was
+            checked (issue #565).
         challenger: Who argues against the first answer before the votes
             (keyword-only; issue #653). The votes are shown the argument. When it
             fails, or with ``None``, the record says it wasn't done.
@@ -2270,23 +2337,15 @@ def run_pipeline(
     max_pages = _open_budget_day(budget, created_at)
     question_hash = normalize_question(market)
     criteria = extract_resolution_criteria(market)
-    evidence = (
-        _recorded_evidence(
-            market,
-            tools=research_tools,
-            created_at=created_at,
-            max_pages=max_pages,
-            search_price_micros=search_price_micros,
-        )
-        if researcher is None
-        else _researched_evidence(
-            market,
-            researcher,
-            tools=research_tools,
-            created_at=created_at,
-            max_pages=max_pages,
-            ledger=ledger,
-        )
+    evidence = _gather_evidence(
+        market,
+        researcher=researcher,
+        left_to_forecasters=forecasters_do_research,
+        tools=research_tools,
+        created_at=created_at,
+        max_pages=max_pages,
+        search_price_micros=search_price_micros,
+        ledger=ledger,
     )
     if evidence.abstention_reason is not None:
         _charge_research(budget, evidence.cost_micros, market, created_at)
@@ -2344,7 +2403,9 @@ def run_pipeline(
         source_notes=evidence.source_notes,
         canary_gate=canary_gate,
         verified_count=evidence.verified_count,
-        min_verified_citations=min_verified_citations,
+        # Never less than one: a forecast that rests on nothing checked here must
+        # not reach a live order because the bar was set to zero (issue #565).
+        min_verified_citations=max(1, min_verified_citations),
         calibration_map=calibration_map,
         ledger=ledger,
         provider_gate=provider_gate,

@@ -54,6 +54,7 @@ from windbreak.forecast.pipeline import (
     CALIBRATION_MAP_APPLIED_EVENT,
     FORECAST_OUTPUT_DISCARDED_EVENT,
     PROVIDER_GATE_HELD_EVENT,
+    PROVIDER_REPORTED_SOURCE_TYPE,
     InMemoryForecastLedger,
     _apply_and_record_calibration,
     _build_abstention_record,
@@ -62,7 +63,11 @@ from windbreak.forecast.pipeline import (
     normalize_question,
     run_pipeline,
 )
-from windbreak.forecast.providers import DEFAULT_VOTE_ENSEMBLE, ProviderForecast
+from windbreak.forecast.providers import (
+    DEFAULT_VOTE_ENSEMBLE,
+    ProviderCitation,
+    ProviderForecast,
+)
 from windbreak.forecast.providers.base import ProviderVoteError
 from windbreak.forecast.providers.track_record import (
     DEFAULT_MIN_BRIER_SKILL_PPM,
@@ -738,3 +743,42 @@ def test_run_pipeline_charges_nothing_when_an_uncaught_error_ends_it(
 
     assert budget.day_spent_micros(at=created_at) == 0
     assert ledger.events_by_type(BUDGET_SPEND_RECORDED_EVENT) == ()
+
+
+def test_a_providers_own_citations_are_kept_but_never_count_as_checked(
+    market: NormalizedMarket,
+    baseline: BaselineQuoteSnapshot,
+    created_at: datetime,
+    research_tools: ResearchTools,
+) -> None:
+    """They land on the record for an auditor, and live eligibility ignores them."""
+
+    def run(*reported: ProviderCitation) -> ForecastRecord:
+        """Forecast with every vote reporting ``reported``."""
+        vote = ProviderForecast(
+            probability_ppm=600_000,
+            rationale_summary="steady evidence",
+            citations=reported,
+            cost_micros=0,
+            provider="openai",
+            model_version="m",
+            training_cutoff="2025-01-01",
+            response_fingerprint="f" * 64,
+        )
+        return run_pipeline(
+            market,
+            baseline,
+            transport=ForbiddenLiveTransport(),
+            created_at=created_at,
+            research_tools=research_tools,
+            provider_factory=lambda _member: _SucceedingProvider(vote),
+        )
+
+    without = run()
+    found = run(ProviderCitation("https://provider.example/report", None, "Seen."))
+
+    added = [c for c in found.citations if c not in without.citations]
+    assert {(c.url, c.source_type) for c in added} == {
+        ("https://provider.example/report", PROVIDER_REPORTED_SOURCE_TYPE)
+    }
+    assert found.eligible_for_live == without.eligible_for_live

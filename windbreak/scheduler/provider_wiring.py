@@ -94,9 +94,12 @@ from windbreak.forecast.corpus import (
 )
 from windbreak.forecast.providers import (
     ANTHROPIC_MESSAGES_ENDPOINT,
+    FUTURESEARCH_PROVIDER,
+    MOST_ONE_FORECAST_COSTS_MICROS,
     OPENAI_CHAT_ENDPOINT,
     AnthropicMessagesTransport,
     FixtureVoteProvider,
+    FutureSearchProvider,
     LiveFetchConfig,
     LiveFetchTransport,
     OpenAiChatTransport,
@@ -201,11 +204,16 @@ class LiveProviderHttp:
             research, whose forecasts then abstain before any vote (SPEC S8.8).
         fetch: The HTTP transport pages are read over, holding no key, or
             ``None`` alongside ``research``.
+        futuresearch: The HTTP transport the hosted forecaster is asked over,
+            holding its key, or ``None`` when no ensemble member is it (issue
+            #555). Kept out of ``llm``, whose transports take a prompt and send
+            back text.
     """
 
     llm: Mapping[str, HttpTransport]
     research: HttpTransport | None
     fetch: HttpTransport | None
+    futuresearch: HttpTransport | None = None
 
 
 class OfflineResearchTransport:
@@ -438,8 +446,33 @@ def routable_live_providers() -> frozenset[str]:
     return frozenset(_LLM_ADAPTER_BUILDERS)
 
 
+def futuresearch_efforts(config: WindbreakConfig) -> tuple[str, ...]:
+    """Return the effort level of each ensemble member that asks FutureSearch.
+
+    Args:
+        config: The active configuration.
+    """
+    return tuple(
+        member.model_version
+        for member in config.forecast.vote_ensemble
+        if member.provider == FUTURESEARCH_PROVIDER
+    )
+
+
+def forecasters_do_research(config: WindbreakConfig) -> bool:
+    """Return whether every vote comes from a forecaster that researches for itself.
+
+    One AI vote among them still needs evidence to go on, so then the run
+    researches as usual (issue #556).
+
+    Args:
+        config: The active configuration.
+    """
+    return len(futuresearch_efforts(config)) == len(config.forecast.vote_ensemble)
+
+
 def live_model_providers(config: WindbreakConfig) -> tuple[str, ...]:
-    """Return the distinct providers the votes and the first look draw on.
+    """Return the distinct AI vendors the votes and the first look draw on.
 
     Order-preserving and de-duplicated, because the default ensemble names one
     provider twice (two OpenAI models) and only one transport per provider is
@@ -452,12 +485,18 @@ def live_model_providers(config: WindbreakConfig) -> tuple[str, ...]:
         Each distinct provider identifier, in first-appearance order.
     """
     forecast = config.forecast
-    votes = (member.provider for member in forecast.vote_ensemble)
+    votes = (
+        member.provider
+        for member in forecast.vote_ensemble
+        if member.provider != FUTURESEARCH_PROVIDER
+    )
     return tuple(dict.fromkeys((*votes, forecast.triage_model.provider)))
 
 
 def models_in_use(config: WindbreakConfig) -> tuple[ModelRef, ...]:
     """Return every distinct AI model a live run asks (issue #693).
+
+    FutureSearch picks its own models, so there is none of its to name.
 
     Args:
         config: The active configuration.
@@ -466,19 +505,18 @@ def models_in_use(config: WindbreakConfig) -> tuple[ModelRef, ...]:
     votes = (
         ModelRef(member.provider, member.model_version)
         for member in forecast.vote_ensemble
+        if member.provider != FUTURESEARCH_PROVIDER
     )
-    return tuple(
-        dict.fromkeys((*votes, forecast.triage_model, forecast.research.model))
-    )
+    research = () if forecasters_do_research(config) else (forecast.research.model,)
+    return tuple(dict.fromkeys((*votes, forecast.triage_model, *research)))
 
 
 def _require_routable(config: WindbreakConfig, provider_http: LiveProviderHttp) -> None:
     """Refuse a live ensemble naming a provider this deployment cannot route.
 
     ``EnsembleMemberConfig.provider`` is a free string, so nothing else stops an
-    operator adding a provider with no live adapter -- ``futuresearch``, whose
-    provider is a :class:`ForecastProvider` rather than a completion transport
-    and so does not ride this seam at all, or simply a typo. Left unchecked that
+    operator adding a provider with no live adapter, or simply a typo. Left
+    unchecked that
     surfaces as a per-vote
     :class:`~windbreak.forecast.providers.base.ProviderNotRoutableError`
     mid-tick; refusing here turns it into a clean startup failure naming the
@@ -490,8 +528,10 @@ def _require_routable(config: WindbreakConfig, provider_http: LiveProviderHttp) 
 
     Raises:
         ValueError: If any ensemble provider has no live adapter, or has one but
-            no HTTP seam was built for it.
+            no HTTP seam was built for it, or FutureSearch is asked for something
+            it doesn't sell or this budget can't pay for.
     """
+    _require_futuresearch_usable(config, provider_http)
     routable = sorted(routable_live_providers())
     for provider in live_model_providers(config):
         if provider not in _LLM_ADAPTER_BUILDERS:
@@ -509,6 +549,50 @@ def _require_routable(config: WindbreakConfig, provider_http: LiveProviderHttp) 
                 f"or name another model"
             )
             raise ValueError(msg)
+
+
+def _require_futuresearch_usable(
+    config: WindbreakConfig, provider_http: LiveProviderHttp
+) -> None:
+    """Refuse to start when a FutureSearch forecast could only fail or overrun.
+
+    Checked before the first one is bought: one that costs more than a forecast
+    may is paid for all the same.
+
+    Args:
+        config: The active configuration.
+        provider_http: The live HTTP seams supplied for it.
+
+    Raises:
+        ValueError: If a member names no effort level it sells, no transport was
+            built for it, or its forecasts could cost more than
+            ``forecast.budget.per_forecast_micros``.
+    """
+    efforts = futuresearch_efforts(config)
+    if not efforts:
+        return
+    unknown = sorted(set(efforts) - set(MOST_ONE_FORECAST_COSTS_MICROS))
+    if unknown:
+        msg = (
+            f"forecast.vote_ensemble asks futuresearch for {unknown}; its "
+            f"model_version is the effort to buy, one of "
+            f"{sorted(MOST_ONE_FORECAST_COSTS_MICROS)}"
+        )
+        raise ValueError(msg)
+    if provider_http.futuresearch is None:
+        msg = "forecast.vote_ensemble names futuresearch, but it has no live HTTP seam"
+        raise ValueError(msg)
+    most = STAGE0_PRIOR_COST_MICROS + sum(
+        MOST_ONE_FORECAST_COSTS_MICROS[effort] for effort in efforts
+    )
+    allowed = config.forecast.budget.per_forecast_micros
+    if most > allowed:
+        msg = (
+            f"one forecast with futuresearch at effort {list(efforts)} may cost "
+            f"{most} micros, more than forecast.budget.per_forecast_micros "
+            f"({allowed}); raise that limit or buy a lower effort"
+        )
+        raise ValueError(msg)
 
 
 def build_live_llm_transport(
@@ -786,7 +870,9 @@ def rate_table_from_config(config: WindbreakConfig) -> ModelRateTable:
     )
 
 
-def build_provider_factory(config: WindbreakConfig, *, live: bool) -> ProviderFactory:
+def build_provider_factory(
+    config: WindbreakConfig, *, live: bool, futuresearch: HttpTransport | None = None
+) -> ProviderFactory:
     """Build the per-member vote-provider factory the pipeline drives.
 
     In cassette mode this returns the bare
@@ -799,6 +885,10 @@ def build_provider_factory(config: WindbreakConfig, *, live: bool) -> ProviderFa
     pair -- see this module's docstring for why the wrap is deliberately
     live-only.
 
+    FutureSearch is not wrapped (issue #568). It says what it billed, so there is
+    nothing to price, and trying a forecast again would buy it twice, so it keeps
+    its own rules on what may be tried again.
+
     The completion transport is taken *per call* rather than captured here, so
     the factory stays a policy ("how a vote is wrapped") rather than a closure
     over one specific transport. That is what keeps
@@ -810,6 +900,8 @@ def build_provider_factory(config: WindbreakConfig, *, live: bool) -> ProviderFa
     Args:
         config: The active configuration supplying policy and prices.
         live: Whether the live provider transport is selected (keyword-only).
+        futuresearch: The transport FutureSearch is asked over, or ``None`` when
+            no member is it (keyword-only).
 
     Returns:
         A factory building one provider per (transport, ensemble member) pair.
@@ -830,8 +922,15 @@ def build_provider_factory(config: WindbreakConfig, *, live: bool) -> ProviderFa
             member: The vote-ensemble member to build a provider for.
 
         Returns:
-            The wrapped provider.
+            The wrapped provider, or FutureSearch's own.
         """
+        if member.provider == FUTURESEARCH_PROVIDER and futuresearch is not None:
+            return FutureSearchProvider(
+                futuresearch,
+                effort=member.model_version,
+                monotonic_ms=monotonic_ms,
+                sleep_ms=sleep_ms,
+            )
         return RetryingProvider(
             FixtureVoteProvider(transport, member),
             provider_name=member.provider,

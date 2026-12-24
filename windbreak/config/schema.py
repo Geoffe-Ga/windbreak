@@ -127,8 +127,7 @@ class AlertSink:
 
     **No credential-bearing destination is stored here.** Every field below
     names an *environment variable*, exactly as
-    :attr:`FutureSearchProviderSettings.api_key_env` and
-    :attr:`ResearchSettings.search_api_key_env` do, and
+    :attr:`ProviderTransportConfig.openai_api_key_env` does, and
     :func:`windbreak.alerts.factory.build_sinks` resolves it against the process
     environment at composition time. The indirection is structural, not
     cosmetic: a configuration leaf is flattened by
@@ -554,36 +553,6 @@ def _default_vote_ensemble() -> tuple[EnsembleMemberConfig, ...]:
     )
 
 
-@dataclass(frozen=True, slots=True)
-class FutureSearchProviderSettings:
-    """The FutureSearch research-forecaster provider's config-schema section.
-
-    The config-schema mirror of
-    :class:`windbreak.forecast.providers.futuresearch.FutureSearchProviderConfig`,
-    with SPEC-integer-units-only leaves. ``endpoint_url`` and
-    ``pinned_forecaster_versions`` have no natural real-world default, so -- like
-    :class:`AlertSink` and :class:`ModelRef` elsewhere in this schema -- they
-    default to the repo's "operator must fill this in" placeholder idiom rather
-    than an invented, plausible-looking endpoint/version.
-
-    Attributes:
-        endpoint_url: The forecast endpoint the provider POSTs to.
-        pinned_forecaster_versions: The operator-pinned forecaster versions a
-            reported version must belong to (else drift).
-        api_key_env: The environment variable a live transport reads the API
-            key from.
-        per_call_ceiling_micros: The reported-cost fallback, in micros.
-        reject_on_version_drift: Whether an unpinned reported version rejects
-            (strict) or proceeds with a logged warning.
-    """
-
-    endpoint_url: str = UNCONFIGURED_PLACEHOLDER
-    pinned_forecaster_versions: tuple[str, ...] = ("pinned-by-operator",)
-    api_key_env: str = "FUTURESEARCH_API_KEY"
-    per_call_ceiling_micros: int = 2000000
-    reject_on_version_drift: bool = True
-
-
 #: The shipped ceiling on the *total* bytes the research fetch cache may hold
 #: (issue #453): 256 MiB. The cache is an archive of fetched research payloads
 #: rooted, in the shipped compose stack, on the same named volume as the
@@ -790,16 +759,9 @@ def _default_provider_prices() -> tuple[ProviderPrice, ...]:
     engine's own ``DEFAULT_PROVIDER_PRICE_TABLE`` the prices are mirror-equal,
     pinned by test.
 
-    ``futuresearch`` is deliberately absent even though the engine's table
-    prices it. Its provider is a ``ForecastProvider`` that does its own
-    research, not an ``LlmTransport``, so it does not ride the routed
-    completion seam this configuration selects; listing it here would advertise
-    a live provider the composition root would then refuse at startup. An
-    operator who wires it through the ``run_pipeline`` seam directly still gets
-    the engine's own list price. The network-free fixture provider is absent for
-    a different reason: its true cost is zero and rides on
-    ``ProviderForecast.cost_micros`` directly, never through this fail-closed
-    (never-zero) list-price table.
+    ``futuresearch`` is absent because it says what each forecast was billed at,
+    and the network-free fixture provider because its true cost is zero. Neither
+    is ever charged a list price.
 
     Returns:
         The default per-provider list prices.
@@ -872,12 +834,10 @@ class ProviderTransportConfig:
     ``WindbreakConfig()`` -- stays offline and byte-deterministic by omission.
     Going live is an explicit written act, never a default.
 
-    The two ``*_api_key_env`` leaves name *environment variables*, never keys.
+    The ``*_api_key_env`` leaves name *environment variables*, never keys.
     Every config leaf is flattened verbatim into the hash-chained ledger via
     ``diff_configs`` -> ``ConfigLoaded``, so a secret placed in configuration is
-    a secret in the audit trail permanently; this follows
-    :attr:`FutureSearchProviderSettings.api_key_env` and
-    :attr:`ResearchSettings.search_api_key_env`. Reading the named variable is
+    a secret in the audit trail permanently. Reading the named variable is
     the CLI composition root's job -- neither this module nor the forecast
     engine ever touches the process environment.
 
@@ -891,6 +851,9 @@ class ProviderTransportConfig:
             read from -- the variable's *name*, never the key.
         openai_api_key_env: The environment variable the OpenAI key is read
             from -- the variable's *name*, never the key.
+        futuresearch_api_key_env: The environment variable the FutureSearch key
+            is read from -- the variable's *name*, never the key. Read only when
+            ``vote_ensemble`` names it.
         retry: The bounded-retry policy each provider vote runs under.
         prices: The per-provider per-attempt list prices, in micros. Since issue
             #451 these are the *affordability estimate* the retry layer gates an
@@ -915,6 +878,7 @@ class ProviderTransportConfig:
     request_timeout_seconds: int = 120
     anthropic_api_key_env: str = "ANTHROPIC_API_KEY"
     openai_api_key_env: str = "OPENAI_API_KEY"
+    futuresearch_api_key_env: str = "FUTURESEARCH_API_KEY"
     retry: ProviderRetryConfig = field(default_factory=ProviderRetryConfig)
     prices: tuple[ProviderPrice, ...] = field(default_factory=_default_provider_prices)
     unknown_provider_price_micros: int = 1_000_000
@@ -962,9 +926,10 @@ class ForecastConfig:
     retained verbatim for YAML-key and config-hash stability and deprecated for
     vote purposes (ADR-0006, issue #240); it no longer sources vote-stage
     behaviour. Both fields still contribute to the outbound network allowlist.
-    ``futuresearch`` (issue #189) configures the hosted research-forecaster
-    provider. ``provider_gate`` (issue #194) sets the per-provider track-record
-    thresholds a voting provider must clear to be live-eligible.
+    A member whose ``provider`` is ``futuresearch`` is a hosted forecaster that does
+    its own research, and its ``model_version`` is the effort to buy, ``low`` or
+    ``high`` (issue #558). ``provider_gate`` (issue #194) sets the per-provider
+    track-record thresholds a voting provider must clear to be live-eligible.
     ``shrink_to_market_lambda_ppm`` is how much of a forecast is the market price,
     with the AI holding the rest. The weekly report proposes a better weight once
     enough markets have settled, and the owner accepts it by editing this value.
@@ -982,9 +947,6 @@ class ForecastConfig:
     canary: CanaryConfig = field(default_factory=CanaryConfig)
     vote_ensemble: tuple[EnsembleMemberConfig, ...] = field(
         default_factory=_default_vote_ensemble
-    )
-    futuresearch: FutureSearchProviderSettings = field(
-        default_factory=FutureSearchProviderSettings
     )
     research: ResearchSettings = field(default_factory=ResearchSettings)
     provider_gate: ProviderGateConfig = field(default_factory=ProviderGateConfig)
