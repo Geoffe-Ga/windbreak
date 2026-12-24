@@ -428,8 +428,13 @@ def _default_ensemble() -> tuple[ModelRef, ...]:
 
 
 def _default_triage_model() -> ModelRef:
-    """Return the SPEC §16 default triage model reference."""
-    return ModelRef("cheapest-adequate", "pinned-by-operator")
+    """Return the default first-look model (SPEC §8.4).
+
+    A real model, so an operator who names none still gets a first look. It is
+    OpenAI's smallest current one, and mirror-equal to the forecast engine's own
+    default, pinned by test.
+    """
+    return ModelRef("openai", "gpt-6-luna")
 
 
 def _default_vote_ensemble() -> tuple[EnsembleMemberConfig, ...]:
@@ -732,8 +737,9 @@ class ModelTokenPrice:
 def _default_model_token_prices() -> tuple[ModelTokenPrice, ...]:
     """Return the default per-model token rates (issue #451).
 
-    Covers exactly the three models :attr:`ForecastConfig.vote_ensemble` pins,
-    at their vendors' published list rates. Mirror-equal to the forecast
+    Covers exactly the three models :attr:`ForecastConfig.vote_ensemble` pins
+    and :attr:`ForecastConfig.triage_model`, at their vendors' published list
+    rates. Mirror-equal to the forecast
     engine's own ``DEFAULT_MODEL_RATE_TABLE``, pinned by test -- the same
     arrangement ``prices`` has with ``DEFAULT_PROVIDER_PRICE_TABLE``.
 
@@ -747,6 +753,7 @@ def _default_model_token_prices() -> tuple[ModelTokenPrice, ...]:
         ModelTokenPrice("gpt-6.2-sol", 2_000_000, 10_000_000),
         ModelTokenPrice("gpt-6.1-terra", 1_000_000, 5_000_000),
         ModelTokenPrice("claude-sonnet-5-6", 2_000_000, 10_000_000),
+        ModelTokenPrice("gpt-6-luna", 100_000, 500_000),
     )
 
 
@@ -855,8 +862,10 @@ class ForecastConfig:
 
     ensemble: tuple[ModelRef, ...] = field(default_factory=_default_ensemble)
     triage_model: ModelRef = field(default_factory=_default_triage_model)
-    triage_threshold_ppm: int = 50000
-    shrink_to_market_lambda_ppm: int = 670000
+    triage_threshold_ppm: int = field(default=50000, metadata={_CONVERT: "share_ppm"})
+    shrink_to_market_lambda_ppm: int = field(
+        default=670000, metadata={_CONVERT: "share_ppm"}
+    )
     budget: ForecastBudget = field(default_factory=ForecastBudget)
     min_verified_citations: int = 3
     canary: CanaryConfig = field(default_factory=CanaryConfig)

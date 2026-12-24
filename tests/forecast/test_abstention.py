@@ -38,8 +38,10 @@ from typing import TYPE_CHECKING
 import pytest
 
 from windbreak.forecast import (
+    FirstLook,
     ForbiddenLiveTransport,
     InMemoryTriageLedger,
+    TriageModel,
     run_triaged_pipeline,
 )
 from windbreak.forecast.citations import FAILURE_CONTENT_HASH_MISMATCH
@@ -48,6 +50,7 @@ from windbreak.forecast.pipeline import (
     DEFAULT_MIN_VERIFIED_CITATIONS,
     run_pipeline,
 )
+from windbreak.forecast.providers import FixtureVoteProvider
 from windbreak.forecast.records import (
     ForecastRecord,
     forecast_record_to_payload,
@@ -523,18 +526,29 @@ def test_triaged_pipeline_abstained_record_is_ledgered_as_proceed(
     )
     ledger = InMemoryTriageLedger()
 
+    model = TriageModel("openai", "small-and-cheap")
+
     record = run_triaged_pipeline(
         market,
         baseline,
-        triage_transport=make_fake_vote_transport(("600000",)),
-        full_transport=ForbiddenLiveTransport(),
+        first_look=FirstLook(
+            model, FixtureVoteProvider(make_fake_vote_transport(), model)
+        ),
+        run_full=lambda budget: run_pipeline(
+            market,
+            baseline,
+            transport=ForbiddenLiveTransport(),
+            created_at=created_at,
+            research_tools=tools,
+            budget=budget,
+        ),
         ledger=ledger,
         created_at=created_at,
-        research_tools=tools,
         operator_flagged=True,
         budget=research_budget,
     )
 
+    assert record is not None
     assert record.abstention_reason == ABSTENTION_NO_VERIFIED_CITATIONS
     assert record.eligible_for_live is False
     proceed_events = ledger.events_by_type(TRIAGE_PROCEED_EVENT)

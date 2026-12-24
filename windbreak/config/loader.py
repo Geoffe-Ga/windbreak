@@ -93,8 +93,28 @@ def confidence_to_ppm(value: object, path: str) -> int:
     return ppm
 
 
+def share_ppm(value: object, path: str) -> int:
+    """Read a share or probability already written in parts-per-million.
+
+    Args:
+        value: The raw YAML value.
+        path: The dotted config path, for error messages.
+
+    Returns:
+        The value, unchanged.
+
+    Raises:
+        ConfigError: If ``value`` is not an integer in ``[0, 1_000_000]``.
+    """
+    if not isinstance(value, int) or isinstance(value, bool):
+        _type_error("an integer", value, path)
+    if not 0 <= value <= _PPM_SCALE:
+        raise ConfigError(f"{path}: must be between 0 and {_PPM_SCALE}, got {value}")
+    return value
+
+
 #: Registry mapping a schema field's ``convert`` tag to its converter.
-_CONVERTERS = {"confidence_to_ppm": confidence_to_ppm}
+_CONVERTERS = {"confidence_to_ppm": confidence_to_ppm, "share_ppm": share_ppm}
 
 
 def _is_union(origin: object) -> bool:

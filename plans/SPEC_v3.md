@@ -374,7 +374,11 @@ Allowed: `search`, `fetch`, citation verification. Forbidden: ledger queries, co
 
 ### 8.4 Two-stage triage (cost defense, T11)
 
-Stage 0: a single cheap model produces a rough prior from the normalized question plus baseline price, at ≤ ~2% (1/50) of the **full-pipeline research cost** — the spend this stage exists to avoid — and *not* of the per-forecast ceiling, which is itself derived from that cost (§16.1). Stage 0's charge is levied against the same forecast as the full run, so the per-forecast ceiling governs their total, never either stage alone. The full research pipeline runs only if `|prior − executable_price| ≥ triage_threshold` (default 5 points), the market is operator-flagged, or a refresh trigger fired (§'s screener policy). Triage-only records are stored with `triage_stage="triage_only"` and are never live-eligible. Both stages' costs are ledgered; the evaluation system reports research cost per resolved forecast and per profitable trade.
+**The first look (v3.1).** Before any full research, one cheap model (`forecast.triage_model`) reads the market's question and complete rules, exactly as a vote does, and gives its own number. It isn't shown the price: a model shown the price repeats it, and a first look that repeats the price would skip everything. It may cost at most ~2% (1/50) of the **full-pipeline research cost**, the spend it exists to avoid, and *not* of the per-forecast ceiling, which is itself derived from that cost (§16.1). It is booked at what it really cost, against the same forecast as the full run, so the per-forecast ceiling governs their total, never either stage alone.
+
+The full research pipeline runs only if `|first look − executable_price| ≥ triage_threshold` (default 5 points), the cheap model says it can't tell, the market is operator-flagged, or a refresh trigger fired (§'s screener policy). A first look that fails is not an answer: no research follows, no number stands in for it, and the failure is recorded.
+
+Every first look is ledgered as `FirstLookRecorded` before any full research, with its number beside the price, so skipped markets can be checked later against how they turned out. A skipped market is no forecast: it writes no `ForecastCreated` and is never scored or bet on. A replayed run takes no first look, because it costs nothing. Both stages' costs are ledgered; the evaluation system reports research cost per resolved forecast and per profitable trade.
 
 ### 8.5 Prompt-injection defense (T1)
 
@@ -723,7 +727,7 @@ forecast:
   ensemble:
     - {provider: anthropic, model: "pinned-by-operator"}
     - {provider: openai,    model: "pinned-by-operator"}
-  triage_model: {provider: "cheapest-adequate", model: "pinned-by-operator"}
+  triage_model: {provider: "openai", model: "gpt-6-luna"}
   triage_threshold_ppm: 50000            # full pipeline only if |prior − price| ≥ 5 pts
   shrink_to_market_lambda_ppm: 670000
   budget: {per_forecast_micros: 3090000, per_day_micros: 20000000, per_month_micros: 30000000, max_pages: 20}
@@ -750,10 +754,10 @@ alerts:
 
 ### 16.1 Research-budget headroom (normative)
 
-`per_forecast_micros` is **derived, not chosen**. It is exactly what the most expensive *correct* forecast can cost — a triaged PROCEED-path run in which every ensemble member exhausts its retry allowance:
+`per_forecast_micros` is **derived, not chosen**. It is exactly what the most expensive *correct* forecast can cost: a first look and every ensemble member each exhausting its retry allowance, and every search made.
 
 ```
-per_forecast_micros = stage0_prior_cost                       #    60_000
+per_forecast_micros = first_look_max_cost                     #    60_000
                     + searches × search_price_micros          # 3 × 10_000
                     + ensemble_size × retry.max_cost_micros   # 3 × 1_000_000
                     = 3_090_000
@@ -768,7 +772,7 @@ Consequences that bind the implementation:
 
 - Costs are real (issue #657): a model call costs its token counts at the published rates, a search costs `research.search_price_micros`, and a replayed run costs nothing. No flat charge stands in for either.
 - Each term is defined once, in `windbreak/forecast/budget.py`; `pipeline` and `triage` import them rather than restating them. Tests pin every term and the total as literals, so raising one without re-deriving the ceiling fails the suite.
-- `stage0_prior_cost` is an estimate, ~2% of what the full pipeline can cost (§8.4). Nothing pays it yet: no command runs triage.
+- `first_look_max_cost` is a true bound, ~2% of what the full pipeline can cost (§8.4): three tries at 20,000 micros each, enforced by the first look's provider. A real first look by the default model costs well under one cent.
 - `ensemble_size × retry.max_cost_micros` is a true bound, not an estimate. `RetryingProvider` checks accrued spend against `max_cost_micros` before every attempt and re-checks the total on success, so a member's booked spend cannot exceed it however the price table is configured. At the default price table the realistic worst case is lower (60,000 + 30,000 + 2,100,000 = 2,190,000); the ceiling is set by the enforced policy bound, because the price table is operator-editable and the bound is not.
 - `screener.max_candidates_per_tick` (3) times this ceiling fits inside `per_day_micros`, and a test pins that, so no tick can plan to spend more than a day.
 - `per_month_micros` is the bill's limit (§1.3), counted from the ledger so it survives a restart. It stops a forecast that *could* take the calendar month past it, so spending ends a little under the limit.

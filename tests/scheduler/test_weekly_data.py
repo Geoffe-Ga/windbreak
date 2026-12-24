@@ -287,6 +287,49 @@ def test_weekly_report_body_cost_meter_total_equals_summed_research_cost(
     assert str(1_000_000 + 2_500_007) in cost_section
 
 
+def test_the_cost_total_counts_every_first_look_but_not_as_a_forecast(
+    tmp_path: Path,
+) -> None:
+    """Deciding what to research costs money too, on a skipped market as well.
+
+    A skipped market is still no forecast, so it joins the total and none of the
+    counts that total is divided by.
+    """
+    from windbreak.ledger.events import FirstLookRecorded
+    from windbreak.scheduler.weekly_data import weekly_report_body
+
+    store = SqliteLedgerStore(tmp_path / "ledger.db")
+    for ticker, outcome in (("MKT-A", "researched"), ("MKT-B", "skipped")):
+        store.append(
+            FirstLookRecorded(
+                component=_COMPONENT,
+                market_ticker=ticker,
+                outcome=outcome,
+                first_look_ppm=460_000,
+                price_ppm=450_000,
+                threshold_ppm=50_000,
+                forced=False,
+                provider="openai",
+                model_version="gpt-6-luna",
+                cost_micros=700,
+                failure_code="",
+            )
+        )
+    _append_forecast(
+        store,
+        forecast_id="fc-0001",
+        market_ticker="MKT-A",
+        research_cost_micros=1_000_000,
+        market_price_baseline_pips=4500,
+    )
+
+    body = weekly_report_body(store.read_all(), today=date(2026, 1, 5))
+
+    cost_section = body.split("## Cost meter", 1)[1]
+    assert "1001400" in cost_section
+    assert body.count("MKT-B") == 0
+
+
 def test_weekly_report_body_ignores_non_forecast_created_records_in_the_cost_total(
     tmp_path: Path,
 ) -> None:

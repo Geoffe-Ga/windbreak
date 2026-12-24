@@ -178,7 +178,7 @@ PROVIDER_REPORTED_SOURCE_TYPE: Final = "provider_reported"
 _SHA256_PREFIX: Final = "sha256:"
 
 #: Deterministic rationale stamped on a zero-verified-citation abstention
-#: record (mirrors ``triage._TRIAGE_RATIONALE_MD``).
+#: record.
 _ABSTENTION_RATIONALE_NO_VERIFIED_CITATIONS_MD: Final = (
     "## Abstained forecast\n\n"
     "The full pipeline ran, but no gathered citation could be independently "
@@ -1869,8 +1869,8 @@ def _aggregate_into_record(
     """Aggregate the surviving votes into the final, live-gated record.
 
     Runs the median aggregation and calibration into the AI's own number, blends
-    it with the price into the point estimate, then assembles the schema-valid record. A
-    wired ``calibration_map`` is applied (ledgering the ppm transition) after
+    it with the price into the point estimate, then assembles the schema-valid
+    record. A wired ``calibration_map`` is applied (ledgering the ppm transition) after
     temporal-integrity is enforced; a wired ``provider_gate`` holds the run back
     from live eligibility (ledgering a hold) when any voting provider is
     unproven. Live eligibility is the AND of the canary gate staying open, the

@@ -252,12 +252,16 @@ def test_allowlist_from_config_derives_both_default_forecast_provider_hosts() ->
 
 
 def test_allowlist_from_config_unknown_forecast_provider_contributes_no_host() -> None:
-    """The default triage model's provider,
-    ``"cheapest-adequate"`` (not a real host-mapped provider name), never
-    resolves to a usable host -- fail closed on an unrecognized provider.
+    """A first-look model naming an unrecognized provider never resolves to a
+    usable host -- fail closed.
     """
     config = WindbreakConfig()
-    assert config.forecast.triage_model.provider == "cheapest-adequate"
+    config = dataclasses.replace(
+        config,
+        forecast=dataclasses.replace(
+            config.forecast, triage_model=ModelRef("cheapest-adequate", "any")
+        ),
+    )
 
     allowlist = allowlist_from_config(config)
 

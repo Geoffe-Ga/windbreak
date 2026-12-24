@@ -85,10 +85,19 @@ FULL_PIPELINE_RESEARCH_COST_MICROS: Final = (
     SEARCHES_PER_FORECAST * DEFAULT_SEARCH_PRICE_MICROS
 )
 
-#: The Stage-0 triage prior's cost, in micros: SPEC S8.4's ~2% of the pipeline it
-#: exists to avoid paying for. An estimate, unlike every other cost here, and one
-#: nothing pays: no command runs triage yet, and S1-08 replaces it.
-STAGE0_PRIOR_COST_MICROS: Final = 60_000
+#: How many tries a first look gets at the most it may cost.
+_FIRST_LOOK_ATTEMPTS: Final = 3
+
+#: The most one try at the first look may cost, in micros, and what a try whose
+#: cost can't be known is booked at. Far above what the default model charges
+#: for the longest reply it may write (under one cent).
+FIRST_LOOK_ATTEMPT_COST_MICROS: Final = 20_000
+
+#: The most a market's first look may cost across all its tries, in micros: SPEC
+#: S8.4's ~2% of the full forecast it exists to avoid paying for. A limit the
+#: first look's provider enforces, not a charge: a look is booked at what it
+#: really cost.
+STAGE0_PRIOR_COST_MICROS: Final = _FIRST_LOOK_ATTEMPTS * FIRST_LOOK_ATTEMPT_COST_MICROS
 
 #: How many members the default vote ensemble runs. Restated rather than
 #: imported from :data:`windbreak.forecast.providers.DEFAULT_VOTE_ENSEMBLE`,
@@ -108,7 +117,7 @@ DEFAULT_PER_MEMBER_VOTE_CEILING_MICROS: Final = 1_000_000
 #: ``budget.per_forecast_micros``).
 #:
 #: Derived, never invented: it is exactly what the most expensive *correct*
-#: triaged PROCEED-path forecast can spend -- the Stage-0 prior, plus its web
+#: forecast can spend -- the dearest first look, plus its web
 #: searches, plus every ensemble member spending its entire retry allowance. The
 #: intended headroom above that worst case is **zero**, and that is a deliberate
 #: choice in both directions (issue #394):
@@ -452,7 +461,8 @@ DEFAULT_PROVIDER_PRICE_TABLE: Final[ProviderPriceTable] = ProviderPriceTable(
 DEFAULT_UNMETERED_RESPONSE_MICROS: Final = DEFAULT_PER_MEMBER_VOTE_CEILING_MICROS
 
 #: The pinned default per-model token rates, covering exactly the three models
-#: :data:`windbreak.forecast.providers.DEFAULT_VOTE_ENSEMBLE` pins, at their
+#: :data:`windbreak.forecast.providers.DEFAULT_VOTE_ENSEMBLE` pins and the one
+#: that takes the first look (:mod:`windbreak.forecast.triage`), at their
 #: vendors' published list rates in micros per million tokens. A model absent
 #: from this table is not free: it charges
 #: :data:`DEFAULT_UNMETERED_RESPONSE_MICROS`.
@@ -473,6 +483,11 @@ DEFAULT_MODEL_RATE_TABLE: Final[ModelRateTable] = ModelRateTable(
             model_version="gpt-6.1-terra",
             input_micros_per_million_tokens=1_000_000,
             output_micros_per_million_tokens=5_000_000,
+        ),
+        "gpt-6-luna": ModelTokenRate(
+            model_version="gpt-6-luna",
+            input_micros_per_million_tokens=100_000,
+            output_micros_per_million_tokens=500_000,
         ),
         "claude-sonnet-5-6": ModelTokenRate(
             model_version="claude-sonnet-5-6",
@@ -746,7 +761,7 @@ class ResearchBudget:
             at: The run's creation instant, bucketing it to a UTC day
                 (keyword-only).
             may_cost_micros: The most this run may cost, in micros, or ``None``
-                for the per-forecast ceiling (keyword-only).
+                for what is left of the per-forecast ceiling (keyword-only).
 
         Raises:
             MonthlyBudgetExhaustedError: If ``at``'s UTC month has reached its
@@ -757,7 +772,7 @@ class ResearchBudget:
                 event is ledgered before the raise.
         """
         if may_cost_micros is None:
-            may_cost_micros = self._per_forecast_micros
+            may_cost_micros = self._per_forecast_micros - self._already_charged_micros
         self._ensure_month_open(at, may_cost_micros)
         day = _utc_day_key(at)
         spent = self._spend_by_day.get(day, 0)

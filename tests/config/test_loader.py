@@ -267,6 +267,39 @@ def test_bootstrap_confidence_rejects_non_finite(
         load_config(config_path)
 
 
+@pytest.mark.parametrize("key", ["shrink_to_market_lambda_ppm", "triage_threshold_ppm"])
+@pytest.mark.parametrize("bad_value", [-1, 1_000_001, True, 0.5])
+def test_a_forecast_share_outside_the_range_is_refused_at_load(
+    spec16_dict: dict[str, Any],
+    tmp_path: Path,
+    write_config: Callable[[Path, dict[str, Any]], Path],
+    key: str,
+    bad_value: object,
+) -> None:
+    """A bad weight or threshold stops the start, not the first forecast."""
+    mapping = copy.deepcopy(spec16_dict)
+    mapping["forecast"][key] = bad_value
+
+    with pytest.raises(ConfigError, match=rf"forecast\.{key}"):
+        load_config(write_config(tmp_path, mapping))
+
+
+@pytest.mark.parametrize("edge", [0, 1_000_000])
+def test_a_forecast_share_may_be_nothing_or_all(
+    spec16_dict: dict[str, Any],
+    tmp_path: Path,
+    write_config: Callable[[Path, dict[str, Any]], Path],
+    edge: int,
+) -> None:
+    """Trusting only the AI, or only the price, is the owner's choice to make."""
+    mapping = copy.deepcopy(spec16_dict)
+    mapping["forecast"]["shrink_to_market_lambda_ppm"] = edge
+
+    loaded = load_config(write_config(tmp_path, mapping))
+
+    assert loaded.forecast.shrink_to_market_lambda_ppm == edge
+
+
 def test_bootstrap_confidence_rejects_negative(
     spec16_dict: dict[str, Any],
     tmp_path: Path,
