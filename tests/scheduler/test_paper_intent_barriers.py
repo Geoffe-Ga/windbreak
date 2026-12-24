@@ -170,6 +170,7 @@ from windbreak.config.schema import (
     ForecastBudget,
     ForecastConfig,
     HorizonDays,
+    ProviderGateConfig,
     RiskConfig,
     WindbreakConfig,
 )
@@ -545,15 +546,18 @@ def _record_days_spend(deps: PaperTickDeps, micros: int) -> None:
 
 
 def _bucketed_config() -> WindbreakConfig:
-    """Return the shipped config plus one declared correlation bucket.
+    """Return the shipped config with one correlation bucket and the provider gate.
 
     Returns:
         A configuration identical to the shipped defaults except that
         :data:`TICKER` carries an operator-declared bucket, which is what
         :func:`windbreak.scheduler.exposure.project_exposure` requires before
-        it will project any exposure at all.
+        it will project any exposure at all, and that the provider track-record
+        gate is on. The gate is parked by default (issue #667), and this suite
+        is what shows it still holds when it is switched back on.
     """
     return WindbreakConfig(
+        forecast=ForecastConfig(provider_gate=ProviderGateConfig(enabled=True)),
         correlation=CorrelationConfig(
             tags=(
                 CorrelationTagConfig(
@@ -562,7 +566,7 @@ def _bucketed_config() -> WindbreakConfig:
                     tagged_at="2025-01-01T00:00:00+00:00",
                 ),
             )
-        )
+        ),
     )
 
 

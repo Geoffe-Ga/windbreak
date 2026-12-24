@@ -6,6 +6,10 @@ exchange:
   product_allowlist: [predictions]
   product_blocklist: [perps, margin]
   require_jurisdiction_eligible: true
+  trading_permission:
+    categories: []
+    stated_by: ""
+    stated_at: ""
 
 capital:
   floor_micros: 0

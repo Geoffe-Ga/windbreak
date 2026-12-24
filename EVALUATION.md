@@ -87,6 +87,10 @@ fast-follow hardening.
 
 ## Provider track-record gate (SPEC §13/§16, §19, §9.6)
 
+**Parked since issue #667.** It applies only with
+`config.forecast.provider_gate.enabled: true`. The gates in SPEC §1.3 score the
+forecasts as a whole.
+
 Live eligibility is *earned* per provider, never granted by default. A voting
 provider's forecasts are forced live-ineligible (`eligible_for_live=False`)
 until that provider itself has accumulated at least

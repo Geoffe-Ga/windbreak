@@ -103,7 +103,8 @@ under, so a claim here that stops being true fails there.
 No threshold was moved to reach any of that.
 :func:`test_only_the_correlation_declaration_and_state_dir_leave_the_defaults`
 derives that claim by comparing every field of the tick's config against
-``WindbreakConfig()``: exactly two differ, and neither is a risk threshold.
+``WindbreakConfig()``: exactly three differ, and none is a risk threshold.
+``forecast`` switches on the provider gate issue #667 parked, which is stricter.
 ``correlation`` carries the operator's bucket declaration, without which
 :func:`windbreak.scheduler.exposure.project_exposure` refuses to project any
 exposure at all -- a declaration, not a loosened limit. ``ops.state_dir`` points
@@ -171,7 +172,7 @@ from tests.scheduler.test_paper_intent_barriers import (
     _tradeable_books,
     _write_track_records,
 )
-from windbreak.config.schema import OpsConfig, WindbreakConfig
+from windbreak.config.schema import OpsConfig, ProviderGateConfig, WindbreakConfig
 from windbreak.riskkernel.checks import DEFAULT_CHECKS
 from windbreak.scheduler.loop import build_paper_deps, run_single_tick
 
@@ -192,9 +193,10 @@ BEAT_ONE_VETOING_CHECKS = ("daily_loss_limit",)
 #: pipeline mints across both beats, since beat 1 vetoed before reserving.
 FIRST_TOKEN_SEQUENCE_NUMBER = 1
 
-#: The two config fields the emitting scenario moves off `WindbreakConfig()`.
-#: Neither is a threshold -- see the module docstring's AC3 section.
-NON_DEFAULT_CONFIG_FIELDS = ("correlation", "ops")
+#: The config fields the emitting scenario moves off `WindbreakConfig()`. None
+#: loosens a threshold -- see the module docstring's AC3 section. `forecast` moves
+#: only to switch on the provider gate that issue #667 parked, which is stricter.
+NON_DEFAULT_CONFIG_FIELDS = ("correlation", "forecast", "ops")
 
 #: The ledgered gateway transitions an outright-crossing order produces, in
 #: order. There is no `FILL`: nothing rests, so nothing reconciles.
@@ -554,6 +556,9 @@ def test_only_the_correlation_declaration_and_state_dir_leave_the_defaults(
     assert config.ops.state_dir == str(tmp_path / "state")
     assert dataclasses.replace(config.ops, state_dir=defaults.ops.state_dir) == (
         defaults.ops
+    )
+    assert config.forecast == dataclasses.replace(
+        defaults.forecast, provider_gate=ProviderGateConfig(enabled=True)
     )
 
 

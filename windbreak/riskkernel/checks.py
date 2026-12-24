@@ -454,7 +454,10 @@ class _JurisdictionProductEligibility:
         """
         del intent
         if context.market.jurisdiction_status is None:
-            return _veto("jurisdiction eligibility unknown or missing")
+            return _veto(
+                "the owner hasn't stated they may trade this market's category "
+                "(exchange.trading_permission)"
+            )
         if context.market.jurisdiction_status is not JurisdictionStatus.ELIGIBLE:
             return _veto("market not jurisdiction-eligible")
         if context.market.product_type not in _TRADABLE_PRODUCT_TYPES:

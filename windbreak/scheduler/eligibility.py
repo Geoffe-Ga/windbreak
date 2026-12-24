@@ -20,11 +20,21 @@ fail-closed contract can be exercised with values
 
 from __future__ import annotations
 
+from datetime import datetime
+from typing import TYPE_CHECKING
+
 from windbreak.riskkernel.context import (
     ExchangeTradingStatus,
     JurisdictionStatus,
     ProductType,
 )
+from windbreak.screener.filters import category_key
+from windbreak.timekeeping import require_aware
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from windbreak.config.schema import TradingPermission
 
 #: The only raw ``jurisdiction_status`` values that project onto a kernel value.
 #: The connector's third literal, ``"unknown"``, is deliberately absent: it must
@@ -38,6 +48,60 @@ _JURISDICTION_BY_RAW: dict[str, JurisdictionStatus] = {
 _PRODUCT_TYPE_BY_RAW: dict[str, ProductType] = {
     "fully_collateralized_binary": ProductType.FULLY_COLLATERALIZED_BINARY,
 }
+
+
+def permission_check(permission: TradingPermission) -> Callable[[str], bool]:
+    """Turn the owner's statement into a test of one category (issue #667).
+
+    Args:
+        permission: The statement, from ``exchange.trading_permission``.
+
+    Returns:
+        A function that says whether the owner has stated a category. It answers
+        no to every category when nothing is stated.
+
+    Raises:
+        ValueError: If categories are listed without saying who stated it and
+            when. A permission nobody made is not one.
+    """
+    stated = frozenset(map(category_key, permission.categories))
+    if not stated:
+        return lambda _category: False
+    if "" in stated:
+        raise ValueError("exchange.trading_permission.categories has a blank entry")
+    if not permission.stated_by.strip():
+        raise ValueError("exchange.trading_permission.stated_by must say who stated it")
+    field = "exchange.trading_permission.stated_at"
+    try:
+        moment = datetime.fromisoformat(permission.stated_at)
+    except ValueError as error:
+        raise ValueError(
+            f"{field} must say when it was stated, such as "
+            f"2027-01-01T09:00:00-08:00; got {permission.stated_at!r}"
+        ) from error
+    require_aware(moment, field)
+    return lambda category: category_key(category) in stated
+
+
+def describe_permission(permission: TradingPermission) -> str:
+    """Say in one line what the owner has stated.
+
+    Args:
+        permission: The statement.
+
+    Returns:
+        The line.
+    """
+    if not permission.categories:
+        return (
+            "no category is stated in exchange.trading_permission, so every bet "
+            "on a live market will be refused"
+        )
+    return (
+        f"{permission.stated_by} stated on {permission.stated_at} that they may "
+        f"trade: {', '.join(permission.categories)}. Every other category is "
+        "refused"
+    )
 
 
 def project_jurisdiction(status: str | None) -> JurisdictionStatus | None:
