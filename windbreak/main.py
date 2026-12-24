@@ -760,6 +760,20 @@ def _add_statement_arguments(statement_parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_weekly_note_arguments(note_parser: argparse.ArgumentParser) -> None:
+    """Register the ``weekly-note`` subcommand's option (issue #660).
+
+    Args:
+        note_parser: The ``weekly-note`` subparser to populate.
+    """
+    note_parser.add_argument(
+        "--ledger-path",
+        type=Path,
+        required=True,
+        help="Path to the existing SQLite ledger database to read.",
+    )
+
+
 def _add_kill_arguments(kill_parser: argparse.ArgumentParser) -> None:
     """Register the ``kill`` subcommand's options on its subparser.
 
@@ -1017,6 +1031,12 @@ def build_parser() -> argparse.ArgumentParser:
         subparsers.add_parser(
             "statement",
             help="Print what was paid in, and where that money is now.",
+        )
+    )
+    _add_weekly_note_arguments(
+        subparsers.add_parser(
+            "weekly-note",
+            help="Print how the AI's forecasts are doing, and what they cost.",
         )
     )
     _add_read_results_arguments(
@@ -2931,6 +2951,36 @@ def _run_statement(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_weekly_note(args: argparse.Namespace) -> int:
+    """Print the weekly note from a ledger (issue #660).
+
+    Args:
+        args: Parsed ``weekly-note`` arguments carrying ``ledger_path``.
+
+    Returns:
+        The process exit code: 0 once printed, 1 when there is no such ledger or
+        it holds a row the scores can't be made from.
+    """
+    from datetime import UTC, datetime
+
+    from windbreak.reports.weekly import render_weekly_note
+    from windbreak.scheduler.weekly_data import build_weekly_note
+
+    if not args.ledger_path.is_file():
+        _LOGGER.critical("FATAL: no ledger database at %s", args.ledger_path)
+        return 1
+    store = SqliteLedgerStore(args.ledger_path)
+    try:
+        note = build_weekly_note(store.read_all(), today=datetime.now(UTC).date())
+    except ValueError as error:
+        _LOGGER.critical("FATAL: this ledger can't be scored: %s", error)
+        return 1
+    finally:
+        store.close()
+    print(render_weekly_note(note))
+    return 0
+
+
 def _run_kill(args: argparse.Namespace) -> int:
     """Engage the kill switch by dropping a ``KILL`` file into ``--state-dir``.
 
@@ -4295,6 +4345,7 @@ _COMMAND_HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
     "set-research-budget": _run_set_research_budget,
     "forecast": _run_forecast,
     "statement": _run_statement,
+    "weekly-note": _run_weekly_note,
     "read-results": _run_read_results,
     "kill": _run_kill,
     "ack": _run_ack,
