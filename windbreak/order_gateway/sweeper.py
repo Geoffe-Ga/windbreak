@@ -98,13 +98,16 @@ class RestingOrderMeta:
 
     Attributes:
         created_epoch_s: The epoch second the order was placed (its TTL anchor).
-        baseline_price_pips: The order's own limit at placement, in pips -- the
-            reference a later top-of-book move is measured against, captured once
-            and never updated thereafter.
+        baseline_price_pips: Where the market was when the order was placed, in
+            the order's own prices, in pips: the best bid on its side. A later
+            move is measured from here. An order can wait well above the best
+            bid, so its own limit says nothing about a move (issue #741); it
+            stands in only when the Gateway has no prices to read. ``None``
+            when there was no bid, so no move can be measured.
     """
 
     created_epoch_s: int
-    baseline_price_pips: int
+    baseline_price_pips: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,7 +202,7 @@ class _CycleView:
 
 
 @dataclass(frozen=True, slots=True)
-class _Quote:
+class Quote:
     """One market's prices, read once per cycle however many orders it has.
 
     Attributes:
@@ -210,6 +213,34 @@ class _Quote:
 
     best_bids: dict[str, int]
     price_tick_pips: int
+
+
+def read_quote(source: SweepPriceSource, ticker: str) -> Quote | None:
+    """Read one market's tick and its best bid on each side.
+
+    The book is quoted in YES prices and a NO order's own limit isn't, so
+    the best NO bid is what the best YES ask leaves of the dollar (issue
+    #668).
+
+    Args:
+        source: Where prices are read.
+        ticker: The market.
+
+    Returns:
+        Its prices, or ``None`` when the venue offers none it can stand by,
+        as when its exchange has stopped.
+    """
+    try:
+        book = source.get_order_book(ticker)
+        tick_pips = source.get_market(ticker).price_tick_pips
+    except UnknownMarketError:
+        return None
+    best_bids: dict[str, int] = {}
+    if book.yes_bids:
+        best_bids["yes"] = book.yes_bids[0].price.value
+    if book.yes_asks:
+        best_bids["no"] = PIPS_PER_DOLLAR - book.yes_asks[0].price.value
+    return Quote(best_bids=best_bids, price_tick_pips=tick_pips)
 
 
 @dataclass(frozen=True, slots=True)
@@ -397,19 +428,19 @@ class Sweeper:
             recorded breach is the first breaching order's (by placement).
         """
         frozen: dict[str, _MoveBreach] = {}
-        quotes: dict[str, _Quote | None] = {}
+        quotes: dict[str, Quote | None] = {}
         for order in tracked:
             if order.ticker in frozen:
                 continue
             if order.ticker not in quotes:
-                quotes[order.ticker] = self._read_quote(order.ticker)
+                quotes[order.ticker] = read_quote(self._price_source, order.ticker)
             breach = self._move_breach(order, quotes[order.ticker])
             if breach is not None:
                 frozen[order.ticker] = breach
         return frozen
 
     def _move_breach(
-        self, order: TrackedOrder, quote: _Quote | None
+        self, order: TrackedOrder, quote: Quote | None
     ) -> _MoveBreach | None:
         """Return ``order``'s move-breach verdict, or ``None`` if it is unbreached.
 
@@ -427,43 +458,18 @@ class Sweeper:
             The :class:`_MoveBreach` when the order breaches, else ``None``.
         """
         meta = self._gateway.resting_meta(order.order_id)
-        if meta is None or quote is None or order.side not in quote.best_bids:
+        baseline = None if meta is None else meta.baseline_price_pips
+        observed = None if quote is None else quote.best_bids.get(order.side)
+        if quote is None or baseline is None or observed is None:
             return None
-        observed = quote.best_bids[order.side]
         threshold = self._policy.move_ticks * quote.price_tick_pips
-        if abs(observed - meta.baseline_price_pips) > threshold:
+        if abs(observed - baseline) > threshold:
             return _MoveBreach(
-                baseline_price_pips=meta.baseline_price_pips,
+                baseline_price_pips=baseline,
                 observed_price_pips=observed,
                 price_tick_pips=quote.price_tick_pips,
             )
         return None
-
-    def _read_quote(self, ticker: str) -> _Quote | None:
-        """Read one market's tick and its best bid on each side.
-
-        The book is quoted in YES prices and a NO order's own limit isn't, so
-        the best NO bid is what the best YES ask leaves of the dollar (issue
-        #668).
-
-        Args:
-            ticker: The market.
-
-        Returns:
-            Its prices, or ``None`` when the venue offers none it can stand by,
-            as when its exchange has stopped.
-        """
-        try:
-            book = self._price_source.get_order_book(ticker)
-            tick_pips = self._price_source.get_market(ticker).price_tick_pips
-        except UnknownMarketError:
-            return None
-        best_bids: dict[str, int] = {}
-        if book.yes_bids:
-            best_bids["yes"] = book.yes_bids[0].price.value
-        if book.yes_asks:
-            best_bids["no"] = PIPS_PER_DOLLAR - book.yes_asks[0].price.value
-        return _Quote(best_bids=best_bids, price_tick_pips=tick_pips)
 
     def _is_ttl_stale(self, meta: RestingOrderMeta, now: int) -> bool:
         """Return whether ``meta``'s order has reached its time-to-live.

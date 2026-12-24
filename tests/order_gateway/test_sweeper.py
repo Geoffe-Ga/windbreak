@@ -705,6 +705,48 @@ def test_without_a_price_an_order_waits_out_its_time(
     store.close()
 
 
+class _Unreachable(_CountingPrices):
+    """An exchange whose prices can't be fetched just now."""
+
+    def get_order_book(self, ticker: str) -> OrderBookSnapshot:
+        """Fail as a dropped connection would."""
+        raise OSError("connection reset")
+
+
+@pytest.mark.parametrize(
+    ("prices", "baseline"),
+    [
+        (_CountingPrices, 4500),
+        (_NoPrices, None),
+        (_EmptyBooks, None),
+        (_Unreachable, None),
+    ],
+)
+def test_an_order_remembers_where_its_market_was(
+    tmp_path: Path, prices: type[_CountingPrices], baseline: int | None
+) -> None:
+    """The best bid, not the order's own limit, and no price never loses it."""
+    exchange = _gap_move_exchange()
+    gateway = OrderGateway(
+        PaperSubmitter(exchange),
+        verification_key=KEY_MATERIAL,
+        clock=lambda: DEFAULT_NOW_EPOCH_S,
+        price_source=prices(exchange),
+    )
+
+    _, order_id = _place_resting_order(
+        gateway,
+        market_ticker=_GAP_TICKER,
+        price=_GAP_ORDER2_PRICE,
+        idempotency_key="where-was-it",
+    )
+
+    assert gateway.resting_meta(order_id) == RestingOrderMeta(
+        created_epoch_s=DEFAULT_NOW_EPOCH_S, baseline_price_pips=baseline
+    )
+    assert [order.order_id for order in gateway.tracked_orders()] == [order_id]
+
+
 def test_a_frozen_market_leaves_other_markets_orders_alone(tmp_path: Path) -> None:
     """Only the market that moved has its orders cancelled."""
     exchange = _gap_move_exchange()
