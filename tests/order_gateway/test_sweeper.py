@@ -123,6 +123,7 @@ from tests.order_gateway.test_reduce_only import _position, _StubPositionSource
 from windbreak.connector.interface import UnknownMarketError
 from windbreak.ledger.store import SqliteLedgerStore
 from windbreak.numeric.types import ContractCentis, PricePips
+from windbreak.order_gateway.client_order_id import client_order_id
 from windbreak.order_gateway.gateway import OrderGateway, PaperSubmitter, SubmitOutcome
 from windbreak.order_gateway.ledger_writer import SqliteGatewayLedgerWriter
 from windbreak.order_gateway.recovery import fold_ledger_states
@@ -134,6 +135,7 @@ from windbreak.order_gateway.sweeper import (
     SweepPolicy,
 )
 from windbreak.order_gateway.wal import WriteAheadLog
+from windbreak.selector.types import SelectorOrderIntent
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -602,6 +604,72 @@ def test_a_waiting_no_order_is_watched_in_no_prices(
     outcome = _build_sweeper(gateway, exchange, store, clock=clock).sweep_once()
 
     assert outcome.frozen_tickers == frozen
+    store.close()
+
+
+def _place_with_its_own_limits(
+    gateway: OrderGateway, *, ttl_seconds: int, move_ticks: int
+) -> None:
+    """Place a waiting order the way the selector asks for one.
+
+    Args:
+        gateway: The Gateway to submit through.
+        ttl_seconds: How long it may wait.
+        move_ticks: How far its market may move.
+    """
+    plain = make_intent(
+        market_ticker=_GAP_TICKER,
+        price=_GAP_ORDER1_PRICE,
+        size=_DEFAULT_SIZE,
+        idempotency_key="own-limits",
+    )
+    intent = SelectorOrderIntent(
+        **vars(plain),
+        execution_style="rest_inside_spread",
+        resting_ttl_seconds=ttl_seconds,
+        cancel_on_move_ticks=move_ticks,
+    )
+    result = gateway.process_intent(intent, issue_matching_token(intent))
+    assert result.outcome is SubmitOutcome.ACKED
+    assert result.client_order_id == client_order_id(plain)
+
+
+@pytest.mark.parametrize(("age", "cancelled"), [(59, 0), (60, 1)])
+def test_an_order_with_its_own_time_limit_goes_by_that(
+    tmp_path: Path, age: int, cancelled: int
+) -> None:
+    """A minute on the order beats the fifteen in the settings (#150)."""
+    exchange = _gap_move_exchange()
+    store = SqliteLedgerStore(tmp_path / "ledger.db")
+    gateway = _build_gateway_over(exchange, store, WriteAheadLog(tmp_path / "wal"))
+    assert gateway.recover().halted is False
+    _place_with_its_own_limits(gateway, ttl_seconds=60, move_ticks=2)
+    clock = _MutableClock(DEFAULT_NOW_EPOCH_S + age)
+
+    outcome = _build_sweeper(gateway, exchange, store, clock=clock).sweep_once()
+
+    assert outcome.cancelled == cancelled
+    store.close()
+
+
+@pytest.mark.parametrize(("move_ticks", "frozen"), [(3, ()), (1, (_GAP_TICKER,))])
+def test_an_order_with_its_own_move_limit_goes_by_that(
+    tmp_path: Path, move_ticks: int, frozen: tuple[str, ...]
+) -> None:
+    """The market moves three ticks, and the freeze records the order's limit."""
+    exchange = _gap_move_exchange()
+    store = SqliteLedgerStore(tmp_path / "ledger.db")
+    gateway = _build_gateway_over(exchange, store, WriteAheadLog(tmp_path / "wal"))
+    assert gateway.recover().halted is False
+    _place_with_its_own_limits(gateway, ttl_seconds=900, move_ticks=move_ticks)
+    exchange.advance()
+    clock = _MutableClock(DEFAULT_NOW_EPOCH_S)
+
+    outcome = _build_sweeper(gateway, exchange, store, clock=clock).sweep_once()
+
+    assert outcome.frozen_tickers == frozen
+    freezes = _events_of_type(store.read_all(), "MarketFreeze")
+    assert [row["threshold_ticks"] for row in freezes] == [move_ticks] * len(frozen)
     store.close()
 
 
