@@ -16,6 +16,7 @@ from windbreak.connector.kalshi.results import (
 from windbreak.connector.live import build_kalshi_result_reader
 from windbreak.connector.resilience import MaintenanceHaltError
 from windbreak.net.allowlist import OutboundAllowlist
+from windbreak.numeric import PricePips
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -110,22 +111,47 @@ def _raw(ticker: str, **changes: Any) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize(
-    ("ticker", "ending", "known_by"),
+    ("ticker", "ending", "known_by", "split"),
     [
         # Trading closed before Kalshi paid out.
-        ("KXRAIN-27JAN04", MarketEnding.YES, datetime(2027, 1, 5, 4, 59, tzinfo=UTC)),
+        (
+            "KXRAIN-27JAN04",
+            MarketEnding.YES,
+            datetime(2027, 1, 5, 4, 59, tzinfo=UTC),
+            None,
+        ),
         # The event happened before trading closed.
-        ("KXSNOW-27JAN04", MarketEnding.NO, datetime(2027, 1, 4, 18, tzinfo=UTC)),
-        ("KXDEBATE-27JAN04", MarketEnding.VOIDED, datetime(2027, 1, 5, 2, tzinfo=UTC)),
+        ("KXSNOW-27JAN04", MarketEnding.NO, datetime(2027, 1, 4, 18, tzinfo=UTC), None),
+        # Neither side won, so the dollar is split.
+        (
+            "KXDEBATE-27JAN04",
+            MarketEnding.VOIDED,
+            datetime(2027, 1, 5, 2, tzinfo=UTC),
+            PricePips(4_700),
+        ),
         # A result is showing, and it can still be challenged.
-        ("KXCPI-27JAN", MarketEnding.STILL_OPEN, None),
+        ("KXCPI-27JAN", MarketEnding.STILL_OPEN, None, None),
     ],
 )
 def test_each_recorded_ending_is_read(
-    ticker: str, ending: MarketEnding, known_by: datetime | None
+    ticker: str,
+    ending: MarketEnding,
+    known_by: datetime | None,
+    split: PricePips | None,
 ) -> None:
     """Yes, no, neither and not yet, with the earliest the answer was knowable."""
-    assert normalize_result(_RECORDED[ticker]) == MarketResult(ticker, ending, known_by)
+    expected = MarketResult(ticker, ending, known_by, split)
+
+    assert normalize_result(_RECORDED[ticker]) == expected
+
+
+def test_a_void_with_no_stated_split_still_counts_as_one() -> None:
+    """The market has ended either way; only the payout has to wait."""
+    raw = {**_RECORDED["KXDEBATE-27JAN04"], "settlement_value_dollars": None}
+
+    result = normalize_result(raw)
+
+    assert (result.ending, result.void_yes_pays) == (MarketEnding.VOIDED, None)
 
 
 @pytest.mark.parametrize(
@@ -166,6 +192,7 @@ def test_settling_first_bounds_when_the_answer_was_known() -> None:
     [
         ({"status": "settled-ish"}, "settled-ish"),
         ({"result": "maybe"}, "maybe"),
+        ({"result": "scalar", "settlement_value_dollars": "half"}, "half"),
         ({"close_time": "2027-01-05T04:59:00"}, "close_time"),
         ({"settlement_ts": "yesterday"}, "yesterday"),
     ],

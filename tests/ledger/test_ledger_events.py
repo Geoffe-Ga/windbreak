@@ -523,6 +523,7 @@ def test_settlement_accounted_round_trips_through_the_registry() -> None:
         result="yes",
         cash_delta_micros=40_000_000,
         position_delta_centis=-4_000,
+        released_order_ids=("rest-1",),
     )
 
     assert event.payload == {
@@ -531,7 +532,9 @@ def test_settlement_accounted_round_trips_through_the_registry() -> None:
         "result": "yes",
         "cash_delta_micros": 40_000_000,
         "position_delta_centis": -4_000,
+        "released_order_ids": ["rest-1"],
     }
+    assert event.payload_schema_version == 2
     rebuilt = EVENT_TYPES[event.event_type](component=event.component, **event.payload)
     assert rebuilt == event
 

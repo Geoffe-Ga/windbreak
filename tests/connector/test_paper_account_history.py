@@ -1,4 +1,8 @@
-"""Recorded paydays and market results reach the paper account (issue #662)."""
+"""Recorded paydays and market results reach the paper account.
+
+Issue #662 brought the first payday and the first win; issue #664 every other
+way a bet can end.
+"""
 
 from __future__ import annotations
 
@@ -15,6 +19,7 @@ from windbreak.connector.account_history import (
     AccountHistory,
     load_account_history,
 )
+from windbreak.connector.interface import UnknownMarketError
 from windbreak.connector.paper import PaperExchange, PaperOrderIntent
 from windbreak.numeric import ContractCentis, MoneyMicros, PricePips
 
@@ -236,3 +241,162 @@ def test_a_transfer_out_and_interest_reach_the_balance(
     assert _available(exchange) == PAYDAY_MICROS - 30_000_000 + 20_000
     kinds = [movement.kind for movement in exchange.get_cash_movements()]
     assert kinds == ["deposit", "transfer", "interest"]
+
+
+def _exchange_with_results(
+    tmp_path: Path, clock: _Clock, *results: dict[str, object]
+) -> PaperExchange:
+    """Replay the story's books with these results in place of the recorded one."""
+    books = tmp_path / "books"
+    shutil.copytree(STORY_BOOKS, books)
+    path = books / ACCOUNT_HISTORY_FILENAME
+    history = json.loads(path.read_text(encoding="utf-8"))
+    history["results"] = [{"ticker": FIRST_MARKET, **result} for result in results]
+    path.write_text(json.dumps(history), encoding="utf-8")
+    return PaperExchange.from_fixture_dir(books, clock=clock, replay_anchor=ANCHOR)
+
+
+def _second(offset: int) -> str:
+    """Return the recorded instant ``offset`` seconds in."""
+    return f"2025-01-01T00:00:0{offset}.000000Z"
+
+
+@pytest.mark.parametrize(("side", "paid"), [("yes", 4_700_000), ("no", 5_300_000)])
+def test_a_voided_market_pays_each_side_its_part_of_the_dollar(
+    tmp_path: Path, clock: _Clock, side: Literal["yes", "no"], paid: int
+) -> None:
+    """A market with no answer splits the dollar the way the venue says."""
+    exchange = _exchange_with_results(
+        tmp_path, clock, {"result": "void", "yes_pays": 4_700, "at": _second(1)}
+    )
+    _bet(exchange, side)
+
+    clock.now = ANCHOR + timedelta(seconds=1)
+    exchange.catch_up()
+
+    [settlement] = exchange.get_settlements()
+    assert settlement.result == "void"
+    assert settlement.payout == MoneyMicros(paid)
+    assert exchange.get_positions() == ()
+
+
+@pytest.mark.parametrize(
+    ("first", "then", "payouts"),
+    [("yes", "no", [10_000_000, -10_000_000]), ("no", "yes", [0, 10_000_000])],
+)
+def test_a_corrected_result_moves_only_the_difference(
+    tmp_path: Path, clock: _Clock, first: str, then: str, payouts: list[int]
+) -> None:
+    """The first payout is taken back or topped up, and the bet stays closed."""
+    exchange = _exchange_with_results(
+        tmp_path,
+        clock,
+        {"result": first, "at": _second(1)},
+        {"result": then, "at": _second(2)},
+    )
+    _bet(exchange, "yes")
+    clock.now = ANCHOR + timedelta(seconds=1)
+    exchange.catch_up()
+    clock.now += timedelta(seconds=1)
+    exchange.catch_up()
+    exchange.catch_up()
+
+    settled, corrected = exchange.get_settlements()
+    assert [settled.payout.value, corrected.payout.value] == payouts
+    assert corrected.result == then
+    assert corrected.closed == ContractCentis(0)
+    assert settled.id != corrected.id
+
+
+def test_results_are_applied_in_the_order_they_happened(
+    tmp_path: Path, clock: _Clock
+) -> None:
+    """A loop that slept through both ends on the later one."""
+    exchange = _exchange_with_results(
+        tmp_path,
+        clock,
+        {"result": "no", "at": _second(2)},
+        {"result": "yes", "at": _second(1)},
+    )
+    _bet(exchange, "yes")
+
+    clock.now = ANCHOR + timedelta(seconds=2)
+    exchange.catch_up()
+
+    assert [s.result for s in exchange.get_settlements()] == ["yes", "no"]
+
+
+def test_a_correction_nobody_had_a_bet_on_isn_t_reported(
+    tmp_path: Path, clock: _Clock
+) -> None:
+    """There's nothing to take back when nothing was held."""
+    exchange = _exchange_with_results(
+        tmp_path,
+        clock,
+        {"result": "yes", "at": _second(1)},
+        {"result": "no", "at": _second(2)},
+    )
+    clock.now = ANCHOR + timedelta(seconds=2)
+    exchange.catch_up()
+
+    assert exchange.get_settlements() == ()
+
+
+def test_an_order_still_waiting_goes_when_its_market_settles(
+    exchange: PaperExchange, clock: _Clock
+) -> None:
+    """The money it held back is free again, and the settlement names it."""
+    clock.now = ANCHOR
+    exchange.catch_up()
+    for ticker in (FIRST_MARKET, NEXT_MARKET):
+        exchange.place_order(
+            PaperOrderIntent(
+                ticker=ticker,
+                side="yes",
+                price=PricePips(100),
+                quantity=ContractCentis(1_000),
+            ),
+            approval_token=None,
+        )
+    settling, staying = exchange.get_open_orders()
+
+    clock.now += timedelta(seconds=1)
+    exchange.catch_up()
+
+    assert exchange.get_open_orders() == (staying,)
+    [settlement] = exchange.get_settlements()
+    assert settlement.released_order_ids == (settling.id,)
+    assert (settlement.payout, settlement.closed) == (
+        MoneyMicros(0),
+        ContractCentis(0),
+    )
+    held_back = exchange.resting_collateral_micros(staying).value
+    assert _available(exchange) == PAYDAY_MICROS - held_back
+
+
+def test_a_settled_market_takes_no_more_orders(
+    exchange: PaperExchange, clock: _Clock
+) -> None:
+    """The answer is out, so a bet on it would be free money."""
+    clock.now = ANCHOR + timedelta(seconds=1)
+    exchange.catch_up()
+
+    with pytest.raises(UnknownMarketError):
+        _bet(exchange, "yes")
+
+
+@pytest.mark.parametrize(
+    ("entry", "complaint"),
+    [
+        ({"result": "void"}, "doesn't say what a YES contract pays"),
+        ({"result": "void", "yes_pays": 10_001}, "can't pay 10001"),
+        ({"result": "void", "yes_pays": -1}, "can't pay -1"),
+        ({"result": "yes", "yes_pays": 4_700}, "only a voided market"),
+    ],
+)
+def test_a_payout_that_makes_no_sense_is_refused(
+    tmp_path: Path, clock: _Clock, entry: dict[str, object], complaint: str
+) -> None:
+    """A void has to say how it pays, and nothing else may."""
+    with pytest.raises(ValueError, match=complaint):
+        _exchange_with_results(tmp_path, clock, {**entry, "at": _second(1)})

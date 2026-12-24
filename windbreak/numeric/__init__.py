@@ -12,7 +12,12 @@ ever used on these money/price/probability paths (enforced by
 
 from __future__ import annotations
 
-from windbreak.numeric.dollars import MICROS_PER_CENT, format_cents, format_micros
+from windbreak.numeric.dollars import (
+    MICROS_PER_CENT,
+    PIPS_PER_DOLLAR,
+    format_cents,
+    format_micros,
+)
 from windbreak.numeric.rounding import RoundingDirection, divide
 from windbreak.numeric.types import (
     ContractCentis,
@@ -24,6 +29,7 @@ from windbreak.numeric.types import (
 
 __all__ = [
     "MICROS_PER_CENT",
+    "PIPS_PER_DOLLAR",
     "ContractCentis",
     "MoneyMicros",
     "PricePips",

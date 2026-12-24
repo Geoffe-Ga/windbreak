@@ -9,6 +9,9 @@ from windbreak.numeric.rounding import RoundingDirection, divide
 #: Micros in one cent.
 MICROS_PER_CENT: Final = 10_000
 
+#: How many pips make a dollar, which is what a winning contract pays.
+PIPS_PER_DOLLAR: Final = 10_000
+
 
 def format_cents(cents: int) -> str:
     """Word whole cents as dollars.

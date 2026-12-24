@@ -77,6 +77,15 @@ def test_open_and_settled_bets_are_told_apart(store: SqliteLedgerStore) -> None:
         _fill("B", 4_000_000),
         SettlementAccounted(
             component="scheduler",
+            settlement_id="only-a-waiting-order",
+            ticker="C",
+            result="yes",
+            cash_delta_micros=0,
+            position_delta_centis=0,
+            released_order_ids=("rest-1",),
+        ),
+        SettlementAccounted(
+            component="scheduler",
             settlement_id="s",
             ticker="A",
             result="yes",

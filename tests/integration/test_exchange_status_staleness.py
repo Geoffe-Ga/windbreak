@@ -102,9 +102,11 @@ from windbreak.connector.paper import LiveBookPaperExchange, PaperExchange
 from windbreak.scheduler.loop import _build_limits, build_paper_deps, run_single_tick
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from datetime import datetime
     from pathlib import Path
 
+    from windbreak.connector.kalshi.results import MarketResult
     from windbreak.connector.models import (
         ExchangeStatus,
         FeeModel,
@@ -157,8 +159,8 @@ FRESH_FILL_CENTIS = SIZED_FILL_CENTIS
 class _LatentVenue:
     """The shipped fixture venue, answering its status one round trip late.
 
-    A :class:`~windbreak.connector.live.MarketDataSource` and nothing more. Four
-    of the five reads delegate verbatim to a
+    A :class:`~windbreak.connector.live.MarketDataSource` and nothing more. The
+    market reads delegate verbatim to a
     :class:`~windbreak.connector.paper.PaperExchange` loaded from the very same
     ``deep_walk`` directory and anchored to the very same instant the fixture
     path uses, so the books, the market document and the fee schedule this
@@ -166,7 +168,7 @@ class _LatentVenue:
     ``tests/integration/test_paper_real_approval_fill.py``'s. That is what makes
     the swept verdicts attributable to the status alone.
 
-    The fifth read is the whole apparatus. ``get_exchange_status`` reports the
+    The status read is the whole apparatus. ``get_exchange_status`` reports the
     venue's own observation instant as :attr:`latency_s` seconds before the run
     clock -- what a venue that answered an HTTP request that long ago is, by
     definition, reporting. It is deliberately *not* modelled as a mutable clock
@@ -226,6 +228,11 @@ class _LatentVenue:
             The fixture's fee model.
         """
         return self._fixture.get_fee_model(market_or_series)
+
+    def get_market_results(self, tickers: Sequence[str]) -> tuple[MarketResult, ...]:
+        """Report that nothing has settled."""
+        del tickers
+        return ()
 
     def get_exchange_time(self) -> datetime:
         """Return a venue clock agreeing exactly with the run clock.

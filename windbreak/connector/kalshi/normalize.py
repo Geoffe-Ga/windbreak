@@ -279,6 +279,23 @@ def _scaled(value: object, units_per_one: int, *, field: str) -> int:
     return int(scaled)
 
 
+def dollars_to_pips(value: object, field: str) -> int:
+    """Convert a dollar string such as ``"0.4700"`` to pips.
+
+    Args:
+        value: The raw string.
+        field: The raw Kalshi field it came from, named in the error.
+
+    Returns:
+        The exact number of pips.
+
+    Raises:
+        TypeError: If ``value`` is not a string.
+        ValueError: If it isn't a decimal, or not a whole number of pips.
+    """
+    return _scaled(value, _PIPS_PER_DOLLAR, field=field)
+
+
 def _tick_pips(market: Mapping[str, Any]) -> int:
     """Return a market's price tick in pips, defaulting a missing tick to 1c.
 

@@ -191,7 +191,7 @@ class AccountSource(FillSource, Protocol):
         ...
 
     def get_settlements(self) -> tuple[Settlement, ...]:
-        """Return every settlement that closed a holding, oldest first."""
+        """Return every settlement that touched the account, oldest first."""
         ...
 
 
@@ -331,6 +331,7 @@ class LedgerFillBookkeeper:
                     result=settlement.result,
                     cash_delta_micros=settlement.payout.value,
                     position_delta_centis=-settlement.closed.value,
+                    released_order_ids=settlement.released_order_ids,
                 )
             )
             self._booked_settlements.add(settlement.id)
