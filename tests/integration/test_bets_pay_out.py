@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import pytest
@@ -21,11 +22,14 @@ from tests.savings_story import (
     build_story,
 )
 from windbreak.connector.account_history import ACCOUNT_HISTORY_FILENAME
+from windbreak.connector.kalshi.results import MarketEnding, MarketResult
+from windbreak.connector.paper import PaperExchange
 from windbreak.reports.statement import build_statement
 from windbreak.riskkernel.modes import Mode
 from windbreak.scheduler.loop import run_single_tick
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
     from windbreak.scheduler.loop import PaperTickDeps
@@ -173,3 +177,57 @@ def test_an_order_left_waiting_goes_with_its_market_and_betting_goes_on(
     assert _payloads(deps, "VerificationMismatch") == []
     assert _payloads(deps, "ReconciliationHalted") == []
     assert deps.gateway.accepting_approvals
+
+
+class _LiveStory:
+    """The story's first market, read as a live venue that names its result."""
+
+    def __init__(self, clock: StoryClock) -> None:
+        """Serve the recorded market, which hasn't ended yet."""
+        self._clock = clock
+        self._recorded = PaperExchange.from_fixture_dir(
+            STORY_BOOKS, clock=self._now, replay_anchor=self._now()
+        )
+        self.ending = MarketEnding.STILL_OPEN
+        self.list_markets = self._recorded.list_markets
+        self.get_market = self._recorded.get_market
+        self.get_order_book = self._recorded.get_order_book
+        self.get_exchange_status = self._recorded.get_exchange_status
+        self.get_fee_model = self._recorded.get_fee_model
+
+    def _now(self) -> datetime:
+        """Return the story's clock as an instant."""
+        return datetime.fromtimestamp(self._clock(), UTC)
+
+    def get_exchange_time(self) -> datetime:
+        """Return a venue clock that agrees with the story's."""
+        return self._now()
+
+    def get_market_results(self, tickers: Sequence[str]) -> tuple[MarketResult, ...]:
+        """Say how each market asked about ended."""
+        return tuple(MarketResult(t, self.ending, self._now()) for t in tickers)
+
+
+def test_a_bet_on_live_prices_is_paid_when_the_venue_says_so(tmp_path: Path) -> None:
+    """A real result reaches the pretend account, and the books still match."""
+    clock = StoryClock()
+    books = tmp_path / "books"
+    shutil.copytree(STORY_BOOKS, books)
+    balances = json.loads((books / "balances.json").read_text(encoding="utf-8"))
+    balances.update(total=PAYDAY_MICROS, available=PAYDAY_MICROS)
+    (books / "balances.json").write_text(json.dumps(balances), encoding="utf-8")
+    venue = _LiveStory(clock)
+    deps = build_story(tmp_path, clock, books=books, market_data=venue)
+    run_single_tick(deps, beat=1)
+    bought = run_single_tick(deps, beat=2)
+    assert bought.filled_centis > 0
+
+    venue.ending = MarketEnding.YES
+    paid = run_single_tick(deps, beat=3)
+
+    assert paid.candidate_tickers == ()
+    [entry] = _payloads(deps, "SettlementAccounted")
+    assert entry["cash_delta_micros"] == bought.filled_centis * 10_000
+    assert paid.equity_micros == deps.exchange.get_balances().available.value
+    assert _payloads(deps, "VerificationMismatch") == []
+    assert deps.kernel.mode is Mode.PAPER

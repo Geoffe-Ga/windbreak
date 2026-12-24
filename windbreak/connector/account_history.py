@@ -21,7 +21,7 @@ only by trading.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Final, Literal
+from typing import TYPE_CHECKING, Final, Literal, cast
 
 from windbreak.connector.fake import _parse_dt, _read_json
 from windbreak.connector.models import CASH_MOVEMENT_KINDS, CashMovement
@@ -104,11 +104,16 @@ class RecordedResult:
         return PricePips(PIPS_PER_DOLLAR - self.yes_pays.value)
 
 
-def _recorded_result(entry: Mapping[str, Any]) -> RecordedResult:
-    """Read one recorded result, refusing one no market can have.
+def settled_as(
+    ticker: str, result: str, at: datetime, stated: int | None = None
+) -> RecordedResult:
+    """Build one market's result, refusing one no market can have.
 
     Args:
-        entry: The raw ``results`` entry.
+        ticker: The market.
+        result: ``yes``, ``no`` or ``void``.
+        at: When it settled.
+        stated: What each YES contract pays, in pips; only for a void.
 
     Returns:
         The result.
@@ -117,8 +122,6 @@ def _recorded_result(entry: Mapping[str, Any]) -> RecordedResult:
         ValueError: If the result isn't one a market can have, a void doesn't
             say how it pays, or a market with an answer says it anyway.
     """
-    ticker, result = entry["ticker"], entry["result"]
-    stated = entry.get("yes_pays")
     if result == _VOID and stated is None:
         raise ValueError(f"{ticker} is void but doesn't say what a YES contract pays")
     if result != _VOID and stated is not None:
@@ -128,8 +131,8 @@ def _recorded_result(entry: Mapping[str, Any]) -> RecordedResult:
         raise ValueError(f"{ticker} can't settle as {result!r}")
     return RecordedResult(
         ticker=ticker,
-        result=result,
-        at=_parse_dt(entry["at"], field="at"),
+        result=cast('Literal["yes", "no", "void"]', result),
+        at=at,
         yes_pays=PricePips(pays),
     )
 
@@ -180,5 +183,13 @@ def load_account_history(directory: Path) -> AccountHistory:
     data = _read_json(path)
     return AccountHistory(
         cash=tuple(_cash_movement(entry) for entry in data["cash"]),
-        results=tuple(_recorded_result(entry) for entry in data["results"]),
+        results=tuple(
+            settled_as(
+                entry["ticker"],
+                entry["result"],
+                _parse_dt(entry["at"], field="at"),
+                entry.get("yes_pays"),
+            )
+            for entry in data["results"]
+        ),
     )

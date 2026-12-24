@@ -102,6 +102,11 @@ def _total(entries: Iterable[dict[str, object]]) -> int:
     return sum(int(str(entry["cash_delta_micros"])) for entry in entries)
 
 
+def _tickers(entries: Iterable[dict[str, object]]) -> set[object]:
+    """Return the markets the entries are about."""
+    return {entry["ticker"] for entry in entries}
+
+
 def build_statement(records: Iterable[LedgerRecord]) -> Statement | None:
     """Add up the ledger's booked entries.
 
@@ -119,9 +124,7 @@ def build_statement(records: Iterable[LedgerRecord]) -> Statement | None:
     paid_in = [entry for entry in movements if entry["kind"] != "interest"]
     fills = _booked(rows, "FillAccounted")
     settlements = _booked(rows, "SettlementAccounted")
-    settled = {entry["ticker"] for entry in settlements} & {
-        fill["ticker"] for fill in fills
-    }
+    settled = _tickers(settlements) & _tickers(fills)
     open_fills = [fill for fill in fills if fill["ticker"] not in settled]
     return Statement(
         paid_in_micros=_total(paid_in),
@@ -130,7 +133,7 @@ def build_statement(records: Iterable[LedgerRecord]) -> Statement | None:
         paid_out_micros=_total(settlements),
         open_cost_micros=-_total(open_fills),
         bets_settled=len(settled),
-        bets_open=len({fill["ticker"] for fill in open_fills}),
+        bets_open=len(_tickers(open_fills)),
     )
 
 

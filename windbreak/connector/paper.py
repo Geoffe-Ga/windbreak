@@ -102,6 +102,7 @@ from typing import TYPE_CHECKING, Final
 from windbreak.connector.account_history import (
     AccountHistory,
     load_account_history,
+    settled_as,
 )
 from windbreak.connector.fake import (
     _book_from_dict,
@@ -187,6 +188,10 @@ _DEFAULT_FEE_KEY: Final[str] = "default"
 #: (``windbreak/scheduler/loop.py::_position_value_micros``) -- has to invert the
 #: exact same complement rather than restate the constant.
 COMPLEMENT_PIPS: Final[int] = PIPS_PER_DOLLAR
+
+#: What this account calls each of the venue's endings. One that isn't here
+#: hasn't happened yet.
+_ANSWER_BY_ENDING: Final = {"yes": "yes", "no": "no", "voided": "void"}
 
 #: Cash leaving the account always rounds *up*: an overstated debit is the safe
 #: error, mirroring :mod:`windbreak.connector.fills`'s money rounding. Every
@@ -352,11 +357,13 @@ class _SettledMarket:
     """What a settled market held, kept in case its result is corrected.
 
     Attributes:
+        yes_pays: What each YES contract pays, as last heard.
         held_centis: Each side's size when it settled, in contract-centis.
         paid_micros: What it has paid so far, in micros.
         reports: How many settlements it has been reported in.
     """
 
+    yes_pays: PricePips
     held_centis: dict[Literal["yes", "no"], int] = field(
         default_factory=lambda: {"yes": 0, "no": 0}
     )
@@ -1243,11 +1250,20 @@ class PaperExchange:
             if movement.ts <= now and movement.id not in arrived:
                 self._cash_movements.append(movement)
         while self._results_to_come and self._results_to_come[0].at <= now:
-            result = self._results_to_come.pop(0)
-            if result.ticker in self._settled:
-                self._correct(result)
-            else:
-                self._settle(result)
+            self._apply(self._results_to_come.pop(0))
+
+    def _apply(self, result: RecordedResult) -> None:
+        """Settle a market, or correct one whose result has changed.
+
+        Args:
+            result: The market and how it settled. Hearing the same answer again
+                changes nothing.
+        """
+        market = self._settled.get(result.ticker)
+        if market is None:
+            self._settle(result)
+        elif market.yes_pays != result.yes_pays:
+            self._correct(result, market)
 
     def _settle(self, result: RecordedResult) -> None:
         """Close a settled market's holding, pay it, and drop its waiting orders.
@@ -1259,27 +1275,32 @@ class PaperExchange:
         Args:
             result: The market and how it settled.
         """
-        ticker = result.ticker
-        closing = [f for f in self._open_fills() if f.ticker == ticker]
-        dropped = tuple(o.id for o in self._resting if o.ticker == ticker)
-        market = _SettledMarket()
+        closing = [f for f in self._open_fills() if f.ticker == result.ticker]
+        dropped = self._drop_resting(result.ticker)
+        market = _SettledMarket(yes_pays=result.yes_pays)
         for fill in closing:
             market.held_centis[fill.side] += fill.quantity.value
         market.paid_micros = self._payout_micros(result, market)
-        self._settled[ticker] = market
+        self._settled[result.ticker] = market
         self._settled_fill_ids.update(fill.id for fill in closing)
-        self._resting = [o for o in self._resting if o.ticker != ticker]
         if closing or dropped:
             closed = market.held_centis["yes"] - market.held_centis["no"]
             self._report(result, market, market.paid_micros, closed, dropped)
 
-    def _correct(self, result: RecordedResult) -> None:
+    def _drop_resting(self, ticker: str) -> tuple[str, ...]:
+        """Cancel the orders still waiting in one market, and return their ids."""
+        dropped = tuple(o.id for o in self._resting if o.ticker == ticker)
+        self._resting = [o for o in self._resting if o.ticker != ticker]
+        return dropped
+
+    def _correct(self, result: RecordedResult, market: _SettledMarket) -> None:
         """Pay or take back the difference a corrected result makes.
 
         Args:
             result: The market and how it settled after all.
+            market: What was held in it, and what it has paid so far.
         """
-        market = self._settled[result.ticker]
+        market.yes_pays = result.yes_pays
         if not any(market.held_centis.values()):
             return
         payout = self._payout_micros(result, market)
@@ -1745,7 +1766,7 @@ class LiveBookPaperExchange(PaperExchange):
 
     The configuration an operator actually runs (issue #343). Everything about
     *the market* -- the book, the market document, the exchange status, the
-    venue clock, the fee schedule -- is read from a
+    venue clock, the fee schedule, and how it ended -- is read from a
     :class:`~windbreak.connector.live.MarketDataSource` on every call, while
     everything about *the account* -- fills, positions, balances, resting orders
     -- stays simulated by :class:`PaperExchange`. Real prices in, paper money
@@ -1912,6 +1933,26 @@ class LiveBookPaperExchange(PaperExchange):
         """
         return _SessionStep(book=self.market_data.get_order_book(ticker), trades=())
 
+    def catch_up(self) -> None:
+        """Ask the venue how this session's markets ended, and pay out.
+
+        A market that has already settled is asked about again, because that is
+        the only way to hear that its result was corrected. A void whose split
+        the venue hasn't stated yet waits until it has.
+        """
+        super().catch_up()
+        filled = (fill.ticker for fill in self._fills)
+        rested = (order.ticker for order in self._rested)
+        asking = tuple(dict.fromkeys((self.ticker, *filled, *rested)))
+        now = self._clock()
+        for result in self.market_data.get_market_results(asking):
+            answer = _ANSWER_BY_ENDING.get(result.ending.value)
+            split = result.void_yes_pays
+            if answer is None or (answer == "void" and split is None):
+                continue
+            stated = None if split is None else split.value
+            self._apply(settled_as(result.ticker, answer, now, stated))
+
     def list_markets(self) -> tuple[NormalizedMarket, ...]:
         """Return the one market this session is bound to, read live.
 
@@ -1919,8 +1960,11 @@ class LiveBookPaperExchange(PaperExchange):
         the market-universe concern (issue #345), not this one.
 
         Returns:
-            A one-element tuple holding the bound market.
+            A one-element tuple holding the bound market, or an empty one once
+            it has settled.
         """
+        if self.ticker in self._settled:
+            return ()
         return (self.get_market(self.ticker),)
 
     def get_market(self, ticker: str) -> NormalizedMarket:

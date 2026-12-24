@@ -8,7 +8,8 @@ taking it back later.
 
 The third answer is Kalshi's ``scalar`` result on a yes/no market, which is what
 a cancelled or undecidable question comes to: each side is paid part of the
-dollar. There is no right answer in it, so nothing can be scored against it.
+dollar. There is no right answer in it, so nothing can be scored against it, but
+a bet on it still pays out, so the split is read too (issue #664).
 """
 
 from __future__ import annotations
@@ -18,6 +19,8 @@ from datetime import UTC, datetime
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Final
 
+from windbreak.connector.kalshi.normalize import dollars_to_pips
+from windbreak.numeric import PricePips
 from windbreak.timekeeping import require_aware
 
 if TYPE_CHECKING:
@@ -42,6 +45,10 @@ _FINISHED_STATUS: Final = "finalized"
 #: The fields that can bound when the answer could first have been known, beside
 #: the closing time. Kalshi leaves either one out when it has nothing to say.
 _OPTIONAL_KNOWN_BY_FIELDS: Final = ("occurrence_datetime", "settlement_ts")
+
+
+#: What one YES contract paid, in dollars.
+_SPLIT_FIELD: Final = "settlement_value_dollars"
 
 
 class MarketEnding(Enum):
@@ -76,11 +83,15 @@ class MarketResult:
         ending: What it has come to.
         known_by: The earliest instant its answer could have been known, or None
             while it is still open. A forecast made at or after it isn't one.
+        void_yes_pays: What each YES contract of a voided market pays, in pips
+            of the dollar, with the rest going to NO. None for any other ending,
+            and while Kalshi hasn't said.
     """
 
     ticker: str
     ending: MarketEnding
     known_by: datetime | None
+    void_yes_pays: PricePips | None = None
 
 
 def normalize_result(raw: Mapping[str, Any]) -> MarketResult:
@@ -98,8 +109,10 @@ def normalize_result(raw: Mapping[str, Any]) -> MarketResult:
 
     Raises:
         KeyError: If the market names no ticker, status, result or closing time.
+        TypeError: If a void's split isn't a string.
         ValueError: If its status or result isn't one Kalshi documents, or a
-            time can't be read. An unknown word is never taken for an answer.
+            time or a void's split can't be read. An unknown word is never taken
+            for an answer.
     """
     ticker, status = raw["ticker"], raw["status"]
     if status in _UNFINISHED_STATUSES:
@@ -111,7 +124,9 @@ def normalize_result(raw: Mapping[str, Any]) -> MarketResult:
         raise ValueError(f"unknown Kalshi market result: {raw['result']!r}")
     if ending is MarketEnding.STILL_OPEN:
         return MarketResult(ticker, ending, None)
-    return MarketResult(ticker, ending, _known_by(raw))
+    split = raw.get(_SPLIT_FIELD) if ending is MarketEnding.VOIDED else None
+    pays = None if split is None else PricePips(dollars_to_pips(split, _SPLIT_FIELD))
+    return MarketResult(ticker, ending, _known_by(raw), pays)
 
 
 def _known_by(raw: Mapping[str, Any]) -> datetime:
