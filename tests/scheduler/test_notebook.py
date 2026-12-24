@@ -23,6 +23,7 @@ from windbreak.connector.models import (
     OrderBookLevel,
     OrderBookSnapshot,
 )
+from windbreak.connector.resilience import MaintenanceHaltError
 from windbreak.forecast.providers import ProviderForecast, ProviderTimeoutError
 from windbreak.ledger.store import SqliteLedgerStore
 from windbreak.numeric import ContractCentis, PricePips
@@ -31,6 +32,7 @@ from windbreak.scheduler.notebook import (
     MarketUnreadableError,
     NotebookDeps,
     forecast_market,
+    pick_markets,
 )
 from windbreak.scheduler.research_budget import build_research_budget
 
@@ -83,6 +85,10 @@ class _Venue:
         """
         self.market = market
         self._ask_pips = ask_pips
+
+    def list_markets(self) -> tuple[NormalizedMarket, ...]:
+        """Fail the way a halted exchange does."""
+        raise MaintenanceHaltError("exchange is not open")
 
     def get_market(self, ticker: str) -> NormalizedMarket:
         """Return the market, or refuse an unknown ticker.
@@ -335,3 +341,13 @@ def test_a_question_that_imitates_our_own_markers_is_refused(
         forecast_market(deps, "KXFED-27MAR")
 
     assert ai.calls == 0
+
+
+def test_a_market_list_that_cannot_be_read_is_an_error(
+    store: SqliteLedgerStore,
+) -> None:
+    """A closed exchange is not a day with nothing to forecast."""
+    with pytest.raises(MarketUnreadableError, match="market list"):
+        pick_markets(_deps(store, _Ai()), WindbreakConfig().screener)
+
+    assert tuple(store.read_all()) == ()

@@ -152,6 +152,21 @@ def render_note(entry: NotebookEntry) -> str:
     )
 
 
+def render_nothing_to_forecast(listed: int) -> str:
+    """Word a run whose market list came out empty.
+
+    Args:
+        listed: How many open markets were looked through.
+
+    Returns:
+        The note, without a trailing newline.
+    """
+    return (
+        f"No market to forecast: none of the {listed:,} open markets passed the "
+        f"filters."
+    )
+
+
 def open_notebook(report_dir: Path) -> Path:
     """Make sure the notebook can be written, before anything is spent on it.
 

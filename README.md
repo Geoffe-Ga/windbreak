@@ -38,7 +38,7 @@ That's the first release, for one household: the owner's. It gets there in order
 
 **What that protects.** It limits what bets and software mistakes can lose. It doesn't protect you if Kalshi fails, freezes your account or gets blocked in your state.
 
-The first piece of the notebook works: `windbreak forecast` asks one AI model about one live market and writes [a one-line note](docs/RUNBOOK.md#writing-one-forecast-in-the-notebook-issue-648). The rest isn't built yet, except where the sections below say so. The evidence for and against it is in the [scope document](plan/2026-12-23_SCOPE_SLIDER.md).
+The first piece of the notebook works: `windbreak forecast` picks a few live markets, asks one AI model about each and writes [a one-line note](docs/RUNBOOK.md#writing-forecasts-in-the-notebook-issues-648-649). The rest isn't built yet, except where the sections below say so. The evidence for and against it is in the [scope document](plan/2026-12-23_SCOPE_SLIDER.md).
 
 ## The goal
 

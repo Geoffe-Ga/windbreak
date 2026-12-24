@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Final, Protocol
 import requests
 
 from windbreak.connector.interface import UnknownMarketError
+from windbreak.connector.kalshi.adapter import KalshiPaginationError
 from windbreak.connector.kalshi.client import KalshiApiError
 from windbreak.connector.resilience import ConnectorHaltError, MaintenanceHaltError
 from windbreak.connector.validation import SchemaAnomalyHaltError
@@ -42,16 +43,24 @@ from windbreak.forecast.records import BaselineQuoteSnapshot
 from windbreak.ledger import canonical_json
 from windbreak.ledger.events import Event, ForecastCreated, ProviderVoteRecorded
 from windbreak.reports.notebook import AiForecast, NoForecastReason, NotebookEntry
+from windbreak.scheduler.screening import (
+    ScreenLedgerWriter,
+    build_market_list,
+    require_candidate_bound,
+)
+from windbreak.screener import Screener
 from windbreak.timekeeping import iso_z
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from datetime import datetime
 
+    from windbreak.config.schema import ScreenerConfig
     from windbreak.connector.models import NormalizedMarket, OrderBookSnapshot
     from windbreak.forecast.budget import ResearchBudget
     from windbreak.forecast.providers.base import ForecastProvider, ProviderForecast
     from windbreak.ledger.store import SqliteLedgerStore
+    from windbreak.scheduler.screening import MarketList
 
 #: The component label stamped on every row this module appends.
 _COMPONENT: Final = "scheduler"
@@ -68,6 +77,7 @@ _VOTE_INDEX: Final = 0
 _UNREADABLE_MARKET_ERRORS: Final = (
     UnknownMarketError,
     KalshiApiError,
+    KalshiPaginationError,
     MaintenanceHaltError,
     ConnectorHaltError,
     SchemaAnomalyHaltError,
@@ -82,7 +92,11 @@ class MarketUnreadableError(RuntimeError):
 
 
 class MarketReader(Protocol):
-    """The two venue reads this needs. No order and no account method exists."""
+    """The venue reads this needs. No order and no account method exists."""
+
+    def list_markets(self) -> tuple[NormalizedMarket, ...]:
+        """Return every open market."""
+        ...
 
     def get_market(self, ticker: str) -> NormalizedMarket:
         """Return the market named ``ticker``."""
@@ -167,6 +181,44 @@ class _NoForecastError(Exception):
         self.reason = reason
         self.failure_code = failure_code
         super().__init__(reason.value)
+
+
+def pick_markets(deps: NotebookDeps, config: ScreenerConfig) -> MarketList:
+    """Choose which live markets to ask the AI about (issue #649).
+
+    Costs nothing: the filters read public prices and volumes, and no AI model
+    has a say.
+
+    Args:
+        deps: The run's dependencies.
+        config: The filters' settings, and how many markets to pick.
+
+    Returns:
+        The markets picked, busiest first, and how many were looked through.
+
+    Raises:
+        MarketUnreadableError: If the list can't be read, or holds no market
+            that can. An exchange always has open markets, so an empty list
+            means its format changed and not that there is nothing to forecast.
+        ValueError: If the configured number of markets is below one.
+    """
+    screener = Screener(
+        config,
+        ScreenLedgerWriter(deps.store, component=_COMPONENT),
+        clock=deps.clock,
+    )
+    limit = require_candidate_bound(config.max_candidates_per_tick)
+    try:
+        found = build_market_list(
+            deps.market_data, screener, deps.store, max_candidates=limit
+        )
+    except _UNREADABLE_MARKET_ERRORS as error:
+        raise MarketUnreadableError(
+            f"couldn't read the exchange's market list: {type(error).__name__}: {error}"
+        ) from error
+    if not found.listed:
+        raise MarketUnreadableError("the exchange listed no market that can be read")
+    return found
 
 
 def forecast_market(deps: NotebookDeps, ticker: str) -> NotebookEntry:
