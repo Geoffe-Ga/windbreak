@@ -4,6 +4,56 @@ Operational instructions for running and observing windbreak. This runbook
 grows with the project; today it covers the always-on PAPER loop shipped in
 issue #48.
 
+## Writing one forecast in the notebook (issue #648)
+
+`windbreak forecast` looks at one live Kalshi market, asks one AI model for the
+chance it settles "yes", and writes a one-line note comparing the two. It places
+no bets and can't: it holds no Kalshi key and builds no way to send an order.
+
+**It costs money when an AI key is set.** One run asks one model for one answer.
+With the default models that is usually a few cents, and it counts against the
+same daily ceiling as the PAPER loop when both use the same ledger.
+
+```bash
+export ANTHROPIC_API_KEY=replace-with-a-real-key
+windbreak forecast \
+  --ticker KXFED-27MAR \
+  --ledger-path /path/to/state/ledger.db \
+  --report-dir /path/to/state/reports
+```
+
+The note is printed and added to `notebook.md` in the report directory:
+
+```text
+Will the Fed cut rates in March? AI 62%, market 55%. Settles March 18, 2027.
+```
+
+- **Either key is enough.** It asks the first model in
+  `forecast.vote_ensemble` whose key is exported, and only that one.
+- **With no key it says so.** The note reads `No forecast: AI unavailable.` and
+  shows no number. The other reasons a note can give are that the AI gave no
+  usable answer, that it declined, that the AI spending limit is reached, and
+  that the market has no price right now.
+- **Only a real answer is stored as a forecast.** A `ForecastCreated` row means
+  an AI model answered. Every other run leaves a `ForecastNotMade` row with the
+  reason, and no price in it.
+- **It always reads the real exchange**, whatever `exchange.environment` says,
+  because Kalshi's test site trades at pretend prices. Those reads are public.
+- **It always asks a live model**, whatever `forecast.provider_transport.mode`
+  says, because a replayed recording isn't a forecast.
+- **The market's number is what a "yes" costs to buy** at that moment.
+- **No research is done yet.** The model sees the question, the rules and the
+  current price, and nothing else. It answers from what it learned in training.
+- It exits 1, and writes no note, when the market can't be read or the
+  configuration is wrong. The log says why.
+
+To stop all AI spending, including this command's, set the ceiling to zero:
+
+```bash
+windbreak set-research-budget --ledger-path <path> --per-day-micros 0 \
+  --note "stop AI spending"
+```
+
 ## Running the PAPER loop
 
 ### Prerequisites / config
@@ -180,12 +230,12 @@ never acquires a network dependency. Going live is an explicit written act:
 forecast:
   provider_transport:
     mode: live                    # default: cassette
-    request_timeout_seconds: 30
+    request_timeout_seconds: 120
     anthropic_api_key_env: ANTHROPIC_API_KEY
     openai_api_key_env: OPENAI_API_KEY
     retry:
       max_attempts: 3
-      total_deadline_ms: 30000
+      total_deadline_ms: 120000
       backoff_base_ms: 1000
       max_cost_micros: 1000000
     prices:
@@ -1663,7 +1713,7 @@ recorded tamper-evidently rather than living in a shell history.
   *directory* is refused the same way, with exit 1 and a message, rather than an
   `sqlite3.OperationalError` traceback.
 
-**The day's spend now survives a restart (issue #442).** `_build_research_budget`
+**The day's spend now survives a restart (issue #442).** `build_research_budget`
 folds this ledger's `ResearchSpendRecorded` rows into the day counter the
 process opens with, at startup *and* at the head of every tick. Before that, day
 spend lived only in process memory: with `restart: on-failure` in
