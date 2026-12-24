@@ -325,9 +325,8 @@ windbreak run --paper-books-dir ... --cassette-path ... --ledger-path ... \
   (SPEC S8.8). That is the correct fail-closed direction, but do not read it as
   a benign default: a loop left this way abstains on **every tick, forever**,
   and a week of uptime yields exactly the evidence that zero days would.
-  `research.search_endpoint_url`, `allowed_research_hosts` and
-  `research.search_api_key_env` are therefore **required** for any
-  evidence-producing run, not optional.
+  `research.search_endpoint_url` and `research.search_api_key_env` are
+  therefore **required** for any evidence-producing run, not optional.
 
   Configuring research clears **one** of the six barriers issue #481 mapped
   between an activated PAPER loop and a single order intent, so do not read a
@@ -341,6 +340,13 @@ windbreak run --paper-books-dir ... --cassette-path ... --ledger-path ... \
   claim about the other five. `tests/scheduler/test_paper_intent_barriers.py`
   drives the real tick over the real shipped composition and pins each barrier
   with the exact values it records.
+- **Research reads any public site, and only public ones.** Leave
+  `research.allowed_research_hosts` empty for that, or name hosts to read only
+  those. (Empty used to mean no site at all.) Every page read, and every
+  redirect it follows, must lead to a public address on a
+  standard port; it carries no key or cookie, never goes through a proxy, and is
+  held to `research.fetch_max_bytes` and `research.fetch_timeout_seconds`.
+  Kalshi's own site is never read, because its pages show the price.
 - **Every live vote is retried and priced.** `RetryingProvider` bounds attempts,
   the total deadline, backoff, and spend from the `retry` block above, and
   charges each failed attempt against the `prices` table. The cassette path is

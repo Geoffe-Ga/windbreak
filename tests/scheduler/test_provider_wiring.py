@@ -41,6 +41,7 @@ from windbreak.forecast.providers import (
     RetryingProvider,
 )
 from windbreak.forecast.records import BaselineQuoteSnapshot
+from windbreak.forecast.sandbox import EgressDeniedError
 from windbreak.scheduler.provider_wiring import (
     LiveProviderHttp,
     OfflineResearchTransport,
@@ -53,6 +54,7 @@ from windbreak.scheduler.provider_wiring import (
     offline_research_tools,
     price_table_from_config,
     rate_table_from_config,
+    readable_sites,
     retry_policy_from_config,
 )
 
@@ -710,6 +712,48 @@ def test_live_mode_without_a_research_endpoint_falls_back_to_offline(
     )
 
     assert tools.search("a subquestion") == ()
+
+
+def _config_reading(*hosts: str) -> WindbreakConfig:
+    """Return a configuration listing ``hosts`` as the only readable ones."""
+    base = WindbreakConfig()
+    research = ResearchSettings(allowed_research_hosts=hosts)
+    return dataclasses.replace(
+        base, forecast=dataclasses.replace(base.forecast, research=research)
+    )
+
+
+def test_live_research_reads_any_public_site_by_default() -> None:
+    """Nobody has to list the web's sites in advance (issue #651)."""
+    sites = readable_sites(_config_reading())
+
+    assert sites.listed is None
+    sites.require("https://a-site-nobody-listed.example/story")
+
+
+def test_an_operator_can_still_name_the_only_sites_research_reads() -> None:
+    """A non-empty list is a limit, matched without regard to case."""
+    sites = readable_sites(_config_reading("News.example"))
+
+    sites.require("https://news.example/story")
+    with pytest.raises(EgressDeniedError):
+        sites.require("https://a-site-nobody-listed.example/story")
+
+
+@pytest.mark.parametrize("hosts", [(), ("kalshi.com", "news.example")])
+def test_live_research_never_reads_the_exchange(
+    hosts: tuple[str, ...], tmp_path: Path
+) -> None:
+    """The exchange's pages show the price the votes aren't told, so the rule
+    and the tools built on it both refuse them.
+    """
+    config = _config_reading(*hosts)
+    tools = build_live_research_tools(config, _live_http(research=True), tmp_path)
+
+    with pytest.raises(EgressDeniedError):
+        readable_sites(config).require("https://kalshi.com/markets/x")
+    with pytest.raises(EgressDeniedError):
+        tools.fetch("https://kalshi.com/markets/x")
 
 
 def test_configured_live_research_builds_the_live_transports(
