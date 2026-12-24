@@ -638,17 +638,44 @@ def test_flags_division_when_match_capture_shadows_path_name(
 def test_does_not_flag_join_via_walrus_bound_path_name(
     lint_module: types.ModuleType,
 ) -> None:
-    """A walrus-bound Path name stays suppressed on join, then and later.
-
-    Pins the intended (not-yet-implemented) behaviour: once the implementer
-    registers walrus (`:=`) Path bindings, both the walrus expression itself
-    and any later reference to the bound name join rather than divide.
-    """
+    """A walrus-bound Path name stays suppressed on join, then and later."""
     source = 'from pathlib import Path\ny = (p := Path("a")) / "b"\nz = p / "c"\n'
 
     violations = lint_module.collect_violations(source, "example.py")
 
     assert not any(v.code == "FLOAT-003" for v in violations)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'from pathlib import Path\nbase = Path("a")\nroot = base\nb = root / "x"\n',
+        'from pathlib import Path\nroot = Path("a") / "b"\nb = root / "x"\n',
+    ],
+)
+def test_does_not_flag_join_on_another_name_for_a_path(
+    lint_module: types.ModuleType, source: str
+) -> None:
+    """A name given a Path, or a join of one, is a Path too."""
+    assert lint_module.collect_violations(source, "example.py") == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'def f(root: Path | None):\n    return root / "x"\n',
+        'def f(root: "Path"):\n    return root / "x"\n',
+        'def f(self):\n    return self.root / "x"\n',
+        'root = root_dir()\nb = root / "x"\n',
+    ],
+)
+def test_flags_a_join_whose_path_it_cannot_prove(
+    lint_module: types.ModuleType, source: str
+) -> None:
+    """Anything the linter can't be sure of counts as division."""
+    codes = [v.code for v in lint_module.collect_violations(source, "example.py")]
+
+    assert codes == ["FLOAT-003"]
 
 
 # --- Detection: float(...) casts -----------------------------------------------

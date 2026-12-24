@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from windbreak.config import WindbreakConfig, load_config
+from windbreak.config.schema import DashboardConfig, ProviderGateConfig
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -76,13 +77,8 @@ def test_default_config_dashboard_port_is_8080() -> None:
     """`WindbreakConfig().dashboard.port` defaults to 8080 (issue #79).
 
     Matches the reserved `127.0.0.1:8080` compose publish (SPEC §14: the
-    dashboard's host is never configurable, only its port). `DashboardConfig`
-    does not exist yet, so this fails with `ImportError` at the local import
-    below -- scoped to this one test so every other test in this file keeps
-    collecting and passing.
+    dashboard's host is never configurable, only its port).
     """
-    from windbreak.config.schema import DashboardConfig
-
     cfg = WindbreakConfig()
 
     assert isinstance(cfg.dashboard, DashboardConfig)
@@ -91,8 +87,6 @@ def test_default_config_dashboard_port_is_8080() -> None:
 
 def test_dashboard_config_is_immutable() -> None:
     """`DashboardConfig`, like every other config section, is frozen."""
-    from windbreak.config.schema import DashboardConfig
-
     section = DashboardConfig()
 
     with pytest.raises(dataclasses.FrozenInstanceError):
@@ -103,12 +97,7 @@ def test_provider_gate_config_defaults_match_evaluation_thresholds() -> None:
     """`ProviderGateConfig`'s defaults (150 resolved / 10000 ppm skill) match
     `EvaluationConfig`'s own promotion thresholds -- the same statistical bar
     applied to a per-provider live-eligibility gate (issue #194).
-    `ProviderGateConfig` does not exist yet, so this fails with `ImportError`
-    at the local import below -- scoped to this one test so every other test
-    in this file keeps collecting and passing.
     """
-    from windbreak.config.schema import ProviderGateConfig
-
     section = ProviderGateConfig()
     defaults = WindbreakConfig()
 
@@ -121,8 +110,6 @@ def test_provider_gate_config_defaults_match_evaluation_thresholds() -> None:
 
 def test_provider_gate_config_is_immutable() -> None:
     """`ProviderGateConfig`, like every other config section, is frozen."""
-    from windbreak.config.schema import ProviderGateConfig
-
     section = ProviderGateConfig()
 
     with pytest.raises(dataclasses.FrozenInstanceError):
@@ -131,8 +118,6 @@ def test_provider_gate_config_is_immutable() -> None:
 
 def test_forecast_config_provider_gate_defaults_to_provider_gate_config() -> None:
     """`ForecastConfig.provider_gate` defaults to a fresh `ProviderGateConfig()`."""
-    from windbreak.config.schema import ProviderGateConfig
-
     cfg = WindbreakConfig()
 
     assert isinstance(cfg.forecast.provider_gate, ProviderGateConfig)
@@ -144,11 +129,6 @@ def test_risk_config_verification_tolerance_fields_default_to_zero() -> None:
     `.verification_position_tolerance_centis` both default to `0` -- a
     fail-closed exact-match default, matching `_build_risk_kernel`'s
     zero-tolerance composition when a config leaves them unset (issue #236).
-
-    Neither field exists on `RiskConfig` yet, so this fails with
-    `AttributeError: 'RiskConfig' object has no attribute
-    'verification_balance_tolerance_micros'` -- the expected Gate 1 RED state
-    for issue #236.
     """
     cfg = WindbreakConfig()
 

@@ -4,9 +4,7 @@
 (issue #11) to the hash-chained ledger (issue #13): `diff_payload`
 turns a `ConfigDiff` into the JSON-safe shape the `ConfigLoaded` event
 persists, and `LedgerConfigEventRecorder` is the `ConfigEventRecorder`
-that appends exactly one `ConfigLoaded` event per load. This module
-does not exist yet, so every test here is expected to fail on
-`ImportError` until the implementation specialist adds it.
+that appends exactly one `ConfigLoaded` event per load.
 """
 
 from __future__ import annotations

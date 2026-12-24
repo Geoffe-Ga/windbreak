@@ -827,6 +827,25 @@ def test_edge_bucket_report_has_six_symmetric_buckets() -> None:
         assert bucket.bucket_high_ppm == boundaries[index + 1]
 
 
+def test_the_largest_possible_edge_lands_in_the_last_bucket() -> None:
+    """A sure YES against a price of zero sits on the last boundary itself."""
+    from windbreak.evaluation.metrics import edge_bucket_report
+
+    sure = _forecast(
+        forecast_id="eb-max",
+        market_ticker="MKT-EB-1",
+        probability_ppm=1_000_000,
+        baseline_pips=0,
+    )
+    inputs = EvaluationInputs(
+        forecasts=(sure,), resolutions={"MKT-EB-1": ResolutionOutcome.YES}
+    )
+
+    counts = [b.count for b in edge_bucket_report(inputs, window=_WINDOW)]
+
+    assert counts == [0, 0, 0, 0, 0, 1]
+
+
 def test_edge_bucket_report_matches_hand_computation() -> None:
     """Hand-derived edges (edge = p_ppm - baseline_ppm, baseline_ppm =
     baseline_pips * 100):

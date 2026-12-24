@@ -51,14 +51,16 @@ at runtime.
 from __future__ import annotations
 
 import enum
+from bisect import bisect_left
 from dataclasses import dataclass, field
+from itertools import accumulate
 from typing import TYPE_CHECKING
 
 from windbreak.evaluation.resolution import SettlementEventType
 from windbreak.timekeeping import require_aware
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Iterable, Mapping, Sequence
     from datetime import datetime
     from typing import Any, Final
 
@@ -369,13 +371,18 @@ def resolution_sequences_from_events(
 
 
 def _first_position_at_or_after(
-    positions: tuple[tuple[int, datetime], ...], instant: datetime
+    positions: tuple[tuple[int, datetime], ...],
+    latest_so_far: Sequence[datetime],
+    instant: datetime,
 ) -> int:
     """Return the earliest ledger position whose instant is at or after ``instant``.
 
     Args:
         positions: The ledger's ``(sequence_number, created_at)`` pairs, sorted
             ascending by sequence number.
+        latest_so_far: For each position, the latest instant up to it. It never goes
+            back, even where a clock did, and it first reaches ``instant`` at the
+            position this looks for, so a binary search finds it.
         instant: The settlement instant to locate.
 
     Returns:
@@ -385,12 +392,10 @@ def _first_position_at_or_after(
         :data:`_UNPROVABLE_RESOLUTION_SEQUENCE` when there are no positions at
         all.
     """
-    for sequence_number, moment in positions:
-        if moment >= instant:
-            return sequence_number
     if not positions:
         return _UNPROVABLE_RESOLUTION_SEQUENCE
-    return positions[-1][0] + 1
+    index = bisect_left(latest_so_far, instant)
+    return positions[index][0] if index < len(positions) else positions[-1][0] + 1
 
 
 def resolution_sequences_from_instants(
@@ -442,10 +447,13 @@ def resolution_sequences_from_instants(
     positions = tuple(sorted(ledger_instants))
     for _, moment in positions:
         require_aware(moment, "ledger_instant")
+    latest_so_far = tuple(accumulate((moment for _, moment in positions), max))
     sequences: dict[str, int] = {}
     for market_ticker, instant in resolution_instants.items():
         require_aware(instant, "resolution_instant")
-        sequences[market_ticker] = _first_position_at_or_after(positions, instant)
+        sequences[market_ticker] = _first_position_at_or_after(
+            positions, latest_so_far, instant
+        )
     return sequences
 
 

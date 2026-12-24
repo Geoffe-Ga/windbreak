@@ -242,8 +242,7 @@ class LedgerWriter(Protocol):
 class LoggingLedgerWriter:
     """A :class:`LedgerWriter` that logs events instead of persisting them.
 
-    Stands in until the real ledger (issue #13) provides a persisting
-    :class:`LedgerWriter`; it emits on the module ``windbreak.alerts`` logger.
+    For a program that has no ledger. It writes to the ``windbreak.alerts`` logger.
     """
 
     def record(self, event: AlertEmitted) -> None:

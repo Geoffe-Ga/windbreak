@@ -2,9 +2,10 @@
 
 ``configure_logging`` installs a process-wide :class:`logging.StreamHandler`
 carrying a :class:`JsonFormatter` (one JSON object per line) and a
-:class:`RedactionFilter` (which scrubs anything that looks like a secret, by
-key name or value shape) so no credential ever reaches the log stream in the
-clear -- on any logger under the root, not just ``windbreak`` itself.
+:class:`RedactionFilter`, on every logger under the root and not just
+``windbreak``'s own. The filter scrubs extra fields whose name says they're
+secret, and anything shaped like an API key or a bearer token. It can't know that
+a plain word in a message is a password, so don't log one.
 """
 
 from __future__ import annotations

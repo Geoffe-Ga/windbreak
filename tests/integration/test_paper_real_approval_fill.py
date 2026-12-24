@@ -153,7 +153,7 @@ from __future__ import annotations
 
 import dataclasses
 import shutil
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NoReturn
 
 from tests.integration.conftest import read_event_type_payload_pairs
 from tests.scheduler.test_paper_intent_barriers import (
@@ -178,11 +178,14 @@ from windbreak.config.schema import (
     ProviderGateConfig,
     WindbreakConfig,
 )
+from windbreak.connector.interface import UnknownMarketError
 from windbreak.riskkernel.checks import ALL_CHECKS
 from windbreak.scheduler.loop import build_paper_deps, run_single_tick
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    import pytest
 
     from windbreak.riskkernel.checks import OrderIntent
     from windbreak.riskkernel.context import EvaluationContext
@@ -470,6 +473,27 @@ def test_a_real_kernel_approval_fills_and_ledgers_a_golden_sequence(
     # Nothing rests, so `ACKED` is where this order's lifecycle ends and the
     # Reconciler has nothing to diff.
     assert deps.gateway.tracked_orders() == ()
+
+
+def test_a_market_that_vanishes_before_the_approval_is_refused_not_a_crash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The beat that would have filled refuses instead, and carries on to its end."""
+
+    def _gone(ticker: str) -> NoReturn:
+        """Stand in for a venue that has just dropped the market."""
+        raise UnknownMarketError(ticker)
+
+    deps = _emitting_deps(tmp_path)
+    run_single_tick(deps, beat=1)
+    monkeypatch.setattr(deps.exchange, "get_market", _gone)
+
+    second = run_single_tick(deps, beat=2)
+
+    assert second.intent_count == 1
+    assert second.filled_centis == 0
+    assert _last(_rows(deps), "IntentVetoed")["reasons"]
+    assert _last(_rows(deps), "PositionsSnapshotRecorded")["positions"] == []
 
 
 def test_every_spec_10_3_check_passes_under_the_context_the_fill_used(

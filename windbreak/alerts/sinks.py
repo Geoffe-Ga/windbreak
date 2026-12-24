@@ -28,6 +28,7 @@ import ssl
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from email.message import EmailMessage
+from functools import cache
 from typing import TYPE_CHECKING, Final, Protocol
 from urllib.parse import urlsplit, urlunsplit
 
@@ -78,6 +79,7 @@ def classify_transport_failure(exc: BaseException) -> DeliveryOutcome:
     return DeliveryOutcome.ERRORED
 
 
+@cache
 def registered_sink_names() -> frozenset[str]:
     """Return the closed set of sink names this module defines.
 

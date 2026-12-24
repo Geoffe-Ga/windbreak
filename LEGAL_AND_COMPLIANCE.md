@@ -85,11 +85,11 @@ export (below).
 
 ## Record export (current reality)
 
-Today the only record-export path is `windbreak rebuild`, which folds a
-verified, hash-chained ledger into six JSON read-model files (config versions,
-mode history, gateway events, positions, equity curve, and selector
-decisions) — see [`RUNBOOK.md`](RUNBOOK.md) procedure 8. There is no dedicated
-audit-bundle or tax-record export command; an operator today reconstructs
-those from the ledger and its read models by hand. Tracked in issue #201.
+`windbreak tax-records` writes one year of bets, fees, payouts and interest to
+a file, and `windbreak monthly-statement` one month. `windbreak rebuild` folds a
+verified, hash-chained ledger into JSON read-model files —
+[`docs/RUNBOOK.md`](docs/RUNBOOK.md) lists them, and
+[`RUNBOOK.md`](RUNBOOK.md) procedure 8 says how. There is no
+audit-bundle command.
 Tax *logic* (computing liability) is explicitly out of scope per SPEC §1.2 —
 only record export is ever in scope.

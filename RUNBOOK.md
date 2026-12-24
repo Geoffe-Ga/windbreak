@@ -176,7 +176,7 @@ windbreak rebuild --ledger-path <path> --output-dir <path>
 `rebuild` verifies the ledger's hash chain first; a corrupted chain fails
 closed with a nonzero exit code and the offending sequence number on stderr,
 rather than silently emitting a plausible-but-wrong projection. See
-`docs/RUNBOOK.md` for the ten files it writes, including the two
+`docs/RUNBOOK.md` for the files it writes, including the two
 fleet-observability projections (`canary_status.json`, `forecasts.json`,
 issue #195) `docs/RUNBOOK.md`'s "Provider operations" section reads from.
 
@@ -231,10 +231,9 @@ Each is described honestly below rather than invented as a fake command.
   "respond" command. An operator investigates via the dashboard and ledger
   read models (procedure 8) and, once satisfied, re-arms or restarts as
   appropriate.
-- **Export an audit bundle / export tax records (SPEC §19).** Today the only
-  record-export path is `windbreak rebuild`'s ten read-model JSON files
-  (procedure 8); there is no `audit-bundle` or `tax-export` command. Tracked
-  in issue #201.
+- **Export an audit bundle (SPEC §19).** `windbreak rebuild` writes the read-model
+  JSON files (procedure 8) and `windbreak tax-records` writes a year of records for
+  taxes; there is no `audit-bundle` command.
 - **Pause the daemon.** There is no standalone pause command; stopping the
   process (procedure 1) or engaging the kill switch (procedure 2) are the
   current operator levers.

@@ -1,9 +1,9 @@
-"""Command-line entry point and heartbeat loop for windbreak.
+"""Command-line entry point for windbreak, and the loop that keeps it running.
 
-The ``windbreak run`` command starts the always-on RESEARCH-mode heartbeat
-loop that later issues will grow into the full four-process pipeline. For now
-it emits a periodic heartbeat line and shuts down cleanly on SIGINT, SIGTERM,
-or an optional beat budget.
+``windbreak run`` starts one of the four processes and beats until SIGINT, SIGTERM
+or an optional beat budget: ``pipeline`` is the paper-trading loop once it has the
+files it needs, ``riskkernel`` the Risk Kernel and ``dashboard`` the dashboard. Each
+of the other commands does one job and ends; ``_COMMAND_HANDLERS`` lists them all.
 """
 
 from __future__ import annotations
