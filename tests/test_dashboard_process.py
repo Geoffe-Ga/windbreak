@@ -41,13 +41,11 @@ import argparse
 import json
 import os
 import re
-import selectors
 import signal
 import socket
 import subprocess
 import sys
 import threading
-import time
 import urllib.error
 from typing import TYPE_CHECKING
 
@@ -75,12 +73,8 @@ if TYPE_CHECKING:
 
 pytestmark = pytest.mark.timeout(20)
 
-#: How the child subprocess's stderr is polled for its "serving on" line:
-#: a fixed attempt budget plus a wall-clock deadline, never an unbounded
-#: wait (house rule).
-_STDERR_POLL_ATTEMPTS = 200
-_STDERR_POLL_SELECT_TIMEOUT_SECONDS = 0.1
-_STDERR_POLL_DEADLINE_SECONDS = 15.0
+#: How long the child has to say it's serving before it's stopped.
+_SERVING_DEADLINE_SECONDS = 15.0
 
 #: Matches the "dashboard serving on 127.0.0.1:<port>" log line `_run_dashboard`
 #: is expected to emit, capturing the OS-assigned port.
@@ -104,11 +98,12 @@ def _free_tcp_port() -> int:
 
 
 def _await_dashboard_port(proc: subprocess.Popen[str]) -> int:
-    """Poll a child process's stderr for its announced dashboard port.
+    """Read a child process's stderr until it announces its dashboard port.
 
-    Bounded by both a fixed attempt budget and a wall-clock deadline -- never
-    an unbounded wait -- so a hung or silent child fails this test loudly,
-    with the captured stderr attached, instead of blocking the suite.
+    A child that says nothing is stopped at the deadline, which ends the reading, so
+    this can't wait forever. Don't ask first whether the pipe has something to read:
+    two lines can come in one read, and the second then waits in Python's own buffer,
+    where the pipe looks empty.
 
     Args:
         proc: The subprocess whose stderr announces its bound port via a
@@ -118,27 +113,20 @@ def _await_dashboard_port(proc: subprocess.Popen[str]) -> int:
         The announced TCP port.
 
     Raises:
-        AssertionError: If neither the attempt budget nor the deadline
-            yields the port line.
+        AssertionError: If the child ends, or is stopped, without announcing one.
     """
     assert proc.stderr is not None
-    deadline = time.monotonic() + _STDERR_POLL_DEADLINE_SECONDS
     collected: list[str] = []
-    # Not `select.select`, which refuses a file number past 1023.
-    with selectors.DefaultSelector() as waiting:
-        waiting.register(proc.stderr, selectors.EVENT_READ)
-        for _attempt in range(_STDERR_POLL_ATTEMPTS):
-            if time.monotonic() >= deadline:
-                break
-            if not waiting.select(_STDERR_POLL_SELECT_TIMEOUT_SECONDS):
-                continue
-            line = proc.stderr.readline()
-            if not line:
-                continue
+    deadline = threading.Timer(_SERVING_DEADLINE_SECONDS, proc.kill)
+    deadline.start()
+    try:
+        for line in proc.stderr:
             collected.append(line)
             match = _DASHBOARD_PORT_PATTERN.search(line)
             if match:
                 return int(match.group(1))
+    finally:
+        deadline.cancel()
     raise AssertionError(
         "dashboard did not report its serving port before the deadline; "
         f"captured stderr:\n{''.join(collected)}"
@@ -492,6 +480,20 @@ def test_run_dashboard_in_process_sigint_exits_0_and_logs_shutdown(
 
 
 # --- item 7: subprocess end-to-end (the issue's headline test) -------------
+
+
+def test_the_port_is_found_when_it_arrives_with_another_line() -> None:
+    """Two log lines can come in one read, and the second one still counts."""
+    lines = "config loaded\\ndashboard serving on 127.0.0.1:4321\\n"
+    child = f"import sys, time; sys.stderr.write('{lines}'); time.sleep(60)"
+
+    with subprocess.Popen(
+        [sys.executable, "-c", child], stderr=subprocess.PIPE, text=True
+    ) as proc:
+        try:
+            assert _await_dashboard_port(proc) == 4321
+        finally:
+            proc.kill()
 
 
 @pytest.mark.timeout(30)

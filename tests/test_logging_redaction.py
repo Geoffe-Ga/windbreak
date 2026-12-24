@@ -486,6 +486,7 @@ class TestConfigureLogging:
         logger = logging.getLogger("windbreak.test")
 
         try:
+            # Python repeats the text in its error, so the key lands in the trace.
             int("token leak sk-TRACE1234567")
         except ValueError:
             logger.exception("failed")
