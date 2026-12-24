@@ -167,7 +167,7 @@ append-only: a secret that reaches them cannot be redacted afterwards.
 
 So `AlertSink` stores only the **name of an environment variable** —
 `topic_env`, `base_url_env`, `url_env` — exactly as
-`FutureSearchProviderSettings.api_key_env` and
+`ProviderTransportConfig.anthropic_api_key_env` and
 `ResearchSettings.search_api_key_env` already do, and
 `windbreak.alerts.factory.build_sinks` resolves it against `os.environ` at
 composition time. A named variable that is unset or empty raises

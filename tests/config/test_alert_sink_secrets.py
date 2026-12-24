@@ -14,7 +14,7 @@ An ntfy topic is a bearer capability and a webhook URL can embed a token, so
 neither may ever be a config leaf. These tests pin the
 :data:`~windbreak.config.schema.UNCONFIGURED_PLACEHOLDER`-shaped
 ``*_env`` indirection the rest of the schema already uses for secrets
-(``FutureSearchProviderSettings.api_key_env``,
+(``ProviderTransportConfig.anthropic_api_key_env``,
 ``ResearchSettings.search_api_key_env``): configuration carries the *name* of an
 environment variable, the value lives only in the process environment, and the
 ledger therefore records the name.

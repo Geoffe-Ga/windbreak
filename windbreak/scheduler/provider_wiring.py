@@ -519,11 +519,10 @@ def _require_routable(config: WindbreakConfig, provider_http: LiveProviderHttp) 
 
     ``EnsembleMemberConfig.provider`` is a free string, so nothing else stops an
     operator adding a provider with no live adapter, or simply a typo. Left
-    unchecked that
-    surfaces as a per-vote
-    :class:`~windbreak.forecast.providers.base.ProviderNotRoutableError`
-    mid-tick; refusing here turns it into a clean startup failure naming the
-    provider, which is what an operator can actually act on.
+    unchecked that surfaces as a per-vote
+    :class:`~windbreak.forecast.providers.base.ProviderNotRoutableError` mid-tick;
+    refusing here turns it into a clean startup failure naming the provider, which
+    is what an operator can actually act on.
 
     Args:
         config: The active configuration supplying the vote ensemble.
