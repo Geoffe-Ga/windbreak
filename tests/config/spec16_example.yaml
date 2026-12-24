@@ -30,12 +30,12 @@ risk:
   idle_cash_apr_ppm: 40000
   kelly_fraction_ppm: 100000
   dispersion_zero_ceiling_ppm: 200000
-  min_open_price_pips: 500
+  min_open_price_pips: 1000
   max_open_price_pips: 9500
   max_participation_ppm: 250000
-  max_pos_market_pct_ppm: 20000
-  max_pos_event_pct_ppm: 40000
-  max_pos_bucket_pct_ppm: 100000
+  max_pos_market_pct_ppm: 50000
+  max_pos_event_pct_ppm: 150000
+  max_pos_bucket_pct_ppm: 150000
   daily_loss_limit_pct_ppm: 20000
   max_drawdown_pct_ppm: 500000
   max_orders_per_hour: 20

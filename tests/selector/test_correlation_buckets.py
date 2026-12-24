@@ -541,6 +541,7 @@ def _loose_risk_config(**overrides: object) -> RiskConfig:
     defaults: dict[str, object] = {
         "max_pos_market_pct_ppm": 1_000_000,
         "max_pos_event_pct_ppm": 1_000_000,
+        "max_pos_bucket_pct_ppm": 100_000,
         "max_notional_per_day_micros": 1_000_000_000_000,
     }
     defaults.update(overrides)
@@ -843,7 +844,7 @@ def test_clip_to_caps_default_bucket_cap_name_is_still_the_bare_per_bucket() -> 
     `test_sizing_examples.py::test_clip_to_caps_per_bucket_headroom_uniquely_binds`'s
     own scenario, reproduced here as this module's own regression guard.
 
-    equity=$1,000, `max_pos_bucket_pct_ppm`=100_000 (10%, schema default) ->
+    equity=$1,000, `max_pos_bucket_pct_ppm`=100_000 (10%) ->
     ceiling $100; `bucket_exposure`=$99 -> headroom $1.
 
     cap_size_centis = divide(1_000_000*100, 450_000, floor)
@@ -862,7 +863,7 @@ def test_clip_to_caps_default_bucket_cap_name_is_still_the_bare_per_bucket() -> 
         total_exposure=MoneyMicros(0),
         notional_today=MoneyMicros(0),
     )
-    risk_config = RiskConfig()
+    risk_config = RiskConfig(max_pos_bucket_pct_ppm=100_000)
     order_book = OrderBookSnapshot(
         ticker="BUCKET-CAP-NAME-REGRESSION",
         yes_bids=(),

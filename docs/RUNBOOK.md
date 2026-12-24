@@ -552,6 +552,12 @@ restart" below. From then on losses are counted from what was left, plus
 anything moved in since, and a `PocketRestarted` row records both. So a pocket
 restarted at $90 stops again at $45. The lost money isn't put back.
 
+#### How big the bets are (issue #671)
+
+[BET_SIZES.md](BET_SIZES.md) has tables at $100, $200, $600 and $1,300. The
+limits are shares of the pocket, counting each open bet at what it cost, and the
+fee has to fit inside them.
+
 #### Betting against a market (issue #668)
 
 When the AI thinks a market is overpriced, the bot buys NO. In

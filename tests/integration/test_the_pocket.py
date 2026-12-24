@@ -260,7 +260,7 @@ def _moved_in(account: PaperExchange) -> int:
 
 def _bet_if_allowed(account: PaperExchange, ticker: str, centis: int) -> None:
     """Buy YES at the recorded ask if the floor check lets it through."""
-    price, size = PricePips(500), ContractCentis(centis)
+    price, size = PricePips(1000), ContractCentis(centis)
     fee = account.get_fee_model(ticker).max_trading_fee_micros(price.value, centis)
     context = make_context(
         exchange_verified_available_cash=account.get_balances().available,
@@ -280,11 +280,11 @@ def _bet_if_allowed(account: PaperExchange, ticker: str, centis: int) -> None:
 def test_the_floor_check_is_what_refuses_the_dollar_too_many() -> None:
     """A bet that fits is allowed, and one bigger than what is left isn't."""
     account = _pocket_account(_Venue(), POCKET)
-    _bet_if_allowed(account, "MKT-FITS", 300_000)
+    _bet_if_allowed(account, "MKT-FITS", 150_000)
     left = account.get_balances().available.value
     assert 0 <= left < POCKET // 2
 
-    _bet_if_allowed(account, "MKT-TOO-MUCH", 100_000)
+    _bet_if_allowed(account, "MKT-TOO-MUCH", 50_000)
 
     assert account.get_balances().available.value == left
 

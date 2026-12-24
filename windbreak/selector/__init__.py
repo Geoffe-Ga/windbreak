@@ -96,6 +96,9 @@ _SIZED_SUFFIX = "sized"
 #: Converts a level's pip price into the ppm-of-$1 the notional caps clip at.
 _PPM_PER_PIP = 100
 
+#: The price a contract is charged the most on, in pips.
+_HALF_DOLLAR_PIPS = 5_000
+
 __all__ = [
     "BucketExposureEntry",
     "CloseTrigger",
@@ -320,6 +323,26 @@ def _cap_reference_price_ppm(order_book: OrderBookSnapshot) -> int:
     return order_book.yes_asks[-1].price.value * _PPM_PER_PIP
 
 
+def _most_fee_micros(inputs: SelectorInputs, size_centis: int) -> int:
+    """Return the most the fee can be on a fill of this size (issue #671).
+
+    The fee is highest at 50 cents, so a fill that walks through several prices
+    is charged as if all of it were at whichever is nearest to that.
+
+    Args:
+        inputs: The selector inputs, for the book and the fee schedule.
+        size_centis: The size, in contract-centis.
+
+    Returns:
+        The fee, in micros; nothing for nothing.
+    """
+    if size_centis <= 0:
+        return 0
+    asks = inputs.order_book.yes_asks
+    dearest = min(asks[-1].price.value, max(asks[0].price.value, _HALF_DOLLAR_PIPS))
+    return _fee_micros(inputs.fee_model, dearest, size_centis)
+
+
 def _size_and_emit(
     inputs: SelectorInputs,
     figures: EdgeFigures,
@@ -380,6 +403,7 @@ def _size_and_emit(
             inputs.positions, bucket_exposure=MoneyMicros(bucket_used)
         ),
         bucket_cap_name=bucket_cap_name,
+        fee_micros=lambda size: _most_fee_micros(inputs, size),
     )
     sizing_reason = _sizing_reason(raw, g_ppm, clip)
     if clip.size.value == 0:

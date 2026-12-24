@@ -256,17 +256,17 @@ OUT_OF_WINDOW_HORIZON_DAYS = -400
 
 #: The ask price, in pips, the barrier-6 tests quote. `price_within_bands`
 #: (`windbreak/selector/entry.py:219`) fails only on
-#: `price < min_open_price_pips`, and that floor is 500
-#: (`RiskConfig.min_open_price_pips`), so 500 itself is admitted -- the lowest
+#: `price < min_open_price_pips`, and that floor is 1000
+#: (`RiskConfig.min_open_price_pips`), so 1000 itself is admitted -- the lowest
 #: price the open band allows, and therefore the price that maximizes the gross
 #: edge an in-band fill can offer. `test_best_case_ask_is_the_open_band_floor`
 #: pins that this constant really is that floor rather than merely near it.
-BEST_CASE_ASK_PIPS = 500
+BEST_CASE_ASK_PIPS = 1000
 
 #: The best-case bid, one tick below the best-case ask. The band is checked
 #: against the executable (taker) price only, so the bid sits below the floor
 #: without affecting `price_within_bands`.
-BEST_CASE_BID_PIPS = 490
+BEST_CASE_BID_PIPS = 990
 
 #: A resting size, in contract-centis, far above `min_depth_contract_centis`.
 DEEP_QUANTITY_CENTIS = 100_000
@@ -321,12 +321,12 @@ ALL_ENTRY_CONDITIONS_PASSING = [
 #: test compares the *whole* rendered sequence rather than a leading slice --
 #: a slice would silently drop a thirteenth condition appended later.
 SIZING_REASON = (
-    "sizing: raw_centis=12640 g_ppm=1000000 binding_cap=none final_centis=12600"
+    "sizing: raw_centis=6304 g_ppm=1000000 binding_cap=none final_centis=6300"
 )
 
 #: The order size, in contract-centis, the sizing line above settles on and the
 #: paper venue fills on the beat after the intent is approved.
-SIZED_FILL_CENTIS = 12600
+SIZED_FILL_CENTIS = 6300
 
 #: The kernel's veto reason on the first beat of a fresh ledger.
 DAILY_LOSS_VETO_REASON = "daily loss limit reached"
