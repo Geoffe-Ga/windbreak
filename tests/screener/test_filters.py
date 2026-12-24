@@ -18,7 +18,8 @@ measured)`:
     * `min_depth_filter(stats, *, threshold_centis)` -- passes iff
       `stats.depth_contract_centis.value >= threshold_centis` (inclusive).
     * `horizon_filter(market, *, now, min_days, max_days)` -- computes the
-      whole-day horizon as the integer floor of `(market.close_time - now)` in
+      whole-day horizon as the integer floor of the time from `now` to when the
+      market is expected to settle (its close time when no such date is given) in
       seconds, floor-divided by 86_400, and passes iff
       `min_days <= horizon <= max_days` (inclusive both ends).
 
@@ -30,6 +31,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
@@ -130,6 +132,38 @@ def test_category_in_blocklist_is_blocked() -> None:
 
     assert result.passed is False
     assert result.measured == 1
+
+
+@pytest.mark.parametrize("spelling", ["Sports", "sports", "SPORTS", " Sports "])
+def test_sports_is_blocked_however_it_is_written(spelling: str) -> None:
+    """Kalshi writes "Sports", and the blocklist holds "sports" (issue #698)."""
+    market = _market(category=spelling)
+
+    for blocklist in (("sports",), ()):
+        result = category_filter(
+            market, blocklist=blocklist, acknowledged_categories=()
+        )
+        assert result.passed is False
+
+
+def test_a_blocklist_entry_matches_in_any_capitals() -> None:
+    """The operator's own spelling is as loose as the venue's."""
+    market = _market(category="climate and weather")
+
+    result = category_filter(
+        market, blocklist=("Climate and Weather",), acknowledged_categories=()
+    )
+
+    assert result.passed is False
+
+
+def test_an_acknowledgement_matches_in_any_capitals() -> None:
+    """An operator who accepted "sports" accepted Kalshi's "Sports" too."""
+    market = _market(category="Sports")
+
+    result = category_filter(market, blocklist=(), acknowledged_categories=("sports",))
+
+    assert result.passed is True
 
 
 def test_sports_removed_from_blocklist_without_ack_still_fails_closed() -> None:

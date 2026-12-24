@@ -289,3 +289,22 @@ def test_a_non_binary_market_read_by_name_never_reaches_its_book(
         connector.get_order_book(_TICKER)
 
     assert not any(path.endswith("/orderbook") for path, _ in session.calls)
+
+
+@pytest.mark.parametrize("blank", ["", "  ", None])
+def test_a_blank_category_on_the_market_yields_to_the_events(blank: str | None) -> None:
+    """A blank must not hide what the event says (issue #698)."""
+    market = {**_read("markets.json")["markets"][0], "category": blank}
+    event = {**_read("events.json")["events"][0], "category": "Sports"}
+
+    assert normalize_market(market, event).category == "Sports"
+
+
+@pytest.mark.parametrize("blank", ["", "  ", None])
+def test_a_blank_category_everywhere_is_refused(blank: str | None) -> None:
+    """An unknown category can't be checked against the blocklist."""
+    market = _read("markets.json")["markets"][0]
+    event = {**_read("events.json")["events"][0], "category": blank}
+
+    with pytest.raises(KeyError, match="category"):
+        normalize_market(market, event)

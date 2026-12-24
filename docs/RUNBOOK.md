@@ -4,30 +4,44 @@ Operational instructions for running and observing windbreak. This runbook
 grows with the project; today it covers the always-on PAPER loop shipped in
 issue #48.
 
-## Writing one forecast in the notebook (issue #648)
+## Writing forecasts in the notebook (issues #648, #649)
 
-`windbreak forecast` looks at one live Kalshi market, asks one AI model for the
-chance it settles "yes", and writes a one-line note comparing the two. It places
-no bets and can't: it holds no Kalshi key and builds no way to send an order.
+`windbreak forecast` picks a few live Kalshi markets, asks one AI model for the
+chance each settles "yes", and writes a one-line note on each comparing the
+answer with the price. It places no bets and can't: it holds no Kalshi key and
+builds no way to send an order.
 
-**It costs money when an AI key is set.** One run asks one model for one answer.
-With the default models that is usually a few cents, and it counts against the
-same daily ceiling as the PAPER loop when both use the same ledger.
+**It costs money when an AI key is set.** Each market is one question to one
+model. With the default models that is usually a few cents a market, up to three
+markets a run. It counts against the same daily ceiling as the PAPER loop when
+both use the same ledger. Nothing stops a second run from asking about the same
+markets again, so don't put it on a timer yet (that is issue #658).
 
 ```bash
 export ANTHROPIC_API_KEY=replace-with-a-real-key
 windbreak forecast \
-  --ticker KXFED-27MAR \
   --ledger-path /path/to/state/ledger.db \
   --report-dir /path/to/state/reports
 ```
 
-The note is printed and added to `notebook.md` in the report directory:
+Each note is printed and added to `notebook.md` in the report directory:
 
 ```text
 Will the Fed cut rates in March? AI 62%, market 55%. Settles March 18, 2027.
 ```
 
+- **How it picks.** It reads every open market, drops the ones the `screener`
+  settings turn away, and takes the busiest of the rest, up to
+  `screener.max_candidates_per_tick` (three by default). The filters are the
+  category (sports is always blocked), at least $5,000 traded in the last day,
+  at least 100 contracts on offer on both sides, and an expected settling date 2
+  to 60 days away. A market that states no category is left out.
+- **To see the picks for free,** run it with no AI key. Each pick gets a note
+  that says `AI unavailable`.
+- **To look at one market instead,** add `--ticker KXFED-27MAR`. The filters
+  don't apply to a market you name.
+- **When nothing passes,** the note says so and no filter is loosened. The
+  ledger's `MarketListBuilt` row says how many markets each filter turned away.
 - **Either key is enough.** It asks the first model in
   `forecast.vote_ensemble` whose key is exported, and only that one.
 - **With no key it says so.** The note reads `No forecast: AI unavailable.` and
@@ -44,8 +58,8 @@ Will the Fed cut rates in March? AI 62%, market 55%. Settles March 18, 2027.
 - **The market's number is what a "yes" costs to buy** at that moment.
 - **No research is done yet.** The model sees the question, the rules and the
   current price, and nothing else. It answers from what it learned in training.
-- It exits 1, and writes no note, when the market can't be read or the
-  configuration is wrong. The log says why.
+- It exits 1, and writes no note, when the market or the list can't be read or
+  the configuration is wrong. The log says why.
 
 To stop all AI spending, including this command's, set the ceiling to zero:
 

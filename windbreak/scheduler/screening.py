@@ -27,6 +27,12 @@ market's own metadata and its book. Deciding what to spend research money on
 therefore costs no research money -- which is the only reason screening a
 universe every tick is affordable at all.
 
+**A live catalog is read in two passes.** :func:`screen_universe` reads a book
+for every market it meets, which suits a PAPER session of a few markets. Kalshi
+lists thousands, so :func:`build_market_list` (issue #649) first drops every
+market that fails on its listing alone, then reads books from the busiest market
+down. Its order is by volume and then ticker, which is just as repeatable.
+
 Nothing here is a screening *rule*: the thresholds, the blocklist, and the
 horizon window all live in :class:`~windbreak.config.schema.ScreenerConfig` and
 are enforced by the screener as built.
@@ -34,17 +40,27 @@ are enforced by the screener as built.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol, cast
+from collections import Counter
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Final, Protocol, cast
 
+from windbreak.connector.interface import UnknownMarketError
 from windbreak.connector.snapshot import SCREEN_DECISION_EVENT
 from windbreak.forecast.pipeline import ledger_safe_ticker
-from windbreak.ledger.events import ScreenDecisionRecorded
+from windbreak.ledger.events import Event, ScreenDecisionRecorded
 
 if TYPE_CHECKING:
     from windbreak.connector.models import NormalizedMarket, OrderBookSnapshot
     from windbreak.connector.snapshot import ConnectorEvent, MarketScreener
     from windbreak.ledger.store import SqliteLedgerStore
+    from windbreak.screener import Screener
+
+
+#: The component label stamped on the summary row of a market list.
+_COMPONENT: Final = "scheduler"
+
+#: Payload schema version of :class:`MarketListBuilt`.
+_SCHEMA_VERSION: Final = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -240,4 +256,135 @@ def screen_universe(
             candidates.append(MarketCandidate(market=market, order_book=order_book))
             if len(candidates) >= max_candidates:
                 break
+    return tuple(candidates)
+
+
+@dataclass(frozen=True)
+class MarketListBuilt(Event):
+    """Records one pass over the venue's catalog as a single row.
+
+    A live catalog holds thousands of markets and most fail on their listing
+    alone, so a row for each would bury the ledger. Their count by filter is
+    kept instead, and the markets whose books were read still get a
+    ``ScreenDecisionRecorded`` row each.
+
+    Attributes:
+        listed: How many readable markets the venue listed.
+        turned_away: How many markets each filter failed on the listing alone.
+            A market that fails two filters counts under both.
+        picked: The tickers picked, in order.
+    """
+
+    listed: int
+    turned_away: dict[str, int]
+    picked: list[str]
+    event_type: str = field(init=False)
+    payload_schema_version: int = field(init=False)
+    payload: dict[str, object] = field(init=False)
+
+    def __post_init__(self) -> None:
+        """Assemble the payload and derive the base ``Event`` fields."""
+        object.__setattr__(self, "event_type", type(self).__name__)
+        object.__setattr__(self, "payload_schema_version", _SCHEMA_VERSION)
+        object.__setattr__(
+            self,
+            "payload",
+            {
+                "listed": self.listed,
+                "turned_away": self.turned_away,
+                "picked": self.picked,
+            },
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class MarketList:
+    """The markets picked from a venue's catalog.
+
+    Attributes:
+        candidates: The markets picked, busiest first.
+        listed: How many readable markets the venue listed.
+    """
+
+    candidates: tuple[MarketCandidate, ...]
+    listed: int
+
+
+def build_market_list(
+    universe: MarketUniverse,
+    screener: Screener,
+    store: SqliteLedgerStore,
+    *,
+    max_candidates: int,
+) -> MarketList:
+    """Pick the busiest markets that pass every filter from a live catalog.
+
+    :func:`screen_universe` reads a book for every market it meets, which suits
+    a session of a few markets and not a catalog of thousands. This applies the
+    filters that need no book first, then reads books from the busiest market
+    down until it holds enough. Volume comes first because a busy market's price
+    is the harder and fairer one to be compared with. The ticker breaks ties, so
+    one catalog always gives one list.
+
+    Args:
+        universe: The venue.
+        screener: The configured filters, which ledger each book decision.
+        store: The ledger the summary row is appended to.
+        max_candidates: The most markets to pick (keyword-only).
+
+    Returns:
+        The markets picked, and how many were listed.
+    """
+    markets = universe.list_markets()
+    turned_away: Counter[str] = Counter()
+    worth_reading: list[NormalizedMarket] = []
+    for market in markets:
+        blocks = screener.listing_blocks(market)
+        turned_away.update(blocks)
+        if not blocks:
+            worth_reading.append(market)
+    worth_reading.sort(key=lambda entry: (-entry.volume_24h_micros, entry.ticker))
+    candidates = _screen_books(
+        universe, screener, worth_reading, max_candidates=max_candidates
+    )
+    store.append(
+        MarketListBuilt(
+            component=_COMPONENT,
+            listed=len(markets),
+            turned_away=dict(turned_away),
+            picked=[ledger_safe_ticker(entry.ticker) for entry in candidates],
+        )
+    )
+    return MarketList(candidates=candidates, listed=len(markets))
+
+
+def _screen_books(
+    universe: MarketUniverse,
+    screener: Screener,
+    markets: list[NormalizedMarket],
+    *,
+    max_candidates: int,
+) -> tuple[MarketCandidate, ...]:
+    """Read books in order until enough markets pass.
+
+    Args:
+        universe: The venue.
+        screener: The configured filters.
+        markets: The markets worth reading, in the order to read them.
+        max_candidates: The most markets to pick (keyword-only).
+
+    Returns:
+        The markets that passed. One the venue stopped offering since it was
+        listed is passed over.
+    """
+    candidates: list[MarketCandidate] = []
+    for market in markets:
+        if len(candidates) >= max_candidates:
+            break
+        try:
+            order_book = universe.get_order_book(market.ticker)
+        except UnknownMarketError:
+            continue
+        if screener.screen_book(market, order_book).eligible:
+            candidates.append(MarketCandidate(market=market, order_book=order_book))
     return tuple(candidates)

@@ -154,6 +154,10 @@ class _FakeVenue:
         self.fee_model = _VENUE_FEE_MODEL
         self.book_reads = 0
 
+    def list_markets(self) -> tuple[NormalizedMarket, ...]:
+        """Return the scripted market as the venue's whole listing."""
+        return (self.market,)
+
     def get_market(self, ticker: str) -> NormalizedMarket:
         """Return the scripted market, or raise for any other ticker.
 
@@ -279,6 +283,7 @@ def test_market_data_view_forwards_each_read_verbatim() -> None:
     venue = _FakeVenue()
     view = MarketDataOnlyView(venue)
 
+    assert view.list_markets() == (venue.market,)
     assert view.get_market(_TICKER) == venue.market
     assert view.get_order_book(_TICKER) == venue.book
     assert view.get_exchange_status() == venue.status

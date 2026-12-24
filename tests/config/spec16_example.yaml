@@ -41,7 +41,7 @@ screener:
   category_blocklist: [sports, crypto_price, celebrity, insider_prone]
   min_volume_24h_micros: 5000000000
   min_depth_contract_centis: 10000
-  horizon_days: {min: 2, max: 120}
+  horizon_days: {min: 2, max: 60}
 
 forecast:
   ensemble:

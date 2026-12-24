@@ -97,6 +97,7 @@ if TYPE_CHECKING:
     from windbreak.riskkernel.kill import KillIntegration
     from windbreak.riskkernel.process import KernelLedgerWriter, RiskKernel
     from windbreak.riskkernel.verification import ReadOnlyVerifier
+    from windbreak.scheduler.notebook import NotebookDeps
     from windbreak.scheduler.provider_wiring import LiveProviderHttp
 
 #: Operating mode reported in a heartbeat line whose beat had no tick to report
@@ -653,17 +654,20 @@ def _add_set_research_budget_arguments(
 def _add_forecast_arguments(forecast_parser: argparse.ArgumentParser) -> None:
     """Register the ``forecast`` subcommand's options (issue #648).
 
-    The three paths and names are required because there is no safe guess: the
-    ticker decides what is asked, and the ledger decides whose daily spending
-    ceiling it counts against.
+    The two paths are required because there is no safe guess: the ledger decides
+    whose daily spending ceiling the run counts against. The ticker is optional:
+    without one, the command picks its own markets (issue #649).
 
     Args:
         forecast_parser: The ``forecast`` subparser to populate.
     """
     forecast_parser.add_argument(
         "--ticker",
-        required=True,
-        help="The Kalshi market to look at, for example KXFED-27MAR.",
+        default=None,
+        help=(
+            "One Kalshi market to look at, for example KXFED-27MAR (default: "
+            "pick the busiest live markets that pass the screener's filters)."
+        ),
     )
     forecast_parser.add_argument(
         "--ledger-path",
@@ -892,8 +896,8 @@ def build_parser() -> argparse.ArgumentParser:
         ``--ledger-path``, ``--per-day-micros`` and ``--note`` (change the
         per-UTC-day research spend ceiling on a running loop, issues #442/#483);
         a ``forecast`` subcommand exposing ``--ticker``, ``--ledger-path``,
-        ``--report-dir`` and ``--config`` (ask one AI model about one live
-        market and write a one-line note, issue #648);
+        ``--report-dir`` and ``--config`` (ask one AI model about live markets
+        and write a one-line note on each, issues #648 and #649);
         ``kill`` and ``rearm`` subcommands exposing
         ``--state-dir``; an ``ack`` subcommand exposing ``--approval-id`` and
         ``--state-dir``; and a developer-only ``alert-test`` subcommand hidden
@@ -968,7 +972,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_forecast_arguments(
         subparsers.add_parser(
             "forecast",
-            help="Ask one AI model about one live market. Costs money if a key is set.",
+            help="Ask an AI model about live markets. Costs money if a key is set.",
         )
     )
     _add_kill_arguments(
@@ -2432,11 +2436,13 @@ def _notebook_provider(config: WindbreakConfig) -> ForecastProvider | None:
 
 
 def _run_forecast(args: argparse.Namespace) -> int:
-    """Look at one live market, ask one AI model, and write a one-line note.
+    """Look at live markets, ask one AI model, and write a one-line note on each.
 
-    Everything that could waste a paid answer is checked before the AI is asked:
-    the configuration, the notebook file and the market itself. A run that ends
-    in "No forecast" is still a success, because saying so is the job.
+    With ``--ticker`` it looks at that market. Without one it picks its own from
+    the exchange's open markets. Everything that could waste a paid answer is
+    checked before the AI is asked: the configuration, the notebook file and the
+    market itself. A run that ends in "No forecast" is still a success, because
+    saying so is the job.
 
     Args:
         args: Parsed ``forecast`` arguments.
@@ -2448,12 +2454,8 @@ def _run_forecast(args: argparse.Namespace) -> int:
     """
     from datetime import UTC, datetime
 
-    from windbreak.reports.notebook import append_note, open_notebook, render_note
-    from windbreak.scheduler.notebook import (
-        MarketUnreadableError,
-        NotebookDeps,
-        forecast_market,
-    )
+    from windbreak.reports.notebook import open_notebook
+    from windbreak.scheduler.notebook import MarketUnreadableError, NotebookDeps
     from windbreak.scheduler.research_budget import build_research_budget
 
     config = _load_and_ledger_config(args)
@@ -2462,25 +2464,90 @@ def _run_forecast(args: argparse.Namespace) -> int:
     store = SqliteLedgerStore(args.ledger_path)
     try:
         notebook = open_notebook(args.report_dir)
-        entry = forecast_market(
-            NotebookDeps(
-                market_data=_notebook_market_data(config),
-                store=store,
-                budget=build_research_budget(store, config),
-                provider=_notebook_provider(config),
-                clock=lambda: datetime.now(UTC),
-            ),
-            args.ticker,
+        deps = NotebookDeps(
+            market_data=_notebook_market_data(config),
+            store=store,
+            budget=build_research_budget(store, config),
+            provider=_notebook_provider(config),
+            clock=lambda: datetime.now(UTC),
         )
-        note = render_note(entry)
-        append_note(notebook, note, on=datetime.now(UTC).date())
+        if args.ticker is None:
+            _note_picked_markets(deps, config, notebook)
+        else:
+            _note_market(deps, args.ticker, notebook)
     except (MarketUnreadableError, OSError, ValueError) as exc:
         _LOGGER.critical("FATAL: %s", exc)
         return 1
     finally:
         store.close()
-    print(note)
     return 0
+
+
+def _note_market(deps: NotebookDeps, ticker: str, notebook: Path) -> None:
+    """Forecast one market and write its note.
+
+    Args:
+        deps: The run's dependencies.
+        ticker: The market to look at.
+        notebook: The notebook file.
+
+    Raises:
+        MarketUnreadableError: If the market can't be read.
+    """
+    from windbreak.reports.notebook import render_note
+    from windbreak.scheduler.notebook import forecast_market
+
+    _write_note(deps, notebook, render_note(forecast_market(deps, ticker)))
+
+
+def _write_note(deps: NotebookDeps, notebook: Path, note: str) -> None:
+    """Add a note to the notebook, then print it.
+
+    Args:
+        deps: The run's dependencies, for the clock.
+        notebook: The notebook file.
+        note: The rendered note.
+    """
+    from windbreak.reports.notebook import append_note
+
+    append_note(notebook, note, on=deps.clock().date())
+    print(note)
+
+
+def _note_picked_markets(
+    deps: NotebookDeps, config: WindbreakConfig, notebook: Path
+) -> None:
+    """Pick live markets and write a note on each (issue #649).
+
+    Each note is written as soon as its forecast is made, so a failure on a
+    later market never loses one already paid for.
+
+    Args:
+        deps: The run's dependencies.
+        config: The configuration naming the filters.
+        notebook: The notebook file.
+
+    Raises:
+        MarketUnreadableError: If the list can't be read, or none of the markets
+            picked from it can.
+        ValueError: If the filters' settings can't pick anything.
+    """
+    from windbreak.reports.notebook import render_nothing_to_forecast
+    from windbreak.scheduler.notebook import MarketUnreadableError, pick_markets
+
+    found = pick_markets(deps, config.screener)
+    if not found.candidates:
+        _write_note(deps, notebook, render_nothing_to_forecast(found.listed))
+        return
+    unread: list[MarketUnreadableError] = []
+    for candidate in found.candidates:
+        try:
+            _note_market(deps, candidate.ticker, notebook)
+        except MarketUnreadableError as exc:
+            _LOGGER.warning("no note for one picked market: %s", exc)
+            unread.append(exc)
+    if len(unread) == len(found.candidates):
+        raise MarketUnreadableError("none of the picked markets could be read")
 
 
 def research_capped_config(

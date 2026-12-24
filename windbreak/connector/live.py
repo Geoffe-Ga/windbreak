@@ -95,11 +95,12 @@ def _utc_now() -> datetime:
 class MarketDataSource(Protocol):
     """The exact venue surface a live-book paper session reads.
 
-    These five methods are everything
-    :class:`~windbreak.connector.paper.LiveBookPaperExchange` asks a venue for.
-    The protocol deliberately stops there: no ``place_order``, no
-    ``cancel_order``, and none of the account reads (balances, positions, open
-    orders, fills) -- in a live-book paper session those describe the
+    These six methods are everything
+    :class:`~windbreak.connector.paper.LiveBookPaperExchange` and the forecast
+    notebook ask a venue for. The protocol deliberately stops there: no
+    ``place_order``, no ``cancel_order``, and none of the account reads
+    (balances, positions, open orders, fills) -- in a live-book paper session
+    those describe the
     *simulator's* account, not the venue's, and reading the venue's would blend
     two different sets of books into one.
 
@@ -108,6 +109,14 @@ class MarketDataSource(Protocol):
     concrete :class:`MarketDataOnlyView` is what a composition root passes when
     it wants the narrowing to be structural rather than advisory.
     """
+
+    def list_markets(self) -> tuple[NormalizedMarket, ...]:
+        """Return every market the venue has open.
+
+        Returns:
+            The normalized markets, in the venue's own order.
+        """
+        ...
 
     def get_market(self, ticker: str) -> NormalizedMarket:
         """Return the venue's normalized market for ``ticker``.
@@ -155,7 +164,7 @@ class MarketDataOnlyView:
     """A :class:`MarketDataSource` over a connector, hiding everything else.
 
     Composition, not inheritance, is the point: the wrapped connector is held on
-    a private attribute and only the five market-data reads are re-exposed, so
+    a private attribute and only the six market-data reads are re-exposed, so
     the view has no ``place_order``/``cancel_order`` attribute and no account
     read at all -- ``hasattr(view, "place_order")`` is ``False``, not merely
     "raises if called". Every method delegates verbatim, so the view can never
@@ -179,6 +188,14 @@ class MarketDataOnlyView:
                 market-data reads this view forwards.
         """
         self._source = source
+
+    def list_markets(self) -> tuple[NormalizedMarket, ...]:
+        """Return the wrapped source's open markets.
+
+        Returns:
+            The normalized markets, in the venue's own order.
+        """
+        return self._source.list_markets()
 
     def get_market(self, ticker: str) -> NormalizedMarket:
         """Return the wrapped source's market for ``ticker``.

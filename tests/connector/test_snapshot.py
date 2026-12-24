@@ -179,9 +179,11 @@ def test_screen_decision_measured_horizon_matches_whole_days_vs_the_injected_clo
 ) -> None:
     """The ledgered horizon is the whole-day floor vs the fixed 2024-12-10 clock.
 
-    KXFED-24DEC closes 2024-12-18T19:00Z (8 days, 19h out -> floor 8); both
-    KXBAN-24DEC and KXWEA-24DEC close 2024-12-31T05:00Z (21 days, 5h out ->
-    floor 21). Both sit inside the default `[2, 120]` window.
+    The horizon runs to when a market is expected to settle (issue #649):
+    KXFED-24DEC on 2024-12-18T20:00Z (8 days, 20h out -> floor 8), KXWEA-24DEC
+    two days after it closes (floor 23), and KXBAN-24DEC, which gives no such
+    date, at its 2024-12-31T05:00Z close (floor 21). All sit inside the default
+    `[2, 60]` window.
     """
     snapshot_task.run_once()
 
@@ -192,7 +194,7 @@ def test_screen_decision_measured_horizon_matches_whole_days_vs_the_injected_clo
 
     assert decisions["KXFED-24DEC"]["filters"][HORIZON_DAYS]["measured"] == 8
     assert decisions["KXBAN-24DEC"]["filters"][HORIZON_DAYS]["measured"] == 21
-    assert decisions["KXWEA-24DEC"]["filters"][HORIZON_DAYS]["measured"] == 21
+    assert decisions["KXWEA-24DEC"]["filters"][HORIZON_DAYS]["measured"] == 23
     for ticker in ("KXFED-24DEC", "KXBAN-24DEC", "KXWEA-24DEC"):
         assert decisions[ticker]["filters"][HORIZON_DAYS]["passed"] is True
 

@@ -116,22 +116,32 @@ _BPS_TO_PPM: Final = 100
 #: series advertising any other ``fee_type`` fails closed as unknown.
 _QUADRATIC_FEE_TYPE: Final = "quadratic"
 
-#: Default lifetime of the cached product-type gate index (issue #302). A
-#: market's ``market_type`` is fixed for its life, so the index decays in only
-#: one direction: a market listed *after* the catalog was read is unknown to it,
-#: and an unknown ticker is refused. A minute therefore bounds how long a brand
-#: new listing stays unreachable while collapsing a whole tick's book reads onto
-#: one catalog walk. Every decay path fails closed -- see
+#: Default lifetime of a cached product-type verdict (issue #302). A market's
+#: ``market_type`` is fixed for its life, so a verdict only goes stale when the
+#: market itself goes away. A minute collapses a whole tick's book reads onto
+#: the verdicts already read. Every decay path fails closed -- see
 #: :meth:`KalshiConnector._require_allowed_binary`.
 DEFAULT_GATE_TTL: Final = timedelta(seconds=60)
+
+#: How long an "open" exchange status is trusted before it is read again. Long
+#: enough that one pass over many books asks once (issue #620), short enough
+#: that a maintenance window is noticed within seconds. Only "open" is kept: a
+#: halt is re-read on every call, so nothing delays the return to service.
+DEFAULT_STATUS_TTL: Final = timedelta(seconds=5)
 
 #: The query parameter that narrows ``/markets`` and ``/events`` to named rows.
 _NAMED_FILTER: Final = "tickers"
 
-#: The refusal reason recorded for a ticker no page of the catalog listed. Any
-#: non-None verdict refuses, so an absent ticker is refused exactly like a
-#: non-binary one.
-_ABSENT_FROM_CATALOG: Final = "ticker is not offered by the venue"
+#: What :meth:`KalshiConnector.list_markets` asks ``/markets`` for: single
+#: markets open now, in the largest pages Kalshi serves. Unfiltered, the listing
+#: also holds every settled market and every generated combination, which is more
+#: than :data:`_MAX_PAGES` pages (issue #649).
+_OPEN_MARKETS_QUERY: Final = MappingProxyType(
+    {"status": "open", "mve_filter": "exclude", "limit": "1000"}
+)
+
+#: The same for ``/events``, whose pages are smaller and never hold combinations.
+_OPEN_EVENTS_QUERY: Final = MappingProxyType({"status": "open", "limit": "200"})
 
 #: A market ticker's series ticker is the segment before the first ``-`` (e.g.
 #: ``"KXFED-24DEC"`` -> ``"KXFED"``); a bare series ticker has no separator.
@@ -311,6 +321,7 @@ class KalshiConnector:
         *,
         clock: Callable[[], datetime] = _utc_now,
         gate_ttl: timedelta = DEFAULT_GATE_TTL,
+        status_ttl: timedelta = DEFAULT_STATUS_TTL,
     ) -> None:
         """Initialize the connector.
 
@@ -322,27 +333,36 @@ class KalshiConnector:
             gate_ttl: How long a product-type gate index stays usable before the
                 catalog behind it is re-read. Defaults to
                 :data:`DEFAULT_GATE_TTL`.
+            status_ttl: How long an "open" exchange status is trusted before it
+                is read again. Defaults to :data:`DEFAULT_STATUS_TTL`.
         """
         self._client = client
         self._ledger_writer = ledger_writer
         self._clock = clock
         self._gate_ttl = gate_ttl
+        self._status_ttl = status_ttl
+        self._open_as_of: datetime | None = None
         self._gate_index: _GateIndex | None = None
         self._named_gates: dict[str, _GateIndex] = {}
 
     def _ensure_operational(self) -> None:
         """Fail closed while the exchange is not open for trading.
 
-        Fetches the current exchange status; when it is anything other than
-        open, ledgers one ``CONNECTOR_HALT`` event (reason maintenance) and
-        refuses to proceed, so no market-data transport runs against a paused
-        or closed venue.
+        Fetches the current exchange status, unless it was seen open within
+        ``status_ttl``; when it is anything other than open, ledgers one
+        ``CONNECTOR_HALT`` event (reason maintenance) and refuses to proceed, so
+        no market-data transport runs against a paused or closed venue.
 
         Raises:
             MaintenanceHaltError: If the exchange status is not open.
         """
+        now = self._clock()
+        if self._open_as_of is not None and now - self._open_as_of < self._status_ttl:
+            return
+        self._open_as_of = None
         status = self.get_exchange_status()
         if status.status == _OPEN_STATUS:
+            self._open_as_of = now
             return
         event = ConnectorEvent(
             event_type=CONNECTOR_HALT_EVENT,
@@ -398,58 +418,43 @@ class KalshiConnector:
         raise KalshiPaginationError(endpoint, _MAX_PAGES)
 
     def _raw_markets(self) -> list[Mapping[str, Any]]:
-        """Fetch every page of ``/markets``, recording the gate index it implies.
+        """Fetch every open market, recording the gate index the pages imply.
 
-        Every full catalog walk refreshes the product-type gate index for free,
+        Every catalog walk refreshes the product-type gate index for free,
         which is what lets a tick that already called :meth:`list_markets` gate
         each of its book reads without walking the catalog again (issue #302).
 
         Returns:
             The raw market payloads from every page.
         """
-        raw = self._paginate("markets", "markets")
+        raw = self._paginate("markets", "markets", filters=_OPEN_MARKETS_QUERY)
         self._record_gate_index(raw)
         return raw
 
-    def _record_gate_index(self, raw_markets: list[Mapping[str, Any]]) -> _GateIndex:
-        """Derive, store, and return the gate index of a just-observed catalog.
+    def _record_gate_index(self, raw_markets: list[Mapping[str, Any]]) -> None:
+        """Derive and store the gate index of a just-observed catalog.
 
         Args:
             raw_markets: The raw market payloads, observed now.
-
-        Returns:
-            The stored index, stamped with the instant the catalog was read.
         """
         verdicts: dict[str, str | None] = {}
         for raw in raw_markets:
             ticker = raw.get("ticker")
             if isinstance(ticker, str) and ticker not in verdicts:
                 verdicts[ticker] = gate_product(raw)
-        index = _GateIndex(
+        self._gate_index = _GateIndex(
             verdicts=MappingProxyType(verdicts), observed_at=self._clock()
         )
-        self._gate_index = index
-        return index
-
-    def _fresh_gate_index(self) -> _GateIndex:
-        """Return a gate index within its TTL, re-reading the catalog when it is not.
-
-        Returns:
-            An index no older than ``gate_ttl``.
-        """
-        cached = self._gate_index
-        if cached is not None and self._clock() - cached.observed_at < self._gate_ttl:
-            return cached
-        return self._record_gate_index(self._paginate("markets", "markets"))
 
     def _require_allowed_binary(self, ticker: str) -> None:
-        """Refuse ``ticker`` unless the gate index calls it an offered binary.
+        """Refuse ``ticker`` unless a fresh verdict calls it an offered binary.
 
-        The same allowlist verdict :meth:`_gated_raw_market` computes, resolved
-        from the retained index instead of a fresh catalog walk. Both ways a
-        verdict can go missing refuse: a ticker absent from the catalog and a
-        ticker whose payload carried no ``market_type`` are each a non-None
-        reason, so the gate is fail-closed warm exactly as it is cold.
+        The same allowlist verdict :meth:`_gated_raw_market` computes, reused
+        while it is fresh. When none is, the venue is asked about this one
+        market: walking the catalog to learn one market's type would cost more
+        requests the more markets Kalshi lists (issue #649). A market the venue
+        doesn't offer and one whose payload carried no ``market_type`` are both
+        refused, so the gate is fail-closed warm exactly as it is cold.
 
         Args:
             ticker: The market ticker to gate.
@@ -459,43 +464,51 @@ class KalshiConnector:
                 Deliberately does not ledger a ``PRODUCT_REFUSED`` event, for
                 the reason given on :meth:`_gated_raw_market`.
         """
-        index = self._fresh_named_gate(ticker) or self._fresh_gate_index()
-        if index.verdicts.get(ticker, _ABSENT_FROM_CATALOG) is not None:
+        index = self._fresh_gate(ticker)
+        if index is None:
+            self._gated_raw_market(ticker)
+        elif index.verdicts[ticker] is not None:
             raise UnknownMarketError(ticker)
 
-    def _fresh_named_gate(self, ticker: str) -> _GateIndex | None:
-        """Return the verdict :meth:`get_market` just read for ``ticker``, if fresh.
+    def _fresh_gate(self, ticker: str) -> _GateIndex | None:
+        """Return a verdict on ``ticker`` that is still within its TTL.
 
-        Held apart from the whole-catalog index because it says nothing about
-        any other market: a lookup by name must not make the rest of the
-        catalog read as absent.
+        A lookup by name is held apart from the catalog's index because it says
+        nothing about any other market. A ticker the catalog's index doesn't
+        hold has no verdict rather than a refusal, because that walk covers
+        open markets only and a held market may be paused.
 
         Args:
             ticker: The market ticker being gated.
 
         Returns:
-            A one-market index no older than ``gate_ttl``, or None.
+            An index holding ``ticker`` and no older than ``gate_ttl``, or None.
         """
-        named = self._named_gates.get(ticker)
-        if named is None or self._clock() - named.observed_at >= self._gate_ttl:
-            return None
-        return named
+        now = self._clock()
+        for index in (self._named_gates.get(ticker), self._gate_index):
+            if (
+                index is not None
+                and ticker in index.verdicts
+                and now - index.observed_at < self._gate_ttl
+            ):
+                return index
+        return None
 
     def _event_index(self) -> dict[str, Mapping[str, Any]]:
-        """Fetch every page of ``/events``, indexing raw events by event ticker."""
-        return {
-            event["event_ticker"]: event for event in self._paginate("events", "events")
-        }
+        """Fetch every open event, indexing raw events by event ticker."""
+        events = self._paginate("events", "events", filters=_OPEN_EVENTS_QUERY)
+        return {event["event_ticker"]: event for event in events}
 
     def list_markets(self) -> tuple[NormalizedMarket, ...]:
-        """Return every allowed binary market, ledgering each refusal.
+        """Return every open, allowed binary market, ledgering each refusal.
 
         Non-binary products are excluded and recorded as a single
         ``PRODUCT_REFUSED`` event each. An allowed binary that fails to
         normalize (a missing field or wrong-typed leaf) is likewise excluded
         and recorded as a ``MARKET_MALFORMED`` event, so one bad payload never
         aborts the scan yet is never silently dropped. Every page of both
-        ``/markets`` and ``/events`` is followed via their ``cursor``. Only the
+        ``/markets`` and ``/events`` is followed via their ``cursor``. Settled
+        markets and generated combinations are never asked for. Only the
         normalized binaries are returned.
 
         Returns:
@@ -667,8 +680,8 @@ class KalshiConnector:
         contacting the venue, so a non-binary product's book is never fetched
         (fail closed, SPEC §7.1). The gate needs a product type and the
         ``/orderbook`` route carries no ``market_type`` of its own, so it is
-        resolved from the retained :class:`_GateIndex` -- one catalog walk per
-        ``gate_ttl``, rather than one per book read (issue #302). The book
+        resolved from a retained :class:`_GateIndex` -- at most one lookup of
+        this market per ``gate_ttl`` (issues #302, #649). The book
         itself is never cached: each call contacts ``/orderbook`` and is stamped
         with the clock at that moment, so ``quote_freshness`` and
         ``clock_skew_limit`` still judge a genuine observation instant.

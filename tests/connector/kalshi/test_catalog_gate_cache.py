@@ -77,10 +77,10 @@ class _AdvanceableClock:
 
 
 def _catalog_fetches(session: FakeKalshiSession) -> int:
-    """Count the full ``/markets`` catalog pages the session was asked for.
+    """Count the ``/markets`` pages the session was asked for, by name or in full.
 
     The per-market book route is ``/markets/{ticker}/orderbook``, so matching on
-    a trailing ``/markets`` counts catalog walks only.
+    a trailing ``/markets`` leaves the book reads out.
 
     Args:
         session: The recording fake session.
@@ -120,7 +120,7 @@ def test_repeated_book_reads_fetch_the_market_catalog_once(
     fake_kalshi_session: FakeKalshiSession,
     ledger: InMemoryEventLedgerWriter,
 ) -> None:
-    """Five book reads within the TTL cost one catalog walk, not five.
+    """Five book reads within the TTL cost one product lookup, not five.
 
     This is the issue's acceptance criterion stated as a number: the catalog is
     read for the product-type gate, and the product type of a given ticker is
@@ -204,7 +204,7 @@ def test_a_warm_gate_still_refuses_a_non_binary_product_before_the_book_route(
     connector = KalshiConnector(
         fake_kalshi_client, ledger, clock=_AdvanceableClock(_START)
     )
-    connector.get_order_book(_BINARY_TICKER)
+    connector.list_markets()
     before = _orderbook_fetches(fake_kalshi_session)
 
     with pytest.raises(UnknownMarketError):
@@ -219,22 +219,23 @@ def test_a_warm_gate_still_refuses_a_ticker_the_catalog_never_listed(
     fake_kalshi_session: FakeKalshiSession,
     ledger: InMemoryEventLedgerWriter,
 ) -> None:
-    """An unlisted ticker is refused from the cached gate, book route untouched.
+    """An unlisted ticker is refused with the book route untouched.
 
-    Absence from the catalog is refused rather than re-checked against the venue:
-    refusing is the fail-closed answer, and the TTL bounds how long a genuinely
-    new listing stays unreachable.
+    The listing covers open markets only, so a ticker missing from it may be a
+    held market that is paused (issue #649). The venue is asked about that one
+    ticker, and refuses it here.
     """
     connector = KalshiConnector(
         fake_kalshi_client, ledger, clock=_AdvanceableClock(_START)
     )
-    connector.get_order_book(_BINARY_TICKER)
+    connector.list_markets()
     before = _orderbook_fetches(fake_kalshi_session)
 
     with pytest.raises(UnknownMarketError):
         connector.get_order_book(_ABSENT_TICKER)
 
-    assert _catalog_fetches(fake_kalshi_session) == 1
+    assert _catalog_fetches(fake_kalshi_session) == 2
+    assert fake_kalshi_session.calls[-1]["params"] == {"tickers": _ABSENT_TICKER}
     assert _orderbook_fetches(fake_kalshi_session) == before
 
 

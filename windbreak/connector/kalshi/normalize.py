@@ -342,6 +342,27 @@ def _title(market: Mapping[str, Any], event: Mapping[str, Any]) -> str:
     return f"{event['title']}: {market['yes_sub_title']}"
 
 
+def _category(market: Mapping[str, Any], event: Mapping[str, Any]) -> str:
+    """Return the market's topical category.
+
+    Args:
+        market: The raw market payload.
+        event: The raw parent event, or an empty mapping when standalone.
+
+    Returns:
+        The first category stated, the market's own before its event's.
+
+    Raises:
+        KeyError: If neither states one. A blank counts as unstated: a market
+            that might be sports must not pass for one that isn't.
+    """
+    for source in (market, event):
+        category = source.get("category")
+        if isinstance(category, str) and category.strip():
+            return category
+    raise KeyError("category")
+
+
 def normalize_market(
     raw_market: Mapping[str, object], raw_event: Mapping[str, object] | None
 ) -> NormalizedMarket:
@@ -391,7 +412,7 @@ def normalize_market(
         event_ticker=market["event_ticker"],
         title=_title(market, event),
         resolution_criteria=market["rules_primary"],
-        category=market["category"] if "category" in market else event["category"],
+        category=_category(market, event),
         close_time=_parse_dt(market["close_time"], field="close_time"),
         expected_resolution_time=_parse_optional_dt(
             market.get("expected_expiration_time"), field="expected_expiration_time"
