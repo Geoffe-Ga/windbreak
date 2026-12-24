@@ -87,6 +87,7 @@ if TYPE_CHECKING:
         OpenOrder,
         OrderBookSnapshot,
         Position,
+        SettledMarket,
     )
     from windbreak.connector.snapshot import EventLedgerWriter
 
@@ -872,6 +873,22 @@ class KalshiConnector:
             KalshiKeyMissingError: If the client has no key.
         """
         return self._account.fills(since)
+
+    def get_settled_markets(self, year: int) -> tuple[SettledMarket, ...]:
+        """Return Kalshi's own record of what each market came to in one year.
+
+        Args:
+            year: The UTC year the markets settled in.
+
+        Returns:
+            The result of
+            :meth:`~windbreak.connector.kalshi.account.KalshiAccount.settled`.
+
+        Raises:
+            KalshiKeyMissingError: If the client has no key.
+            AccountUnreadableError: If any row can't be read.
+        """
+        return self._account.settled(year)
 
     def get_fee_model(self, market_or_series: str) -> FeeModel:
         """Return the fee schedule for a market or its series, failing closed.

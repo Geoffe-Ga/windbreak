@@ -177,6 +177,7 @@ _ACCOUNT_ENDPOINTS: Final = frozenset(
         ("portfolio", "positions"),
         ("portfolio", "orders"),
         ("portfolio", "fills"),
+        ("portfolio", "settlements"),
         ("historical", "fills"),
     }
 )

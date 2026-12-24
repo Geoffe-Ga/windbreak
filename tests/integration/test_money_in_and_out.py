@@ -99,7 +99,9 @@ def test_every_kind_of_movement_is_booked_and_the_run_goes_on(
 
     assert not outcome.kernel_halted
     assert _payloads(deps, "VerificationMismatch") == []
-    assert _payloads(deps, "CashMovementAccounted")[-1] == {
+    booked = _payloads(deps, "CashMovementAccounted")[-1]
+    assert booked.pop("happened_at")
+    assert booked == {
         "movement_id": "second",
         "kind": kind,
         "cash_delta_micros": amount,

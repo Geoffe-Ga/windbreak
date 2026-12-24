@@ -41,3 +41,20 @@ def format_micros(micros: int) -> str:
     return format_cents(
         divide(micros, MICROS_PER_CENT, rounding=RoundingDirection.OVERSTATE_COST)
     )
+
+
+def exact_text(units: int, places: int) -> str:
+    """Write a whole number of small units as a decimal, losing nothing.
+
+    Args:
+        units: The amount, in the smallest unit.
+        places: How many decimals one unit is worth, at least two: 6 for micros,
+            4 for pips.
+
+    Returns:
+        The decimal, with at least two decimals and no needless zeros after them.
+    """
+    whole, part = divmod(abs(units), 10**places)
+    decimals = f"{part:0{places}d}"
+    kept = decimals[:2] + decimals[2:].rstrip("0")
+    return f"{'-' if units < 0 else ''}{whole}.{kept}"

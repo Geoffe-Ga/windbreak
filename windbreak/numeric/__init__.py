@@ -15,6 +15,7 @@ from __future__ import annotations
 from windbreak.numeric.dollars import (
     MICROS_PER_CENT,
     PIPS_PER_DOLLAR,
+    exact_text,
     format_cents,
     format_micros,
 )
@@ -36,6 +37,7 @@ __all__ = [
     "ProbabilityPpm",
     "RoundingDirection",
     "divide",
+    "exact_text",
     "format_cents",
     "format_micros",
     "money_from_price_and_count",

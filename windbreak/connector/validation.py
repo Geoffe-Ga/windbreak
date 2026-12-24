@@ -361,7 +361,7 @@ def kalshi_default_schema_registry() -> SchemaRegistry:
     Returns:
         A registry serving ``/markets``, ``/historical/markets``, ``/events``,
         ``/markets/{ticker}/orderbook``, ``/exchange/status``,
-        ``/series/{ticker}``, the four ``/portfolio`` reads, and
+        ``/series/{ticker}``, the five ``/portfolio`` reads, and
         ``/historical/fills`` with the ``/historical/cutoff`` it starts at.
     """
     return SchemaRegistry(
@@ -376,6 +376,7 @@ def kalshi_default_schema_registry() -> SchemaRegistry:
             ("portfolio", "positions"): _POSITIONS_SCHEMA,
             ("portfolio", "orders"): _ORDERS_SCHEMA,
             ("portfolio", "fills"): _FILLS_SCHEMA,
+            ("portfolio", "settlements"): _SETTLEMENTS_SCHEMA,
             ("historical", "fills"): _FILLS_SCHEMA,
             ("historical", "cutoff"): _CUTOFF_SCHEMA,
         }
@@ -733,6 +734,35 @@ _FILLS_SCHEMA: Final = ResponseSchema(
     key="kalshi.portfolio.fills",
     version=1,
     recognized={"fills": _FILL_SCHEMA, "cursor": None},
+    cosmetic=frozenset(),
+)
+
+#: One settled market the account had a holding in.
+_SETTLEMENT_SCHEMA: Final = ResponseSchema(
+    key="kalshi.portfolio.settlement",
+    version=1,
+    recognized=_leaves(
+        "ticker",
+        "exchange_index",
+        "event_ticker",
+        "market_result",
+        "yes_count_fp",
+        "yes_total_cost_dollars",
+        "no_count_fp",
+        "no_total_cost_dollars",
+        "revenue",
+        "settled_time",
+        "fee_cost",
+        "value",
+    ),
+    cosmetic=frozenset(),
+)
+
+#: The ``/portfolio/settlements`` list endpoint.
+_SETTLEMENTS_SCHEMA: Final = ResponseSchema(
+    key="kalshi.portfolio.settlements",
+    version=1,
+    recognized={"settlements": _SETTLEMENT_SCHEMA, "cursor": None},
     cosmetic=frozenset(),
 )
 

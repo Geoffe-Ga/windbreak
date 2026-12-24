@@ -111,6 +111,34 @@ def fill(fill_id: str, created: str | None, **changes: Any) -> dict[str, Any]:
     return row
 
 
+def settlement(ticker: str, settled: str, **changes: Any) -> dict[str, Any]:
+    """Build one raw settled market: three "yes" contracts that won.
+
+    Args:
+        ticker: The market.
+        settled: When it settled.
+        **changes: Fields to change.
+
+    Returns:
+        The raw row.
+    """
+    return {
+        "ticker": ticker,
+        "exchange_index": 0,
+        "event_ticker": "EVENT",
+        "market_result": "yes",
+        "yes_count_fp": "3.00",
+        "yes_total_cost_dollars": "1.2000",
+        "no_count_fp": "0.00",
+        "no_total_cost_dollars": "0.0000",
+        "revenue": 300,
+        "settled_time": settled,
+        "fee_cost": "0.0512",
+        "value": 100,
+        **changes,
+    }
+
+
 def replies() -> dict[str, list[dict[str, Any]]]:
     """Return a fresh copy of the account: each listing, page by page."""
     return copy.deepcopy(
@@ -135,6 +163,16 @@ def replies() -> dict[str, list[dict[str, Any]]]:
             "/portfolio/fills": [
                 {"fills": [fill("b", "2026-12-20T10:00:00Z")], "cursor": "2"},
                 {"fills": [fill("a", "2026-12-20T09:30:00Z")], "cursor": ""},
+            ],
+            "/portfolio/settlements": [
+                {
+                    "settlements": [settlement("SUN", "2026-06-02T00:00:00Z")],
+                    "cursor": "2",
+                },
+                {
+                    "settlements": [settlement("FOG", "2026-06-01T00:00:00Z")],
+                    "cursor": "",
+                },
             ],
             "/historical/cutoff": [
                 {

@@ -407,12 +407,13 @@ def test_config_loaded_is_frozen() -> None:
         event.config_hash = "changed"  # type: ignore[misc]
 
 
-def test_fill_accounted_carries_the_order_it_retired_at_schema_v2() -> None:
+def test_fill_accounted_carries_the_order_it_retired_at_schema_v3() -> None:
     """Issue #390 added `venue_order_id`, which is a payload shape change.
 
     A v1 row carries no such key and can retire nothing; a v2 row always carries
     one. Stamping them apart keeps "this fill retired nothing" distinguishable
-    from "this fill predates ids being recorded at all".
+    from "this fill predates ids being recorded at all". Version 3 added the price
+    and the venue's time (issue #694).
     """
     event = FillAccounted(
         component="scheduler",
@@ -421,10 +422,14 @@ def test_fill_accounted_carries_the_order_it_retired_at_schema_v2() -> None:
         cash_delta_micros=-240_000,
         position_delta_centis=50,
         venue_order_id="paper-order-1",
+        price_pips=4_700,
+        happened_at="2026-06-01T00:00:00+00:00",
     )
 
-    assert event.payload_schema_version == 2
+    assert event.payload_schema_version == 3
     assert event.payload["venue_order_id"] == "paper-order-1"
+    assert event.payload["price_pips"] == 4_700
+    assert event.payload["happened_at"] == "2026-06-01T00:00:00+00:00"
 
 
 def test_fill_accounted_defaults_to_retiring_no_order() -> None:
@@ -509,12 +514,15 @@ def test_cash_movement_accounted_round_trips_through_the_registry() -> None:
         movement_id="payday-1",
         kind="deposit",
         cash_delta_micros=100_000_000,
+        happened_at="2026-06-01T00:00:00+00:00",
     )
 
+    assert event.payload_schema_version == 2
     assert event.payload == {
         "movement_id": "payday-1",
         "kind": "deposit",
         "cash_delta_micros": 100_000_000,
+        "happened_at": "2026-06-01T00:00:00+00:00",
     }
     rebuilt = EVENT_TYPES[event.event_type](component=event.component, **event.payload)
     assert rebuilt == event
@@ -530,6 +538,7 @@ def test_settlement_accounted_round_trips_through_the_registry() -> None:
         cash_delta_micros=40_000_000,
         position_delta_centis=-4_000,
         released_order_ids=("rest-1",),
+        happened_at="2026-06-01T00:00:00+00:00",
     )
 
     assert event.payload == {
@@ -539,8 +548,9 @@ def test_settlement_accounted_round_trips_through_the_registry() -> None:
         "cash_delta_micros": 40_000_000,
         "position_delta_centis": -4_000,
         "released_order_ids": ["rest-1"],
+        "happened_at": "2026-06-01T00:00:00+00:00",
     }
-    assert event.payload_schema_version == 2
+    assert event.payload_schema_version == 3
     rebuilt = EVENT_TYPES[event.event_type](component=event.component, **event.payload)
     assert rebuilt == event
 
