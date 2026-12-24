@@ -370,7 +370,9 @@ question normalization → resolution-criteria extraction
 
 ### 8.3 Research tool boundary (enforced structurally, not by prompt)
 
-Allowed: `search`, `fetch`, citation verification. Forbidden: ledger queries, config reads, balance/position reads, order-book reads after the baseline snapshot, risk APIs, order APIs, filesystem outside the research cache, shell, and any network destination outside the allowlist. Enforced by process/namespace isolation.
+Allowed: `search`, `fetch`, citation verification. Forbidden: ledger queries, config reads, balance/position reads, order-book reads after the baseline snapshot, risk APIs, order APIs, filesystem outside the research cache, shell, any network destination that isn't a public website, and the exchange's own site.
+
+**Any public site (v3.1).** Research may read any public site, without a list made in advance; `forecast.research.allowed_research_hosts` narrows it to the hosts it names. The name is looked up once, every address it leads to must be public, and that address is the one dialed. Redirects are followed, each judged like the first address. A read carries no key or cookie and is bounded in size and time. The exchange's site is never read, because it shows the price the votes aren't told (§8.2).
 
 ### 8.4 Two-stage triage (cost defense, T11)
 
@@ -675,7 +677,7 @@ Binds to `127.0.0.1`, authenticated, no public inbound exposure supported. Displ
 
 ## 15. Security
 
-**Secrets:** OS keyring or encrypted `secrets.enc.yaml` (age); startup fails on world-readable secrets, trade keys visible outside the Gateway, withdrawal scope detected, unverifiable scope where self-tests exist, or unset LLM budgets. **Network:** outbound allowlist only (exchange, LLM providers, search/fetch provider, alert sinks); no telemetry; no inbound ports beyond the localhost dashboard. **Research sandboxing:** fetched content stored as evidence in a cache path disjoint from config/ledger/secrets/code. **Supply chain:** lockfile verification, `pip-audit`, `mypy --strict`, lint, import-boundary tests, container image scan, reproducible-build notes, minimal-dependency policy.
+**Secrets:** OS keyring or encrypted `secrets.enc.yaml` (age); startup fails on world-readable secrets, trade keys visible outside the Gateway, withdrawal scope detected, unverifiable scope where self-tests exist, or unset LLM budgets. **Network:** outbound allowlist only (exchange, LLM providers, search provider, alert sinks), except research page reads, which may reach any public site and nothing private (§8.3); no telemetry; no inbound ports beyond the localhost dashboard. **Research sandboxing:** fetched content stored as evidence in a cache path disjoint from config/ledger/secrets/code. **Supply chain:** lockfile verification, `pip-audit`, `mypy --strict`, lint, import-boundary tests, container image scan, reproducible-build notes, minimal-dependency policy.
 
 ---
 
@@ -877,7 +879,7 @@ The RUNBOOK covers: start/stop/pause/kill/re-arm; restore from backup; rotate ke
 2. Demo-environment fidelity (order semantics, fees, fractional support) — decides whether PAPER runs against demo or PaperExchange-over-production-read-only data.
 3. How jurisdiction/product eligibility is actually exposed by the exchange API, and the fallback when it isn't. **Answered (issue #667):** Kalshi doesn't expose it. The owner states the categories they may trade, and everything else is refused.
 4. Actual exchange idle-cash interest terms → `idle_cash_apr_ppm`.
-5. Correlation-bucket taxonomy governance: seed list vs. LLM-derived tags, and the human-override workflow.
+5. Correlation-bucket taxonomy governance: seed list vs. LLM-derived tags, and the human-override workflow. **Answered (issue #669):** the AI picks from the seed list and can't add to it. The owner overrides a market under `correlation.tags`.
 6. Whether Risk Kernel and Order Gateway may share a host but never a process (recommended: same host acceptable for v1; document the upgrade path to separate hosts).
 7. Canary question-set composition and drift tolerance.
 8. Whether promotion gates should require stricter confidence than 95% given the power analysis at N=300 with realistic clustering.
