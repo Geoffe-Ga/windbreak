@@ -9,8 +9,9 @@ call is ever made, and the *only* place ``requests`` and the process environment
 appear on this path -- deliberately kept out of the ``windbreak`` package so CI
 stays network-library-free and the SPEC S8.3 sandbox boundary is never crossed.
 
-The pinned Stage-0 model (:data:`~windbreak.forecast.triage._DEFAULT_TRIAGE_MODEL`,
-an OpenAI model) is driven through its live OpenAI Chat adapter, wrapped in a
+The Stage-0 model (:data:`~windbreak.forecast.triage._DEFAULT_TRIAGE_MODEL` unless
+``--model`` names another OpenAI model) is driven through its live OpenAI Chat
+adapter, wrapped in a
 :class:`~windbreak.forecast.cassettes.RecordingCassette`, so one live prior is
 recorded end-to-end. The key is injected as a *send-time* header, never onto the
 header-free
@@ -37,7 +38,7 @@ from windbreak.forecast.providers import (
     OpenAiChatTransport,
 )
 from windbreak.forecast.records import BaselineQuoteSnapshot
-from windbreak.forecast.triage import run_stage0_prior
+from windbreak.forecast.triage import _DEFAULT_TRIAGE_MODEL, run_stage0_prior
 from windbreak.net.allowlist import OutboundAllowlist
 
 if TYPE_CHECKING:
@@ -46,7 +47,7 @@ if TYPE_CHECKING:
 #: Per-request timeout, in whole seconds (an int -- no float on any path here).
 _TIMEOUT_SECONDS = 30
 
-#: The pinned Stage-0 provider host (the only host egress is permitted to).
+#: The Stage-0 provider host (the only host egress is permitted to).
 _OPENAI_HOST = "api.openai.com"
 
 #: Environment variable the live key is read from (a name, never the secret).
@@ -126,7 +127,7 @@ def _read_key(env_var: str) -> str:
 
 
 def _build_openai_adapter() -> OpenAiChatTransport:
-    """Build the live OpenAI Chat adapter the pinned Stage-0 model runs on.
+    """Build the live OpenAI Chat adapter the Stage-0 model runs on.
 
     Returns:
         The live :class:`~windbreak.forecast.providers.openai.OpenAiChatTransport`.
@@ -196,6 +197,11 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         help="Baseline executable price, in pips.",
     )
     parser.add_argument(
+        "--model",
+        default=_DEFAULT_TRIAGE_MODEL.model_version,
+        help="OpenAI model version to record (default: %(default)s).",
+    )
+    parser.add_argument(
         "--out", required=True, type=Path, help="Cassette file to write."
     )
     return parser.parse_args(argv)
@@ -218,7 +224,12 @@ def main(argv: list[str] | None = None) -> int:
         fetched_at=datetime.now(tz=UTC),
     )
     recorder = RecordingCassette(transport=_build_openai_adapter(), path=args.out)
-    prior = run_stage0_prior(market, baseline, transport=recorder)
+    prior = run_stage0_prior(
+        market,
+        baseline,
+        transport=recorder,
+        model=_DEFAULT_TRIAGE_MODEL._replace(model_version=args.model),
+    )
     print(f"recorded stage-0 prior {prior.prior_ppm} ppm to {args.out}")
     return 0
 

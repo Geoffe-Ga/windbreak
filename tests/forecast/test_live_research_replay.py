@@ -16,27 +16,14 @@ through the same live-shaped transports to prove the SPEC S8.5 injection
 defense holds unchanged on this new transport surface: the citation fails to
 verify and the run abstains before ever touching the vote transport.
 
-Fixture-generation note
-    The architect's design calls for a *static, pre-committed*
-    `tests/fixtures/forecast/research_cassette.json` whose recorded request
-    hashes line up byte-for-byte with what `LiveSearchTransport`/
-    `LiveFetchTransport` build at test time. That file is committed (see
-    `tests/fixtures/forecast/research_cassette.json`) but, like
-    `futuresearch_cassette.json` before it, its key is a human-readable
-    placeholder rather than a real 64-char `request_hash()` -- computing a
-    real sha256 request hash by hand (rather than by running the recorder)
-    is not something this authoring pass can do reliably, so it backs only
-    the hash-independent structural checks below, not a byte-precise replay
-    hit. The actual end-to-end proof instead uses this package's established
-    "record against a fake transport into `tmp_path`, then reload with
-    `ReplayHttpCassette.from_path`" pattern (see
-    `tests/forecast/providers/test_futuresearch.py`'s
-    `test_record_then_replay_round_trip_yields_identical_provider_forecast`),
-    which is self-consistent by construction regardless of the exact request
-    hash involved. A follow-up with the ability to run the recorder script
-    could replace this file with a byte-precise static one if a literally
-    static committed replay (rather than a record-then-replay round trip) is
-    still wanted.
+Fixture note
+    The runs here record against a fake transport into `tmp_path` and replay
+    that file. The committed `tests/fixtures/forecast/research_cassette.json`
+    only shows the format, so its keys are placeholders and no request finds an
+    entry in it. A recorder-written file has sha256 request hashes for keys,
+    which the detect-secrets hook refuses, and the repo doesn't widen that
+    hook's baseline. `tests/scripts/test_record_cassettes.py` covers the
+    recorder itself.
 """
 
 from __future__ import annotations
@@ -188,7 +175,7 @@ def _build_tools_over_recorded_cassette(
             recorder,
             LiveFetchConfig(
                 max_body_bytes=1_000_000,
-                allowed_content_types=("text/html", "text/html; charset=utf-8"),
+                allowed_content_types=("text/html",),
             ),
         ),
         max_bytes=DEFAULT_RESEARCH_CACHE_MAX_BYTES,
@@ -208,7 +195,7 @@ def _build_tools_over_recorded_cassette(
             replay,
             LiveFetchConfig(
                 max_body_bytes=1_000_000,
-                allowed_content_types=("text/html", "text/html; charset=utf-8"),
+                allowed_content_types=("text/html",),
             ),
         ),
         max_bytes=DEFAULT_RESEARCH_CACHE_MAX_BYTES,
