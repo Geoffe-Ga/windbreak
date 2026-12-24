@@ -314,3 +314,26 @@ def test_a_stale_book_read_through_a_warm_gate_still_vetoes_quote_freshness(
     assert stale_result.vetoed is True
     assert stale_result.reason == "quote is stale or missing"
     assert fresh_result.vetoed is False
+
+
+@pytest.mark.parametrize("remembered_from", ["list_markets", "get_market"])
+def test_a_market_that_is_gone_is_forgotten_at_once(
+    fake_kalshi_client: KalshiClient,
+    fake_kalshi_session: FakeKalshiSession,
+    ledger: InMemoryEventLedgerWriter,
+    monkeypatch: pytest.MonkeyPatch,
+    remembered_from: str,
+) -> None:
+    """Its book was still read for up to a minute after the venue dropped it (#701)."""
+    connector = KalshiConnector(
+        fake_kalshi_client, ledger, clock=_AdvanceableClock(_START)
+    )
+    ask = (_BINARY_TICKER,) if remembered_from == "get_market" else ()
+    getattr(connector, remembered_from)(*ask)
+    monkeypatch.setattr(connector, "_paginate", lambda *_args, **_kwargs: [])
+
+    for read in (connector.get_market, connector.get_order_book):
+        with pytest.raises(UnknownMarketError):
+            read(_BINARY_TICKER)
+
+    assert _orderbook_fetches(fake_kalshi_session) == 0

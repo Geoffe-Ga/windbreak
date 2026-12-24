@@ -46,7 +46,7 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from windbreak.connector.models import NormalizedMarket
-    from windbreak.forecast.budget import ModelRateTable
+    from windbreak.forecast.budget import ModelRateTable, TokenUsage
     from windbreak.forecast.providers.research import BaseRate, ResearchModel
     from windbreak.forecast.providers.retry import RetrySchedule
     from windbreak.forecast.sandbox import ResearchTools
@@ -382,7 +382,10 @@ class AiResearcher:
         prompt = build_research_prompt(market, asked_at=created_at)
         version = self._model.model_version
         try:
-            reply, failed_cost = self._schedule.run(lambda: self._model.ask(prompt))
+            reply, failed_cost = self._schedule.run(
+                lambda: self._model.ask(prompt),
+                price=lambda bill: self._cost(bill.searches, bill.usage),
+            )
         except ProviderVoteError as error:
             return ResearchResult(
                 parts=(),
@@ -402,14 +405,25 @@ class AiResearcher:
             base_rate=checker.check_base_rate(found.base_rate),
             findings=tuple(checker.check(finding) for finding in found.findings),
             searches=reply.searches,
-            cost_micros=(
-                failed_cost
-                + reply.searches * self._search_price_micros
-                + self._rate_table.micros_for(model_version=version, usage=reply.usage)
-            ),
+            cost_micros=failed_cost + self._cost(reply.searches, reply.usage),
             failure_code="",
             model_version=version,
         )
+
+    def _cost(self, searches: int, usage: TokenUsage | None) -> int:
+        """Return what one try cost, in micros.
+
+        Args:
+            searches: How many searches it made.
+            usage: The tokens billed, or ``None`` when the vendor didn't say.
+
+        Returns:
+            The cost of its searches and its tokens.
+        """
+        tokens = self._rate_table.micros_for(
+            model_version=self._model.model_version, usage=usage
+        )
+        return searches * self._search_price_micros + tokens
 
 
 def build_research_prompt(market: NormalizedMarket, *, asked_at: datetime) -> str:

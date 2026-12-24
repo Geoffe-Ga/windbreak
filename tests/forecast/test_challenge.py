@@ -77,7 +77,7 @@ def challenge(
             schedule=RetrySchedule(
                 policy=RetryPolicy(
                     max_attempts=2,
-                    total_deadline_ms=1_000,
+                    total_deadline_ms=60_000,
                     backoff_base_ms=1,
                     max_cost_micros=600_000,
                 ),

@@ -55,12 +55,13 @@ class Answer:
     Attributes:
         question: The question.
         forecast: The forecast, or ``None`` when there is none.
-        error: What went wrong, or ``None``.
+        error: What went wrong, or ``None``. Asked for in another thread, it can be
+            anything, since nothing else would ever see it.
     """
 
     question: Question
     forecast: ForecastRecord | None
-    error: Exception | None
+    error: BaseException | None
 
 
 class Work(Protocol):
@@ -152,8 +153,15 @@ class BackgroundDesk:
             with closing(self._open_store()) as store:
                 return work(store)
 
+        def answer() -> None:
+            """Always leave an answer, or the desk would stay busy for good."""
+            try:
+                self._done.append(_answer(question, on_its_own_ledger))
+            except BaseException as error:
+                self._done.append(Answer(question, None, error))
+
         self._thread = threading.Thread(
-            target=lambda: self._done.append(_answer(question, on_its_own_ledger)),
+            target=answer,
             name="forecast",
         )
         self._thread.start()

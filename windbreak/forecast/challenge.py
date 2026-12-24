@@ -23,6 +23,7 @@ from windbreak.forecast.cassettes import LlmRequest
 from windbreak.forecast.providers.base import (
     ProviderMalformedResponseError,
     ProviderVoteError,
+    billed_as,
     evidence_blocks,
     fingerprint_response,
     market_brief,
@@ -188,7 +189,7 @@ class AiChallenger:
         )
         try:
             (answer, case, usage), failed_cost = self._schedule.run(
-                lambda: self._ask(request)
+                lambda: self._ask(request), price=self._rate_table.price
             )
         except ProviderVoteError as error:
             return Counterargument(
@@ -222,7 +223,8 @@ class AiChallenger:
             ProviderVoteError: If the call failed or the reply can't be used.
         """
         completion = self._transport.complete(request)
-        answer, case = _read_reply(completion.text)
+        with billed_as(self._model_version, completion.usage):
+            answer, case = _read_reply(completion.text)
         return answer, case, completion.usage
 
 

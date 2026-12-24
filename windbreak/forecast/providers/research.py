@@ -33,6 +33,7 @@ from windbreak.forecast.providers._llm_http import (
     require_text,
 )
 from windbreak.forecast.providers.anthropic import ANTHROPIC_MESSAGES_ENDPOINT
+from windbreak.forecast.providers.base import billed_as
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -407,7 +408,8 @@ class AnthropicResearchModel:
         spent: list[TokenUsage | None] = []
         searches = 0
         for _ in range(_MAX_RESUMES + 1):
-            envelope = self._send(messages)
+            with billed_as(self._model_version, _total(spent), searches=searches):
+                envelope = self._send(messages)
             spent.append(self._usage(envelope))
             searches += self._searches(envelope)
             if envelope.payload.get("stop_reason") != "pause_turn":
@@ -415,13 +417,12 @@ class AnthropicResearchModel:
             messages.append(
                 {"role": "assistant", "content": envelope.payload.get("content")}
             )
-        blocks = _objects(envelope.payload.get("content"), envelope.fingerprint)
-        call = _the_record_call(blocks, "tool_use", envelope.fingerprint)
-        return ResearchReply(
-            found=_read_findings(call.get("input"), envelope.fingerprint),
-            searches=searches,
-            usage=_total(spent),
-        )
+        usage = _total(spent)
+        with billed_as(self._model_version, usage, searches=searches):
+            blocks = _objects(envelope.payload.get("content"), envelope.fingerprint)
+            call = _the_record_call(blocks, "tool_use", envelope.fingerprint)
+            found = _read_findings(call.get("input"), envelope.fingerprint)
+        return ResearchReply(found=found, searches=searches, usage=usage)
 
     def _send(self, messages: list[object]) -> ChatEnvelope:
         """Send the conversation so far.
@@ -509,10 +510,10 @@ def _total(spent: list[TokenUsage | None]) -> TokenUsage | None:
         spent: What each reply used.
 
     Returns:
-        The total, or ``None`` if any reply's use is unknown.
+        The total, or ``None`` if there was no reply or any reply's use is unknown.
     """
     known = [usage for usage in spent if usage is not None]
-    if len(known) != len(spent):
+    if not known or len(known) != len(spent):
         return None
     return TokenUsage(
         sum(usage.input_tokens for usage in known),
@@ -586,17 +587,20 @@ class OpenAiResearchModel:
         envelope = fetch_envelope(
             self._http, endpoint_url=OPENAI_RESPONSES_ENDPOINT, body=body
         )
-        items = _objects(envelope.payload.get("output"), envelope.fingerprint)
-        call = _the_record_call(items, "function_call", envelope.fingerprint)
-        arguments = require_text(call.get("arguments"), envelope.fingerprint)
-        try:
-            parsed = json.loads(arguments)
-        except json.JSONDecodeError:
-            reject_malformed(envelope.fingerprint)
-        return ResearchReply(
-            found=_read_findings(parsed, envelope.fingerprint),
-            searches=sum(item.get(_TYPE_KEY) == "web_search_call" for item in items),
-            usage=extract_usage(
-                envelope.payload, input_key="input_tokens", output_key="output_tokens"
-            ),
+        usage = extract_usage(
+            envelope.payload, input_key="input_tokens", output_key="output_tokens"
         )
+        # Its searches can't be counted until the list of what it did is read, so an
+        # unreadable list is billed for the most it could have made.
+        with billed_as(self._model_version, usage, searches=MAX_SEARCHES):
+            items = _objects(envelope.payload.get("output"), envelope.fingerprint)
+        searches = sum(item.get(_TYPE_KEY) == "web_search_call" for item in items)
+        with billed_as(self._model_version, usage, searches=searches):
+            call = _the_record_call(items, "function_call", envelope.fingerprint)
+            arguments = require_text(call.get("arguments"), envelope.fingerprint)
+            try:
+                parsed = json.loads(arguments)
+            except json.JSONDecodeError:
+                reject_malformed(envelope.fingerprint)
+            found = _read_findings(parsed, envelope.fingerprint)
+        return ResearchReply(found=found, searches=searches, usage=usage)

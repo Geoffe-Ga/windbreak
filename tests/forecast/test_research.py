@@ -16,7 +16,11 @@ from windbreak.config.schema import DEFAULT_RESEARCH_CACHE_MAX_BYTES
 from windbreak.forecast.budget import ModelRateTable, ModelTokenRate, TokenUsage
 from windbreak.forecast.citations import content_hash_of
 from windbreak.forecast.providers import ProviderTimeoutError, RetryPolicy
-from windbreak.forecast.providers.base import ProviderHTTPError
+from windbreak.forecast.providers.base import (
+    Bill,
+    ProviderHTTPError,
+    ProviderMalformedResponseError,
+)
 from windbreak.forecast.providers.fetch_live import UnreachableUrlError
 from windbreak.forecast.providers.research import (
     BaseRate,
@@ -140,7 +144,7 @@ def _researcher(model: _Model) -> AiResearcher:
         schedule=RetrySchedule(
             policy=RetryPolicy(
                 max_attempts=2,
-                total_deadline_ms=1_000,
+                total_deadline_ms=60_000,
                 backoff_base_ms=1,
                 max_cost_micros=1_000_000,
             ),
@@ -318,11 +322,24 @@ def test_research_that_failed_says_so_and_finds_nothing(run) -> None:
 
 
 def test_a_refused_key_is_not_tried_twice(run) -> None:
-    """Asking again with the same bad key only costs more."""
+    """Asking again with the same bad key gets the same answer, and a request that
+    was turned away cost nothing (issue #704).
+    """
     result = run(ProviderHTTPError(status_code=401, response_fingerprint="f" * 64))
 
     assert result.abstention_reason == ABSTENTION_RESEARCH_FAILED
-    assert result.cost_micros == 300_000
+    assert result.cost_micros == 0
+
+
+def test_an_unusable_reply_is_booked_at_what_it_says_it_used(run) -> None:
+    """Its tokens and its searches, and not the guess for a try nobody answered."""
+    error = ProviderMalformedResponseError("f" * 64)
+    error.bill = Bill("model-x", TokenUsage(10_000, 1_000), searches=2)
+
+    result = run(error)
+
+    assert result.failure_code == error.failure_code
+    assert result.cost_micros == 40_000
 
 
 def test_finding_no_source_is_its_own_reason(run) -> None:

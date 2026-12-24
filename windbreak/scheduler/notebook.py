@@ -21,6 +21,7 @@ nothing found can be checked, it isn't asked.
 from __future__ import annotations
 
 import hashlib
+import logging
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Final, Protocol
 
@@ -79,6 +80,8 @@ if TYPE_CHECKING:
     from windbreak.ledger.store import SqliteLedgerStore
     from windbreak.scheduler.screening import MarketList
 
+_LOGGER = logging.getLogger(__name__)
+
 #: The component label stamped on every row this module appends.
 _COMPONENT: Final = "scheduler"
 
@@ -89,8 +92,8 @@ _SCHEMA_VERSION: Final = 1
 _VOTE_INDEX: Final = 0
 
 #: Every way the venue can fail to describe a market, none of which leaves a
-#: question to write a note about. ``TypeError`` and ``ValueError`` are a book
-#: entry that isn't an exact price or size.
+#: question to write a note about. A book entry that isn't an exact price or size is
+#: an ``UnknownMarketError`` (issue #701).
 _UNREADABLE_MARKET_ERRORS: Final = (
     UnknownMarketError,
     KalshiApiError,
@@ -99,8 +102,6 @@ _UNREADABLE_MARKET_ERRORS: Final = (
     ConnectorHaltError,
     SchemaAnomalyHaltError,
     requests.RequestException,
-    TypeError,
-    ValueError,
 )
 
 
@@ -593,8 +594,8 @@ def _charge(
     """Count one call's cost against the day.
 
     A cost above the per-forecast ceiling is ledgered as a breach by the budget
-    itself. It doesn't undo the answer: the money is spent, and hiding a real
-    forecast wouldn't bring it back.
+    itself, and logged here. It doesn't undo the answer: the money is spent, and
+    hiding a real forecast wouldn't bring it back.
 
     Args:
         budget: What is left for this forecast.
@@ -604,8 +605,13 @@ def _charge(
     """
     try:
         budget.charge_forecast(cost_micros, market_ticker=market.ticker, at=asked_at)
-    except PerForecastBudgetExceededError:
-        return
+    except PerForecastBudgetExceededError as error:
+        _LOGGER.warning(
+            "forecast of %s cost more than one may: %s",
+            market.ticker,
+            error,
+            extra={"component": _COMPONENT},
+        )
 
 
 def _ledger_forecast(

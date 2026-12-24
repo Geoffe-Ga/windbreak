@@ -29,6 +29,7 @@ from windbreak.forecast.cassettes import LlmRequest
 from windbreak.forecast.providers.base import (
     ProviderForecast,
     ProviderResponseRejectedError,
+    billed_as,
     build_vote_prompt,
     fingerprint_response,
 )
@@ -102,7 +103,8 @@ class FixtureVoteProvider:
         fingerprint = fingerprint_response(completion.text)
         failure = validate_vote_response(completion.text)
         if failure is not None:
-            raise ProviderResponseRejectedError(failure, fingerprint)
+            with billed_as(self._member.model_version, completion.usage):
+                raise ProviderResponseRejectedError(failure, fingerprint)
         parsed = parse_vote_response(completion.text)
         return ProviderForecast(
             probability_ppm=parsed.probability_ppm,

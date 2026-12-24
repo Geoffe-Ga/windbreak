@@ -40,6 +40,7 @@ from windbreak.forecast.providers import (
     ProviderTimeoutError,
     ProviderVoteError,
 )
+from windbreak.forecast.providers.time_limit import finish_by
 from windbreak.net.allowlist import EgressDeniedError, OutboundAllowlist
 from windbreak.net.live_http import (
     LiveHttpTransport,
@@ -224,6 +225,33 @@ def test_redirects_are_refused_not_followed() -> None:
     _transport(session).send(_request())
 
     assert session.calls[0]["allow_redirects"] is False
+
+
+@pytest.mark.parametrize(
+    ("left_ms", "timeout"),
+    [(1_000, 1), (12_999, 12), (30_000, 30), (90_000, _TIMEOUT_SECONDS)],
+)
+def test_a_dial_waits_no_longer_than_its_call_has_left(
+    left_ms: int, timeout: int
+) -> None:
+    """Never longer than its own timeout either (issue #700)."""
+    session = _StubSession()
+
+    with finish_by(left_ms, lambda: 0):
+        _transport(session).send(_request())
+    _transport(session).send(_request())
+
+    assert [call["timeout"] for call in session.calls] == [timeout, _TIMEOUT_SECONDS]
+
+
+def test_with_no_time_left_nothing_is_dialed() -> None:
+    """A request that can't be answered in time would still be billed."""
+    session = _StubSession()
+
+    with finish_by(999, lambda: 0), pytest.raises(ProviderTimeoutError):
+        _transport(session).send(_request())
+
+    assert session.calls == []
 
 
 def test_the_configured_integer_timeout_bounds_the_dial() -> None:
