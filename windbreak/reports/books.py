@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time
 from typing import TYPE_CHECKING, Final, Literal
 
 from windbreak.numeric import (
@@ -27,14 +27,19 @@ if TYPE_CHECKING:
 #: other processes' rows.
 _BOOKKEEPER: Final = "scheduler"
 
-#: What an entry can be. Money that came or went by itself is ``moved``.
-Kind = Literal["bet", "payout", "interest", "moved"]
+#: What an entry can be. ``moved`` is money that reached or left the pocket by
+#: itself, and ``war_chest`` is money that reached or left the war chest.
+Kind = Literal["bet", "payout", "interest", "moved", "war_chest"]
+
+#: The kinds that are gains, losses or stakes, and not just money changing places.
+RESULT_KINDS: Final[frozenset[Kind]] = frozenset({"bet", "payout", "interest"})
 
 #: What each of the ledger's booked rows is.
 _KINDS: Final[Mapping[str, Kind]] = {
     "FillAccounted": "bet",
     "SettlementAccounted": "payout",
     "CashMovementAccounted": "moved",
+    "WarChestAccounted": "war_chest",
 }
 
 
@@ -46,7 +51,8 @@ class Entry:
         at: When, in UTC. An older row that didn't record it has the time it was
             booked.
         kind: What it was.
-        amount_micros: The change in cash: negative for a bet, with its fee.
+        amount_micros: The change in cash: negative for a bet, with its fee. For
+            the war chest it is the change in what waits there.
         market: The market, or empty when it wasn't about one.
         contracts_centis: How many contracts were bought, positive for "yes" and
             negative for "no"; zero for anything but a bet.
@@ -84,6 +90,9 @@ def _entry(record: LedgerRecord) -> Entry | None:
     if kind is None or record.component != _BOOKKEEPER:
         return None
     row = json.loads(record.payload_json)["data"]
+    if kind == "war_chest":
+        day = datetime.combine(date.fromisoformat(row["on"]), time(), UTC)
+        return Entry(at=day, kind=kind, amount_micros=row["amount_delta_micros"])
     return Entry(
         at=datetime.fromisoformat(
             row.get("happened_at") or record.created_at

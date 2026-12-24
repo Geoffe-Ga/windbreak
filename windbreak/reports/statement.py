@@ -1,7 +1,7 @@
 """The savings plan's statement: what was paid in, and where it is now (#662).
 
-This is the plainest version of it: one page of sums over the whole ledger. The
-monthly statement comes later, and replaces the wording here.
+This is one page of sums over the whole ledger, for any moment. The page the owner
+gets each month is in :mod:`windbreak.reports.monthly`.
 
 It reads only what the loop booked, so it says what the books say. Each amount
 is rounded to the cent against the owner (money out up, money in down), and the

@@ -15,6 +15,7 @@ import io
 from typing import TYPE_CHECKING, Final
 
 from windbreak.numeric import exact_text
+from windbreak.reports.books import RESULT_KINDS
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -193,7 +194,9 @@ def render_tax_records(
         in or taken out isn't a gain or a loss, so it isn't in the file.
     """
     mine = tuple(
-        entry for entry in entries if entry.at.year == year and entry.kind != "moved"
+        entry
+        for entry in entries
+        if entry.at.year == year and entry.kind in RESULT_KINDS
     )
     if not mine:
         return None
