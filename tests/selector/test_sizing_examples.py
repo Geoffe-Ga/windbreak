@@ -36,6 +36,8 @@ from __future__ import annotations
 import hashlib
 from datetime import UTC, datetime
 
+import pytest
+
 from windbreak.config.schema import RiskConfig
 from windbreak.connector.fees import FeeModel
 from windbreak.connector.models import OrderBookLevel, OrderBookSnapshot
@@ -46,6 +48,7 @@ from windbreak.selector import SelectorInputs, select
 from windbreak.selector.sizing import (
     CapClipResult,
     _depth_through_fill,
+    _headroom_cap_centis,
     _participation_fixed_point,
     clip_to_caps,
     dispersion_scale,
@@ -229,6 +232,37 @@ def test_kelly_size_is_exactly_zero_below_the_net_edge_floor() -> None:
     )
 
     assert result == ContractCentis(0)
+
+
+@pytest.mark.parametrize(
+    ("net_edge_ppm", "price_ppm", "centis"),
+    [
+        # stake 10**12 * 1 * 10**6 * 10**6 / (500_000 * 10**12) = 2_000_000 micros
+        (1, 500_000, 400),
+        # stake 10**12 * 999_999 * 10**12 / (999_999 * 10**12) = 10**12 micros
+        (999_999, 1, 10**14),
+    ],
+)
+def test_the_smallest_edge_and_the_smallest_price_still_make_a_bet(
+    net_edge_ppm: int, price_ppm: int, centis: int
+) -> None:
+    """Only zero and below are refused. One part in a million isn't."""
+    result = kelly_size(
+        net_edge_ppm=net_edge_ppm,
+        min_net_edge_ppm=1,
+        executable_price_ppm=price_ppm,
+        kelly_fraction_ppm=1_000_000,
+        dispersion_scale_ppm=1_000_000,
+        above_floor_capital_micros=MoneyMicros(10**12),
+    )
+
+    assert result == ContractCentis(centis)
+
+
+@pytest.mark.parametrize("used_micros", [50_000, 50_001])
+def test_a_spent_cap_leaves_no_room_at_any_price(used_micros: int) -> None:
+    """At 1 ppm a single micro of room would already buy a whole contract."""
+    assert _headroom_cap_centis(50_000, used_micros, 1, lambda size: 0) == 0
 
 
 def test_kelly_size_is_exactly_zero_at_a_zero_executable_price() -> None:

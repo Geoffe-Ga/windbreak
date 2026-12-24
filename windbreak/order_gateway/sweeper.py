@@ -40,7 +40,7 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from windbreak.connector.interface import UnknownMarketError
 from windbreak.ledger.events import MarketFreeze, ReturnToScreener
@@ -104,10 +104,35 @@ class RestingOrderMeta:
             bid, so its own limit says nothing about a move (issue #741); it
             stands in only when the Gateway has no prices to read. ``None``
             when there was no bid, so no move can be measured.
+        ttl_seconds: How long this order may wait, when it says so itself
+            (SPEC S6.4). ``None`` leaves it to the :class:`SweepPolicy`.
+        move_ticks: How far its market may move, likewise.
     """
 
     created_epoch_s: int
     baseline_price_pips: int | None
+    ttl_seconds: int | None = None
+    move_ticks: int | None = None
+
+
+@runtime_checkable
+class RestingLimits(Protocol):
+    """An intent that says how long it may wait, and how far its market may move.
+
+    The selector's intents do. The limits aren't part of an order's id, so they
+    never change which order it is, and they aren't journalled: an order picked up
+    again after a crash goes by the :class:`SweepPolicy` (issue #150).
+    """
+
+    @property
+    def resting_ttl_seconds(self) -> int | None:
+        """Return the time limit, in seconds, if it has one of its own."""
+        ...
+
+    @property
+    def cancel_on_move_ticks(self) -> int | None:
+        """Return the move limit, in price ticks, if it has one of its own."""
+        ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -251,11 +276,13 @@ class _MoveBreach:
         baseline_price_pips: The breaching order's captured limit, in pips.
         observed_price_pips: The side-matched top of book, in pips.
         price_tick_pips: The market's price tick, in pips.
+        threshold_ticks: How many ticks the order allowed.
     """
 
     baseline_price_pips: int
     observed_price_pips: int
     price_tick_pips: int
+    threshold_ticks: int
 
 
 @dataclass(slots=True)
@@ -458,16 +485,19 @@ class Sweeper:
             The :class:`_MoveBreach` when the order breaches, else ``None``.
         """
         meta = self._gateway.resting_meta(order.order_id)
-        baseline = None if meta is None else meta.baseline_price_pips
-        observed = None if quote is None else quote.best_bids.get(order.side)
-        if quote is None or baseline is None or observed is None:
+        if meta is None or quote is None:
             return None
-        threshold = self._policy.move_ticks * quote.price_tick_pips
+        baseline = meta.baseline_price_pips
+        observed = quote.best_bids.get(order.side)
+        if baseline is None or observed is None:
+            return None
+        threshold = self._move_ticks(meta) * quote.price_tick_pips
         if abs(observed - baseline) > threshold:
             return _MoveBreach(
                 baseline_price_pips=baseline,
                 observed_price_pips=observed,
                 price_tick_pips=quote.price_tick_pips,
+                threshold_ticks=self._move_ticks(meta),
             )
         return None
 
@@ -481,7 +511,14 @@ class Sweeper:
         Returns:
             ``True`` iff the order's age meets or exceeds ``ttl_seconds``.
         """
-        return now - meta.created_epoch_s >= self._policy.ttl_seconds
+        own = meta.ttl_seconds
+        limit = self._policy.ttl_seconds if own is None else own
+        return now - meta.created_epoch_s >= limit
+
+    def _move_ticks(self, meta: RestingOrderMeta) -> int:
+        """Return how many ticks an order's market may move."""
+        own = meta.move_ticks
+        return self._policy.move_ticks if own is None else own
 
     def _freeze_ticker(
         self,
@@ -513,7 +550,7 @@ class Sweeper:
                 trigger=_FREEZE_TRIGGER,
                 baseline_price_pips=breach.baseline_price_pips,
                 observed_price_pips=breach.observed_price_pips,
-                threshold_ticks=self._policy.move_ticks,
+                threshold_ticks=breach.threshold_ticks,
                 price_tick_pips=breach.price_tick_pips,
                 epoch=now,
             )

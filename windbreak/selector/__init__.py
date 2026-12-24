@@ -413,6 +413,9 @@ def _size_and_emit(
         fee_model=inputs.fee_model,
         slippage_model=inputs.slippage_model,
     )
+    # The shipped caps never size past the book, because they take only a share of
+    # what rests there. Settings that skip the loader could ask for more than all
+    # of it, so a size the book can't fill still ends here (issue #457).
     if not isinstance(final, EdgeFigures):
         return _decision(inputs, (), (*reasons, final.reason))
     net = final.net_edge_ppm

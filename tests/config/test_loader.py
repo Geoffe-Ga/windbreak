@@ -301,6 +301,19 @@ def test_a_forecast_share_may_be_nothing_or_all(
     assert loaded.forecast.shrink_to_market_lambda_ppm == edge
 
 
+def test_a_fill_can_never_be_allowed_more_than_the_whole_book(
+    spec16_dict: dict[str, Any],
+    tmp_path: Path,
+    write_config: Callable[[Path, dict[str, Any]], Path],
+) -> None:
+    """An extra nought in the share is refused, not read as ten times over."""
+    mapping = copy.deepcopy(spec16_dict)
+    mapping["risk"]["max_participation_ppm"] = 2_500_000
+
+    with pytest.raises(ConfigError, match=r"risk\.max_participation_ppm"):
+        load_config(write_config(tmp_path, mapping))
+
+
 def test_bootstrap_confidence_rejects_negative(
     spec16_dict: dict[str, Any],
     tmp_path: Path,

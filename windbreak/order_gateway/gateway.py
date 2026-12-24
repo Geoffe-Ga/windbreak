@@ -80,7 +80,7 @@ from windbreak.order_gateway.reduce_only import (
     is_net_short_after_fill,
 )
 from windbreak.order_gateway.state_machine import OrderEvent, OrderState
-from windbreak.order_gateway.sweeper import RestingOrderMeta, read_quote
+from windbreak.order_gateway.sweeper import RestingLimits, RestingOrderMeta, read_quote
 from windbreak.order_gateway.tokens import VerifyResult, verify_and_consume
 from windbreak.shutdown import StopEvent
 from windbreak.tokens.verify import InMemorySingleUseRegistry
@@ -1050,9 +1050,12 @@ class OrderGateway:
             action=intent.action,
             filled_centis=ack.filled.value,
         )
+        limits = intent if isinstance(intent, RestingLimits) else None
         self._resting_meta[ack.order_id] = RestingOrderMeta(
             created_epoch_s=self._clock(),
             baseline_price_pips=self._baseline_pips(intent),
+            ttl_seconds=limits.resting_ttl_seconds if limits else None,
+            move_ticks=limits.cancel_on_move_ticks if limits else None,
         )
 
     def _baseline_pips(self, intent: OrderIntent) -> int | None:

@@ -191,6 +191,17 @@ def test_same_unit_multiplication_raises_type_error(unit_type) -> None:
 
 
 @pytest.mark.parametrize("unit_type", UNIT_TYPES)
+def test_equal_values_are_neither_above_nor_below_each_other(unit_type) -> None:
+    """A limit that is exactly met is met."""
+    one, same = unit_type(7), unit_type(7)
+
+    assert one <= same
+    assert one >= same
+    assert not one < same
+    assert not one > same
+
+
+@pytest.mark.parametrize("unit_type", UNIT_TYPES)
 def test_within_unit_equality_and_ordering(unit_type) -> None:
     """Same-unit values compare by payload across <, <=, >, >=, == and !=."""
     small, big, big_copy = unit_type(3), unit_type(9), unit_type(9)
