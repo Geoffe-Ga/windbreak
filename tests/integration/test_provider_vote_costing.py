@@ -570,7 +570,7 @@ def _provider_gate_held_payloads(records) -> list[dict]:
 def _config_with_provider_gate(
     config: WindbreakConfig, *, min_resolved: int, min_brier_skill_ppm: int
 ) -> WindbreakConfig:
-    """Return `config` with only its `forecast.provider_gate` bars replaced.
+    """Return `config` with its `forecast.provider_gate` on, at the given bars.
 
     Args:
         config: The base PAPER-ceilinged configuration.
@@ -585,10 +585,39 @@ def _config_with_provider_gate(
     forecast = dataclasses.replace(
         config.forecast,
         provider_gate=ProviderGateConfig(
-            min_resolved=min_resolved, min_brier_skill_ppm=min_brier_skill_ppm
+            enabled=True,
+            min_resolved=min_resolved,
+            min_brier_skill_ppm=min_brier_skill_ppm,
         ),
     )
     return dataclasses.replace(config, forecast=forecast)
+
+
+def test_an_unproven_provider_may_back_a_paper_bet_by_default(
+    books_dir: Path,
+    cassette_path: Path,
+    report_dir: Path,
+    paper_config: WindbreakConfig,
+    tmp_path: Path,
+) -> None:
+    """The gate is parked, so a first forecast needs no 150 before it (#667)."""
+    from windbreak.scheduler.loop import _forecast_stage
+
+    deps = _build_deps_with_real_citations(
+        books_dir=books_dir,
+        cassette_path=cassette_path,
+        ledger_path=ledger_path_for(tmp_path),
+        report_dir=report_dir,
+        config=paper_config,
+        tmp_path=tmp_path,
+    )
+    created_at = datetime.fromtimestamp(FIXED_NOW_EPOCH_S, tz=UTC)
+
+    forecast = _forecast_stage(deps, candidate_for(deps, _TICKER), created_at)
+
+    assert forecast is not None
+    assert forecast.eligible_for_live is True
+    assert _provider_gate_held_payloads(deps.store.read_all()) == []
 
 
 def test_forecast_stage_holds_unproven_providers_back_from_live(
@@ -607,11 +636,7 @@ def test_forecast_stage_holds_unproven_providers_back_from_live(
     all, so this very tick returns `eligible_for_live=True` off two providers
     with zero measured track record, and ledgers nothing about it.
 
-    The two thresholds are pinned as literals rather than read back off
-    `paper_config`, matching the rigor
-    `tests/forecast/test_epic_m2_5_smoke.py` applies to the same payload: an
-    accidental edit to `ProviderGateConfig`'s defaults must fail this equality
-    rather than move both sides of it together and escape the pin.
+    The gate is parked by default (issue #667), so this switches it on.
     """
     from windbreak.scheduler.loop import _forecast_stage
 
@@ -620,7 +645,9 @@ def test_forecast_stage_holds_unproven_providers_back_from_live(
         cassette_path=cassette_path,
         ledger_path=ledger_path_for(tmp_path),
         report_dir=report_dir,
-        config=paper_config,
+        config=_config_with_provider_gate(
+            paper_config, min_resolved=150, min_brier_skill_ppm=10_000
+        ),
         tmp_path=tmp_path,
     )
     candidate = candidate_for(deps, _TICKER)
@@ -685,7 +712,9 @@ def test_forecast_stage_promotes_providers_proven_by_the_track_record_artifact(
         cassette_path=cassette_path,
         ledger_path=ledger_path_for(tmp_path),
         report_dir=report_dir,
-        config=paper_config,
+        config=_config_with_provider_gate(
+            paper_config, min_resolved=150, min_brier_skill_ppm=10_000
+        ),
         tmp_path=tmp_path,
     )
     candidate = candidate_for(deps, _TICKER)

@@ -3062,18 +3062,31 @@ def _resolve_paper_market_data(
     Raises:
         ValueError: If the configured environment is unrecognized, or the
             venue host it resolves to is not on this deployment's allowlist --
-            refusing to start rather than dialing a venue nobody declared.
+            refusing to start rather than dialing a venue nobody declared. Also
+            if the owner's trading permission is incomplete.
     """
     if args.paper_live_ticker is None:
         return None
     from windbreak.connector.live import build_kalshi_market_data
     from windbreak.connector.snapshot import LoggingEventLedgerWriter
     from windbreak.net.allowlist import allowlist_from_config
+    from windbreak.scheduler.eligibility import (
+        describe_permission,
+        permission_check,
+    )
 
+    permission = config.exchange.trading_permission
+    may_trade = permission_check(permission)
+    _LOGGER.log(
+        logging.INFO if permission.categories else logging.WARNING,
+        "trading permission: %s",
+        describe_permission(permission),
+    )
     return build_kalshi_market_data(
         environment=config.exchange.environment,
         allowlist=allowlist_from_config(config),
         ledger_writer=LoggingEventLedgerWriter(),
+        may_trade=may_trade,
     )
 
 

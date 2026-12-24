@@ -661,6 +661,24 @@ def _drop_the_correlation_declaration(tmp_path: Path) -> tuple[Path, Path]:
     return DEMO_BOOKS, path
 
 
+def _switch_the_provider_gate_on(tmp_path: Path) -> tuple[Path, Path]:
+    """Switch the parked track-record gate back on (barrier 5, issue #667).
+
+    Args:
+        tmp_path: pytest's per-test temporary directory.
+
+    Returns:
+        The committed books and a configuration with the gate on.
+    """
+    path = _config_with(tmp_path)
+    text = path.read_text(encoding="utf-8")
+    path.write_text(
+        text.replace("forecast:\n", "forecast:\n  provider_gate: {enabled: true}\n"),
+        encoding="utf-8",
+    )
+    return DEMO_BOOKS, path
+
+
 def _evidence_thin_book(rows: list[tuple[str, dict[str, object]]]) -> None:
     """Assert the production depth floor is what refused the intent.
 
@@ -743,7 +761,7 @@ def _evidence_unproven_providers(rows: list[tuple[str, dict[str, object]]]) -> N
             id="undeclared_bucket",
         ),
         pytest.param(
-            lambda _tmp: (DEMO_BOOKS, DEMO_CONFIG),
+            _switch_the_provider_gate_on,
             False,
             _evidence_unproven_providers,
             id="missing_track_record",

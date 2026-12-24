@@ -2499,7 +2499,9 @@ class PaperTickDeps:
             deliberately non-optional: a ``None`` here would be a loop that
             grants live eligibility to providers with no measured edge, which
             SPEC S19 forbids outright, so the type makes an ungated loop
-            unrepresentable rather than merely discouraged.
+            unrepresentable rather than merely discouraged. Parked unless
+            ``config.forecast.provider_gate.enabled`` (issue #667): it is still
+            built, and a tick runs under it only when it is on.
         provider_factory: Builds the vote provider for one ensemble member
             (issue #269). Non-optional for the same reason as ``budget`` and
             ``provider_gate``: on the live path it is what wraps each vote in
@@ -3658,14 +3660,14 @@ def _forecast_stage(
     votes and a fail-closed abstention rather than a silent fallback to a
     triple they configured away.
 
-    Live eligibility additionally runs through the bundle's per-provider
-    track-record gate (issue #305), so SPEC S13/S16's "earned, never granted"
-    promotion bar is enforced by the PAPER loop itself rather than merely being
-    available at the ``run_pipeline`` seam. A provider the M6 track record has
-    not proven cannot back a live order: its votes still run and still cost
-    (that is how a paper track record accrues at all), only the record's
-    ``eligible_for_live`` is forced ``False``, and the reason is ledgered as a
-    ``ProviderGateHeld`` row.
+    When it is switched on, live eligibility additionally runs through the
+    bundle's per-provider track-record gate (issue #305), so SPEC S13/S16's
+    "earned, never granted" promotion bar is enforced by the PAPER loop itself
+    rather than merely being available at the ``run_pipeline`` seam. A provider
+    the M6 track record has not proven cannot back a live order: its votes still
+    run and still cost (that is how a paper track record accrues at all), only
+    the record's ``eligible_for_live`` is forced ``False``, and the reason is
+    ledgered as a ``ProviderGateHeld`` row.
 
     Live, a cheap first look goes first (SPEC S8.4, issue #655): full research is
     bought only when that look disagrees with the price. A market it rules out,
@@ -3726,7 +3728,11 @@ def _forecast_stage(
             ledger=vote_ledger,
             budget=budget,
             ensemble=deps.config.forecast.vote_ensemble,
-            provider_gate=deps.provider_gate,
+            provider_gate=(
+                deps.provider_gate
+                if deps.config.forecast.provider_gate.enabled
+                else None
+            ),
             # Bound to `deps.transport` at call time, never at composition
             # time, so a bundle whose transport was swapped via
             # `dataclasses.replace` really votes through the swapped one.
