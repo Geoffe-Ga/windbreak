@@ -90,7 +90,7 @@ import time
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, Protocol, cast
+from typing import TYPE_CHECKING, Final, Literal, Protocol, cast
 
 from windbreak.alerts.dispatch import AlertDispatcher, LoggingLedgerWriter
 from windbreak.config import config_hash
@@ -3872,7 +3872,27 @@ def _position_input(
         bucket_exposure=exposure.bucket_exposure,
         total_exposure=exposure.total_exposure,
         notional_today=MoneyMicros(0),
+        held_side=_held_side(deps, ticker),
     )
+
+
+def _held_side(deps: PaperTickDeps, ticker: str) -> Literal["yes", "no"] | None:
+    """Return which side of a market this account is already on (issue #668).
+
+    An order still waiting counts, because it can fill at any moment.
+
+    Args:
+        deps: The tick's dependency bundle.
+        ticker: The market.
+
+    Returns:
+        The side, or ``None`` when nothing is held or waiting there.
+    """
+    for position in deps.exchange.get_positions():
+        if position.ticker == ticker and position.quantity.value != 0:
+            return "yes" if position.quantity.value > 0 else "no"
+    orders = deps.exchange.get_open_orders()
+    return next((order.side for order in orders if order.ticker == ticker), None)
 
 
 def _unbucketable_decision(

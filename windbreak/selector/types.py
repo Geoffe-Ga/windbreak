@@ -152,6 +152,9 @@ class PositionReadModelInput:
             total-deployed cap's used capital.
         notional_today: Notional traded so far today, in micros; the
             daily-notional cap's used amount.
+        held_side: Which side of this market the account holds or has an order
+            waiting on, or ``None`` when neither. The selector won't bet the
+            other side (issue #668).
     """
 
     snapshot_id: str
@@ -163,6 +166,7 @@ class PositionReadModelInput:
     bucket_exposure: MoneyMicros
     total_exposure: MoneyMicros
     notional_today: MoneyMicros
+    held_side: Literal["yes", "no"] | None = None
 
 
 @dataclass(frozen=True)

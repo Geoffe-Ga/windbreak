@@ -16,9 +16,13 @@ twelve conditions pass, :func:`select` computes the dispersion-scaled
 fractional-Kelly stake (:func:`~windbreak.selector.sizing.kelly_size`), clips it
 through the notional/participation caps
 (:func:`~windbreak.selector.sizing.clip_to_caps`), re-prices the fill at that
-final size, and emits exactly one normalized ``yes``/``buy`` intent sized to it
--- or declines (no intent) with a pinned sizing reason when the size clips to
-zero.
+final size, and emits exactly one normalized ``buy`` intent sized to it -- or
+declines (no intent) with a pinned sizing reason when the size clips to zero.
+
+Issue #668 lets it bet NO. Everything above is written for one side of a market,
+so a NO bet is worked out by asking the opposite question first
+(:mod:`windbreak.selector.sides`) and is priced, charged and sized exactly as a
+YES bet would be.
 """
 
 from __future__ import annotations
@@ -50,6 +54,7 @@ from windbreak.selector.execution_style import (
 )
 from windbreak.selector.exits import CloseTrigger, build_close_intent
 from windbreak.selector.serialization import serialize_decision
+from windbreak.selector.sides import as_no, is_overpriced
 from windbreak.selector.sizing import (
     clip_to_caps,
     dispersion_scale,
@@ -70,6 +75,7 @@ if TYPE_CHECKING:
     from windbreak.connector.models import OrderBookSnapshot
     from windbreak.numeric import PricePips
     from windbreak.selector.entry import EntryCheck
+    from windbreak.selector.sides import Side
     from windbreak.selector.sizing import CapClipResult
 
 #: The probe size that gates entry, before sizing runs (SPEC S9.2-S9.3): a fixed
@@ -79,9 +85,7 @@ if TYPE_CHECKING:
 #: determines the fill, which is then re-priced at that size.
 _PROBE_SIZE_CENTIS = ContractCentis(100)
 
-#: The single outcome/action the selector emits today: a YES-side opening buy.
-#: Sells and NO-side intents belong to later execution/sizing work.
-_OUTCOME_YES = "yes"
+#: The single action the selector emits: v1 opens a bet and holds it to the end.
 _ACTION_BUY = "buy"
 
 #: The intent-id suffix marking a real, dispersion-scaled-Kelly-sized intent
@@ -134,7 +138,11 @@ def _render(check: EntryCheck) -> str:
 
 
 def _idempotency_key(
-    forecast_id: str, market_ticker: str, price_pips: int, size_centis: int
+    forecast_id: str,
+    market_ticker: str,
+    outcome: Side,
+    price_pips: int,
+    size_centis: int,
 ) -> str:
     """Derive the intent's deterministic idempotency key (SPEC S9.1).
 
@@ -146,6 +154,7 @@ def _idempotency_key(
     Args:
         forecast_id: The originating forecast's id.
         market_ticker: The market the intent targets.
+        outcome: The side it bets on.
         price_pips: The intent's price, in pips.
         size_centis: The intent's size, in contract-centis.
 
@@ -155,7 +164,7 @@ def _idempotency_key(
     fields: dict[str, object] = {
         "forecast_id": forecast_id,
         "market_ticker": market_ticker,
-        "outcome": _OUTCOME_YES,
+        "outcome": outcome,
         "action": _ACTION_BUY,
         "price": price_pips,
         "size": size_centis,
@@ -203,6 +212,7 @@ def _build_intent(
     figures: EdgeFigures,
     size: ContractCentis,
     style_decision: ExecutionStyleDecision,
+    outcome: Side,
 ) -> SelectorOrderIntent:
     """Build the single normalized intent for an all-pass, sized evaluation (S9.5).
 
@@ -217,17 +227,18 @@ def _build_intent(
         figures: The executable-edge figures for the fill priced at ``size``.
         size: The final, cap-clipped size to emit, in contract-centis.
         style_decision: The execution-style decision (cross vs. rest) to stamp.
+        outcome: The side ``inputs`` are written for.
 
     Returns:
         The normalized :class:`~windbreak.selector.types.SelectorOrderIntent`.
     """
     forecast = inputs.forecast
     price, max_notional = _price_and_notional(inputs, figures, size, style_decision)
-    intent_id = f"{forecast.forecast_id}:{_OUTCOME_YES}:{_ACTION_BUY}:{_SIZED_SUFFIX}"
+    intent_id = f"{forecast.forecast_id}:{outcome}:{_ACTION_BUY}:{_SIZED_SUFFIX}"
     return SelectorOrderIntent(
         intent_id=intent_id,
         market_ticker=forecast.market_ticker,
-        outcome=_OUTCOME_YES,
+        outcome=outcome,
         action=_ACTION_BUY,
         price=price,
         size=size,
@@ -236,6 +247,7 @@ def _build_intent(
         idempotency_key=_idempotency_key(
             forecast.forecast_id,
             forecast.market_ticker,
+            outcome,
             price.value,
             size.value,
         ),
@@ -309,7 +321,10 @@ def _cap_reference_price_ppm(order_book: OrderBookSnapshot) -> int:
 
 
 def _size_and_emit(
-    inputs: SelectorInputs, figures: EdgeFigures, reasons: tuple[str, ...]
+    inputs: SelectorInputs,
+    figures: EdgeFigures,
+    reasons: tuple[str, ...],
+    outcome: Side,
 ) -> SelectorDecision:
     """Size an all-pass evaluation and emit the sized intent, or decline (S9.5/S9.6).
 
@@ -331,6 +346,7 @@ def _size_and_emit(
         inputs: The evaluated selector inputs.
         figures: The probe-priced executable-edge figures the entry checks used.
         reasons: The twelve rendered entry-condition reasons.
+        outcome: The side ``inputs`` are written for.
 
     Returns:
         The decision: one sized intent plus the sizing reason, or no intent plus
@@ -383,13 +399,42 @@ def _size_and_emit(
         detail = f"net_edge_ppm={net} min_net_edge_ppm={risk.min_net_edge_ppm}"
         reason = f"fail:net_edge_at_final_size: {detail}"
         return _decision(inputs, (), (*reasons, reason))
+    held = inputs.positions.held_side
+    if held not in (None, outcome):
+        reason = f"fail:one_side_only: holding={held} wanted={outcome}"
+        return _decision(inputs, (), (*reasons, sizing_reason, reason))
     style_decision = decide_execution_style(inputs, clip.size)
-    intent = _build_intent(inputs, final, clip.size, style_decision)
+    intent = _build_intent(inputs, final, clip.size, style_decision, outcome)
     return _decision(inputs, (intent,), (*reasons, sizing_reason))
 
 
 def select(inputs: SelectorInputs) -> SelectorDecision:
     """Evaluate the selector inputs into a decision (SPEC S9.1-S9.6).
+
+    Bets NO when the AI thinks YES is worth less than buyers are offering for
+    it, and looks at YES otherwise. A price can't be too high and too low at
+    once, so there's never a choice to make between the two. A NO evaluation
+    leads its reasons with ``"side:no"``, because the figures after it are for
+    NO: its price, and the chance of it.
+
+    Args:
+        inputs: The complete, immutable input bundle to evaluate, written for
+            YES.
+
+    Returns:
+        A :class:`SelectorDecision` carrying the emitted intents (one when every
+        entry condition passes and the size survives capping, none otherwise)
+        and the non-empty reasons for the verdict, alongside the forecast id,
+        market ticker, and calibration-map version carried over from ``inputs``.
+    """
+    if not is_overpriced(inputs):
+        return _select_side(inputs, "yes")
+    decision = _select_side(as_no(inputs), "no")
+    return dataclasses.replace(decision, reasons=("side:no", *decision.reasons))
+
+
+def _select_side(inputs: SelectorInputs, outcome: Side) -> SelectorDecision:
+    """Evaluate one side of a market.
 
     Prices a fixed-size probe fill (SPEC S9.2). If the book is too shallow to
     fill it, declines with the depth-shortfall reason and no intents; if the
@@ -399,12 +444,14 @@ def select(inputs: SelectorInputs) -> SelectorDecision:
     ``reasons``; only when all twelve pass does it size the position (SPEC
     S9.5/S9.6) -- the dispersion-scaled fractional-Kelly stake, clipped through
     the notional and participation caps and re-priced at the final size -- and
-    emit exactly one normalized ``yes``/``buy`` intent, or decline with a pinned
+    emit exactly one normalized ``buy`` intent, or decline with a pinned
     sizing reason when the size clips to zero. Reads no clock and does no I/O, so
     the decision is a pure function of ``inputs``.
 
     Args:
-        inputs: The complete, immutable input bundle to evaluate.
+        inputs: The complete, immutable input bundle to evaluate, written for
+            ``outcome``.
+        outcome: The side to evaluate.
 
     Returns:
         A :class:`SelectorDecision` carrying the emitted intents (one when every
@@ -426,4 +473,4 @@ def select(inputs: SelectorInputs) -> SelectorDecision:
     reasons = tuple(_render(check) for check in checks)
     if not all(check.passed for check in checks):
         return _decision(inputs, (), reasons)
-    return _size_and_emit(inputs, figures, reasons)
+    return _size_and_emit(inputs, figures, reasons, outcome)
