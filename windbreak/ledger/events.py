@@ -741,6 +741,42 @@ class SettlementAccounted(Event):
 
 
 @dataclass(frozen=True)
+class WarChestAccounted(Event):
+    """Books pretend money reaching or leaving the war chest (issue #665).
+
+    The war chest is outside the bot's account, so nothing here is compared with
+    the exchange. Its balance is the sum of these entries.
+
+    Attributes:
+        entry_id: The entry's own identifier.
+        kind: ``payday`` for a paycheck arriving, ``to_pocket`` for money moved
+            into the account the bot bets with.
+        amount_delta_micros: The signed change in the war chest, in micros.
+        on: The day it belongs to, as an ISO date.
+    """
+
+    entry_id: str
+    kind: str
+    amount_delta_micros: int
+    on: str
+    event_type: str = field(init=False)
+    payload_schema_version: int = field(init=False)
+    payload: dict[str, object] = field(init=False)
+
+    def __post_init__(self) -> None:
+        """Assemble the payload and derive the base ``Event`` fields."""
+        _derive_typed_event(
+            self,
+            {
+                "entry_id": self.entry_id,
+                "kind": self.kind,
+                "amount_delta_micros": self.amount_delta_micros,
+                "on": self.on,
+            },
+        )
+
+
+@dataclass(frozen=True)
 class SubmissionRefused(Event):
     """Records a submission refused before any transition or submit (issue #38).
 
@@ -1871,6 +1907,7 @@ EVENT_TYPES: dict[str, type[Event]] = {
     "RestingOrderAccounted": RestingOrderAccounted,
     "CashMovementAccounted": CashMovementAccounted,
     "SettlementAccounted": SettlementAccounted,
+    "WarChestAccounted": WarChestAccounted,
     "SubmissionRefused": SubmissionRefused,
     "ReduceOnlyRefused": ReduceOnlyRefused,
     "ReduceOnlyViolation": ReduceOnlyViolation,

@@ -1363,6 +1363,14 @@ class PaperExchange:
             total -= fees.max_settlement_fee_micros(centis)
         return total
 
+    def receive(self, movement: CashMovement) -> None:
+        """Move pretend money in or out of the account.
+
+        Args:
+            movement: What moved. It is reported from now on like any other.
+        """
+        self._cash_movements.append(movement)
+
     def get_cash_movements(self) -> tuple[CashMovement, ...]:
         """Return every movement that has happened, oldest first."""
         return tuple(self._cash_movements)

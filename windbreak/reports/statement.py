@@ -46,6 +46,8 @@ class Statement:
 
     Attributes:
         paid_in_micros: Everything paid in, less what was moved out.
+        waiting_micros: The part of it still in the war chest, which the bot
+            can't bet with.
         interest_micros: Interest on the cash.
         spent_micros: What every bet so far cost, fees included.
         paid_out_micros: What settled bets paid.
@@ -55,6 +57,7 @@ class Statement:
     """
 
     paid_in_micros: int
+    waiting_micros: int
     interest_micros: int
     spent_micros: int
     paid_out_micros: int
@@ -64,9 +67,10 @@ class Statement:
 
     @property
     def cash_micros(self) -> int:
-        """Return the cash left, in micros."""
+        """Return the cash the bot can bet with, in micros."""
         return (
             self.paid_in_micros
+            - self.waiting_micros
             + self.interest_micros
             - self.spent_micros
             + self.paid_out_micros
@@ -74,8 +78,8 @@ class Statement:
 
     @property
     def total_micros(self) -> int:
-        """Return the cash plus the open bets at cost, in micros."""
-        return self.cash_micros + self.open_cost_micros
+        """Return the cash, the open bets at cost and what waits, in micros."""
+        return self.cash_micros + self.open_cost_micros + self.waiting_micros
 
 
 def _booked(
@@ -97,9 +101,9 @@ def _booked(
     ]
 
 
-def _total(entries: Iterable[dict[str, object]]) -> int:
-    """Return the entries' summed change in cash, in micros."""
-    return sum(int(str(entry["cash_delta_micros"])) for entry in entries)
+def _total(entries: Iterable[dict[str, object]], key: str = "cash_delta_micros") -> int:
+    """Return the entries' summed change in money, in micros."""
+    return sum(int(str(entry[key])) for entry in entries)
 
 
 def _tickers(entries: Iterable[dict[str, object]]) -> set[object]:
@@ -118,8 +122,10 @@ def build_statement(records: Iterable[LedgerRecord]) -> Statement | None:
     """
     rows = tuple(records)
     movements = _booked(rows, "CashMovementAccounted")
-    if not movements:
+    war_chest = _booked(rows, "WarChestAccounted")
+    if not movements and not war_chest:
         return None
+    waiting = _total(war_chest, "amount_delta_micros")
     interest = [entry for entry in movements if entry["kind"] == "interest"]
     paid_in = [entry for entry in movements if entry["kind"] != "interest"]
     fills = _booked(rows, "FillAccounted")
@@ -127,7 +133,8 @@ def build_statement(records: Iterable[LedgerRecord]) -> Statement | None:
     settled = _tickers(settlements) & _tickers(fills)
     open_fills = [fill for fill in fills if fill["ticker"] not in settled]
     return Statement(
-        paid_in_micros=_total(paid_in),
+        paid_in_micros=_total(paid_in) + waiting,
+        waiting_micros=waiting,
         interest_micros=_total(interest),
         spent_micros=-_total(fills),
         paid_out_micros=_total(settlements),
@@ -164,15 +171,17 @@ def render_statement(statement: Statement | None) -> str:
     if statement is None:
         return NOTHING_PAID_IN
     paid_in = _cents_in(statement.paid_in_micros)
+    waiting = _cents_in(statement.waiting_micros)
     interest = _cents_in(statement.interest_micros)
     spent = _cents_out(statement.spent_micros)
     paid_out = _cents_in(statement.paid_out_micros)
     open_cost = _cents_out(statement.open_cost_micros)
-    cash = paid_in + interest - spent + paid_out
+    cash = paid_in - waiting + interest - spent + paid_out
     return "\n".join(
         (
             "Savings plan statement (pretend money)",
             f"Paid in: {format_cents(paid_in)}",
+            f"Waiting in the war chest: {format_cents(waiting)}",
             f"Interest: {format_cents(interest)}",
             f"Spent on bets, fees included: {format_cents(spent)}",
             f"Paid out by {_bets(statement.bets_settled)} that settled: "
@@ -180,7 +189,7 @@ def render_statement(statement: Statement | None) -> str:
             f"Cash now: {format_cents(cash)}",
             f"In {_bets(statement.bets_open)} still open, at cost: "
             f"{format_cents(open_cost)}",
-            f"Total: {format_cents(cash + open_cost)}",
+            f"Total: {format_cents(cash + open_cost + waiting)}",
             WARNING,
         )
     )

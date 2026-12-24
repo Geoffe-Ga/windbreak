@@ -220,6 +220,7 @@ from windbreak.scheduler.provider_wiring import (
     replay_corpus_source,
 )
 from windbreak.scheduler.research_budget import build_research_budget
+from windbreak.scheduler.savings_plan import SavingsPlan
 from windbreak.scheduler.screening import (
     ScreenLedgerWriter,
     require_candidate_bound,
@@ -2512,6 +2513,7 @@ class PaperTickDeps:
             have built itself, keeping the cassette path byte-identical; see
             :mod:`windbreak.scheduler.provider_wiring` for why only the live
             path is wrapped.
+        savings: The pretend war chest and its paydays (issue #665).
         first_look: Builds the cheap first look that decides whether a market
             deserves full research (SPEC S8.4), or ``None`` when no paid model
             answers this run. A replay costs nothing, so there is nothing for a
@@ -2551,6 +2553,7 @@ class PaperTickDeps:
     budget: ResearchBudget
     provider_gate: ProviderTrackRecordGate
     provider_factory: ProviderFactory
+    savings: SavingsPlan
     first_look: FirstLookFactory | None
     equity_curve_cursor: EquityCurveCursor = field(default_factory=EquityCurveCursor)
 
@@ -3516,6 +3519,7 @@ def build_paper_deps(
         budget=build_research_budget(store, config),
         provider_gate=_build_provider_gate(report_dir, config),
         provider_factory=build_provider_factory(config, live=live),
+        savings=SavingsPlan(config.savings, store, exchange, component=_COMPONENT),
         first_look=build_first_look(config) if live else None,
     )
 
@@ -4560,7 +4564,7 @@ def _kill_stage(deps: PaperTickDeps) -> None:
 
 
 def _account_stage(deps: PaperTickDeps) -> None:
-    """Let any payday and any settled bet reach the account (issue #662).
+    """Let any payday and any settled bet reach the account (#662, #665).
 
     Runs before the screen, so a market that has settled is off the list and its
     winnings can be bet on this same tick. The verification stage then books
@@ -4569,6 +4573,7 @@ def _account_stage(deps: PaperTickDeps) -> None:
     Args:
         deps: The tick's dependency bundle.
     """
+    deps.savings.run(deps.clock())
     deps.exchange.catch_up()
 
 

@@ -699,6 +699,12 @@ capital:
   max_deploy_pct_above_floor_ppm: 500000
   micro_cap_micros: 100000000            # $100 hard cap in LIVE_MICRO
 
+savings:                                 # pretend paydays, on paper only (§1.3)
+  first_payday: null                     # a date such as 2027-01-08 turns them on
+  payday_every_days: 14
+  payday_micros: 100000000
+  pretend_pocket_micros: 200000000       # the most ever moved into the pretend pocket
+
 risk:
   min_net_edge_ppm: 30000                # 3 points, net of fees + slippage + research cost
   annualized_hurdle_ppm: 200000          # 20%/yr, compared net of idle_cash_apr
@@ -790,6 +796,7 @@ The block above is what the code ships today. M9 to M12 move it to these values,
 |---|---|---|
 | Money the bot can't touch (`capital.floor_micros`) | $1,000, fixed | Everything outside the pocket |
 | Pocket limit (`capital.micro_cap_micros`) | $100 | $0 on paper, then the steps in §1.3 |
+| Pretend pocket limit (`savings.pretend_pocket_micros`) | $200 | $200, so paper practises the first real step |
 | One bet (`risk.max_pos_market_pct_ppm`) | 2% | 5% of the pocket |
 | Related bets (`risk.max_pos_bucket_pct_ppm`) | 10% | 15% of the pocket |
 | Stop for review (`risk.max_drawdown_pct_ppm`) | 10% | 50% of the money moved in |

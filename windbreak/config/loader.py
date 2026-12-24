@@ -15,7 +15,8 @@ from __future__ import annotations
 import dataclasses
 import math
 import types
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, cast, get_args, get_origin, get_type_hints
@@ -93,6 +94,30 @@ def confidence_to_ppm(value: object, path: str) -> int:
     return ppm
 
 
+def iso_date(value: object, path: str) -> str | None:
+    """Read an optional date, written with or without quotes.
+
+    Args:
+        value: The raw YAML value. YAML turns an unquoted date into a
+            ``datetime.date`` and leaves a quoted one as text.
+        path: The dotted config path, for error messages.
+
+    Returns:
+        The date as ISO text, or ``None`` when there isn't one.
+
+    Raises:
+        ConfigError: If ``value`` is anything else.
+    """
+    if value is None:
+        return None
+    try:
+        return date.fromisoformat(str(value)).isoformat()
+    except ValueError as exc:
+        raise ConfigError(
+            f"{path}: expected a date like 2027-01-08, got {value!r}"
+        ) from exc
+
+
 def share_ppm(value: object, path: str) -> int:
     """Read a share or probability already written in parts-per-million.
 
@@ -114,7 +139,11 @@ def share_ppm(value: object, path: str) -> int:
 
 
 #: Registry mapping a schema field's ``convert`` tag to its converter.
-_CONVERTERS = {"confidence_to_ppm": confidence_to_ppm, "share_ppm": share_ppm}
+_CONVERTERS: dict[str, Callable[[object, str], object]] = {
+    "confidence_to_ppm": confidence_to_ppm,
+    "iso_date": iso_date,
+    "share_ppm": share_ppm,
+}
 
 
 def _is_union(origin: object) -> bool:
