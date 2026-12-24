@@ -196,7 +196,7 @@ rather than stylistic:
 implication in one direction only. A deployment that *has* an evidence source
 can still abstain or screen out on every tick forever, and this check will say
 nothing, because the depth floor, the resolution horizon, the correlation
-declaration (see "Declaring correlation buckets") and the provider track record
+label (see "Labelling what each market depends on") and the provider track record
 are judged per tick against the books rather than at startup. An **injected**
 research bundle (a test seam; not reachable from `windbreak run`) folds as
 `source=injected` and is never warned about — the guard does not know what a
@@ -1200,18 +1200,24 @@ verb removes, reached one command later.
   forecast` and `windbreak read-results` fetch them (see "Reading results from
   Kalshi"), and the PAPER loop doesn't yet.
 
-### Declaring correlation buckets (required to size anything)
+### Labelling what each market depends on (issues #407, #669)
 
-Since issue #407 the loop **refuses to size a market you have not placed in a
-correlation bucket**, and refuses again if it is holding any position it cannot
-place either. With the built-in defaults nothing is declared, so a tick logs a
-`SelectorDecisionRecorded` carrying `unprovable_exposure: ...` and emits no
-intent. That is deliberate, not a regression: before #407 the per-bucket cap
-aggregated an empty peer set and the kernel's `concentration_limits` compared
-four hardcoded zeros, so both caps ran on every tick, reported success, and
-could not veto however concentrated the account became.
+Bets that would win or lose together count as one risk, so every market needs a
+label saying what drives it. **A market with no label isn't bet on.**
 
-Declare buckets in configuration:
+**The AI does this for you.** When a forecast is good enough to bet on and its
+market has no label, the loop asks the first model in `forecast.vote_ensemble`
+which drivers apply. It asks once per market and keeps the answer on the ledger:
+
+| Row | What it says |
+| --- | --- |
+| `MarketLabelled` with `bucket_ids` | What the AI said the market depends on, `source: llm`, which model, and when |
+| `MarketLabelled` with an empty list | The AI said none of the drivers fits. It isn't asked again, and the market isn't bet on until you label it |
+| No row, and a `no label for ...` warning in the log | The model couldn't be reached, its answer couldn't be read, or the research budget was used up. It is asked again next time |
+
+The question is paid from the research budget, like a forecast.
+
+**You can override it.** Name the market yourself, and your label is the one used:
 
 ```yaml
 correlation:
@@ -1237,10 +1243,10 @@ correlation:
   string ("Politics" spanning US elections, foreign elections and legislation
   alike) cannot support it. Deriving one and labelling it with the venue's name
   would put a provenance in the audit trail that nothing actually holds.
-- **Every ticker you hold must be declared, not just the one you are trading.**
-  An unclassified holding could be in the target's bucket, so while it is held
-  the target's bucket exposure is unprovable and the loop declines. If a tick
-  stops sizing after a fill, look for a held ticker missing from this list.
+- **Every market you hold needs a label too, not just the one being bet on.**
+  An unlabelled holding could share a driver with the new bet, so while it is
+  held the loop declines. If bets stop after a fill, look for a held market with
+  neither a `MarketLabelled` row nor a line here.
 
 `risk.max_pos_total_pct_ppm` is also declarable now (it was a hardcoded 100%).
 It defaults to `1000000` -- 100% of worst-case equity -- which preserves the
