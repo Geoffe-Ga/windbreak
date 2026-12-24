@@ -1,5 +1,5 @@
 {
-  "timestamp": "2026-12-24T04:50:45.755381+00:00",
+  "timestamp": "2026-12-24T05:01:23.604490+00:00",
   "project": "windbreak",
   "thresholds": {
     "coverage": 90,
@@ -13,13 +13,13 @@
     "type_errors": 0
   },
   "metrics": {
-    "coverage": 95.32,
+    "coverage": 95.31,
     "coverage_status": "pass",
     "branch_coverage": 93.13,
     "branch_coverage_status": "pass",
-    "complexity_avg": 2.16,
+    "complexity_avg": 2.17,
     "complexity_status": "pass",
-    "maintainability_avg": 67.15,
+    "maintainability_avg": 67.1,
     "maintainability_status": "pass",
     "docs_coverage": 100.0,
     "docs_status": "pass",
@@ -31,8 +31,8 @@
     "lint_status": "pass",
     "type_errors": 0,
     "typecheck_status": "pass",
-    "tests_total": 7047,
-    "tests_passed": 7046,
+    "tests_total": 7124,
+    "tests_passed": 7123,
     "tests_failed": 0,
     "tests_skipped": 1,
     "tests_status": "pass",
@@ -47,7 +47,7 @@
       "passing_jobs": 0,
       "percentage": 0.0,
       "status": "unknown",
-      "run_url": "https://github.com/Geoffe-Ga/windbreak/actions/runs/51511232326"
+      "run_url": "https://github.com/Geoffe-Ga/windbreak/actions/runs/51513892335"
     }
   }
 }
