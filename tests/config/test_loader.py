@@ -451,3 +451,29 @@ def test_forecast_provider_gate_override_round_trips(
 
     assert cfg.forecast.provider_gate.min_resolved == 200
     assert cfg.forecast.provider_gate.min_brier_skill_ppm == 15000
+
+
+@pytest.mark.parametrize(
+    ("written", "read"),
+    [("2027-01-08", "2027-01-08"), ("'2027-01-08'", "2027-01-08"), ("null", None)],
+)
+def test_the_first_payday_reads_with_or_without_quotes(
+    tmp_path: Path, written: str, read: str | None
+) -> None:
+    """YAML turns a bare date into a date object, which is just as clear."""
+    path = tmp_path / "config.yaml"
+    path.write_text(f"savings:\n  first_payday: {written}\n", encoding="utf-8")
+
+    assert load_config(path).savings.first_payday == read
+
+
+@pytest.mark.parametrize("written", ["soon", "14", "2027-01-08T09:00:00"])
+def test_a_first_payday_that_is_no_date_is_refused(
+    tmp_path: Path, written: str
+) -> None:
+    """The message names the setting and shows what a date looks like."""
+    path = tmp_path / "config.yaml"
+    path.write_text(f"savings:\n  first_payday: {written}\n", encoding="utf-8")
+
+    with pytest.raises(ConfigError, match=r"savings\.first_payday: .*2027-01-08"):
+        load_config(path)

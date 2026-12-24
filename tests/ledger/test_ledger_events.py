@@ -154,6 +154,7 @@ from windbreak.ledger.events import (
     SettlementAccounted,
     SignificanceOverrideApplied,
     SubmissionRefused,
+    WarChestAccounted,
     canonical_json,
     utc_now_iso,
 )
@@ -538,6 +539,26 @@ def test_settlement_accounted_round_trips_through_the_registry() -> None:
     assert rebuilt == event
 
 
+def test_war_chest_accounted_round_trips_through_the_registry() -> None:
+    """A war chest entry reads back exactly as it was written (issue #665)."""
+    event = WarChestAccounted(
+        component="scheduler",
+        entry_id="payday-1",
+        kind="payday",
+        amount_delta_micros=100_000_000,
+        on="2027-01-08",
+    )
+
+    assert event.payload == {
+        "entry_id": "payday-1",
+        "kind": "payday",
+        "amount_delta_micros": 100_000_000,
+        "on": "2027-01-08",
+    }
+    rebuilt = EVENT_TYPES[event.event_type](component=event.component, **event.payload)
+    assert rebuilt == event
+
+
 def test_event_types_registry_maps_type_name_to_class() -> None:
     """EVENT_TYPES lets a persisted event_type string recover its class."""
     assert {
@@ -555,6 +576,7 @@ def test_event_types_registry_maps_type_name_to_class() -> None:
         "RestingOrderAccounted": RestingOrderAccounted,
         "CashMovementAccounted": CashMovementAccounted,
         "SettlementAccounted": SettlementAccounted,
+        "WarChestAccounted": WarChestAccounted,
         "SubmissionRefused": SubmissionRefused,
         "ReduceOnlyRefused": ReduceOnlyRefused,
         "ReduceOnlyViolation": ReduceOnlyViolation,

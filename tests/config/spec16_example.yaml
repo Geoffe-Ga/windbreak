@@ -14,6 +14,12 @@ capital:
   max_deploy_pct_above_floor_ppm: 500000
   micro_cap_micros: 100000000
 
+savings:
+  first_payday: null
+  payday_every_days: 14
+  payday_micros: 100000000
+  pretend_pocket_micros: 200000000
+
 risk:
   min_net_edge_ppm: 30000
   annualized_hurdle_ppm: 200000

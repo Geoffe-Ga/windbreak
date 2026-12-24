@@ -437,6 +437,7 @@ windbreak statement --ledger-path /path/to/state/ledger.db
 ```text
 Savings plan statement (pretend money)
 Paid in: $100.00
+Waiting in the war chest: $0.00
 Interest: $0.00
 Spent on bets, fees included: $5.08
 Paid out by 1 bet that settled: $40.00
@@ -446,16 +447,38 @@ Total: $137.86
 You can lose all of this money. This is not savings. Most AI traders tested in public have lost money.
 ```
 
-- **Paydays and results come from the recording for now.** A books folder may
-  carry an `account_history.json` naming the money that moved and how each
-  market settled.
-  `tests/fixtures/books/savings_story` is a complete example. A run on live
-  prices has no paydays yet (issue #665). Its payouts follow the exchange's own
-  results.
+- **Paydays come from `savings.first_payday`** (see below), and payouts on live
+  prices follow the exchange's own results. A recording can bring its own: a
+  books folder may carry an `account_history.json` naming the money that moved
+  and how each market settled. `tests/fixtures/books/savings_story` is a
+  complete example.
 - **"Paid in" is deposits less transfers out.** Interest is on its own line,
   because it's a gain.
 - **With no money moved on the ledger** it says that nothing has been paid in.
 - It exits 1 when there's no ledger at that path.
+
+#### Pretend paydays (issue #665)
+
+Set one date and the paper run is paid every two weeks from then on:
+
+```yaml
+savings:
+  first_payday: 2027-01-08
+```
+
+Each paycheck lands in the pretend war chest. What the limit allows moves into
+the pocket, which is the paper account the bot bets from, and the rest shows on
+the statement as waiting. Only money moved in counts against the limit, so
+winnings can be bet again and a loss isn't topped up. An account that opens with
+money has that much less room.
+
+- A payday comes at the start of its day in UTC. One missed while the program
+  was off arrives on the next beat, and so does any since `first_payday`, so
+  give the next payday and not an old one.
+- `payday_micros`, `payday_every_days` and `pretend_pocket_micros` change the
+  amount, the spacing and the limit. SPEC §1.3 has the rules behind them.
+- The war chest is kept on the ledger as `WarChestAccounted` rows, so a restart
+  repeats nothing.
 
 #### Money coming and going (issue #663)
 

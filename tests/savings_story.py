@@ -23,6 +23,7 @@ from windbreak.config.schema import (
     CorrelationConfig,
     CorrelationTagConfig,
     OpsConfig,
+    SavingsConfig,
     ScreenerConfig,
     WindbreakConfig,
 )
@@ -98,6 +99,7 @@ def build_story(
     *,
     books: Path = STORY_BOOKS,
     market_data: MarketDataSource | None = None,
+    savings: SavingsConfig | None = None,
 ) -> PaperTickDeps:
     """Wire the real paper loop onto the story's recordings.
 
@@ -107,6 +109,7 @@ def build_story(
         books: The recordings to run on.
         market_data: A venue to read the first market live from, or ``None`` to
             replay the recordings.
+        savings: The paydays to run, or ``None`` for only the recorded one.
 
     Returns:
         The wired tick dependencies, over a fresh ledger.
@@ -119,7 +122,9 @@ def build_story(
         cassette_path=SHIPPED_CASSETTE,
         ledger_path=tmp_path / "ledger.db",
         report_dir=report_dir,
-        config=story_config(tmp_path / "state"),
+        config=dataclasses.replace(
+            story_config(tmp_path / "state"), savings=savings or SavingsConfig()
+        ),
         research_tools=_finding_research_tools(tmp_path / "cache"),
         clock=clock,
         market_data=market_data,
