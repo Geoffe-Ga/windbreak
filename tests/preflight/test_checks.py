@@ -379,7 +379,7 @@ def test_secrets_files_not_world_readable_fails_if_any_one_of_several_is_bad(
 
 
 def test_llm_budgets_configured_passes_on_the_spec_default_config() -> None:
-    """The built-in SPEC S16 default budget (per_forecast_micros=4060000,
+    """The built-in SPEC S16 default budget (per_forecast_micros=4660000,
     per_day_micros=20000000, per_month_micros=30000000) passes.
     """
     config = load_default_config()

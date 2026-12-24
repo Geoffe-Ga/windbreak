@@ -115,6 +115,7 @@ from windbreak.forecast.budget import (
 )
 from windbreak.forecast.cassettes import ReplayCassette
 from windbreak.forecast.pipeline import (
+    CHALLENGE_DONE_EVENT,
     PROVIDER_GATE_HELD_EVENT,
     PROVIDER_VOTE_COSTED_EVENT,
     RESEARCH_DONE_EVENT,
@@ -148,6 +149,7 @@ from windbreak.ledger.events import (
     ProviderGateHeld,
     ProviderVoteRecorded,
     SelectorDecisionRecorded,
+    counterargument_recorded,
     research_recorded,
 )
 from windbreak.ledger.store import (
@@ -212,6 +214,7 @@ from windbreak.scheduler.pocket import Pocket, read_pocket, restart_to_record
 from windbreak.scheduler.provider_wiring import (
     FirstLookFactory,
     ProviderFactory,
+    build_challenger,
     build_corpus_research_tools,
     build_corpus_vote_transport,
     build_first_look,
@@ -259,6 +262,7 @@ if TYPE_CHECKING:
     )
     from windbreak.connector.snapshot import MarketScreener
     from windbreak.forecast.cassettes import LlmTransport
+    from windbreak.forecast.challenge import Challenger
     from windbreak.forecast.corpus import ReplayCorpus
     from windbreak.forecast.records import ForecastRecord
     from windbreak.forecast.research import Researcher
@@ -2221,6 +2225,8 @@ class PaperTickDeps:
         search_price_micros: What each search those tools make costs, in micros.
         researcher: The AI model that does a live run's web research (issue
             #651), or ``None`` when the run's evidence is recorded or handed in.
+        challenger: The AI model that argues against a live run's first answer
+            (issue #653), or ``None`` likewise.
         report_dir: Where the weekly report stub is written each tick.
         clock: The injected zero-arg epoch-second clock, for determinism.
         budget: The research spend guard every tick's forecast runs under. This
@@ -2274,6 +2280,7 @@ class PaperTickDeps:
     research_tools: ResearchTools
     search_price_micros: int
     researcher: Researcher | None
+    challenger: Challenger | None
     report_dir: Path
     clock: Callable[[], int]
     budget: ResearchBudget
@@ -2480,10 +2487,10 @@ def _resolve_research_tools(
     return RESEARCH_EVIDENCE_NONE, offline_research_tools(cache_dir)
 
 
-def _resolve_researcher(
+def _resolve_groundwork(
     source: str, config: WindbreakConfig, provider_http: LiveProviderHttp | None
-) -> Researcher | None:
-    """Return the AI model that does this run's research, if it does its own.
+) -> tuple[Researcher | None, Challenger | None]:
+    """Return who works on a question before the votes, if this run does its own.
 
     Args:
         source: The token :func:`_resolve_research_tools` returned.
@@ -2491,13 +2498,13 @@ def _resolve_researcher(
         provider_http: The live HTTP seams, or ``None`` in cassette mode.
 
     Returns:
-        The researcher, or ``None`` when the evidence comes from somewhere else.
+        Who searches the web and who argues the other side, or two ``None`` when
+        the evidence comes from somewhere else.
     """
-    if source != RESEARCH_EVIDENCE_LIVE or provider_http is None:
-        return None
-    if provider_http.research is None:
-        return None
-    return build_researcher(config, provider_http.research)
+    http = None if provider_http is None else provider_http.research
+    if source != RESEARCH_EVIDENCE_LIVE or http is None:
+        return None, None
+    return build_researcher(config, http), build_challenger(config, http)
 
 
 def _search_price_micros(source: str, config: WindbreakConfig) -> int:
@@ -3194,6 +3201,7 @@ def build_paper_deps(
         research_tools, ledger_path, config, provider_http, corpus
     )
     _log_research_evidence(evidence_source)
+    researcher, challenger = _resolve_groundwork(evidence_source, config, provider_http)
     # The exchange must observe on the same clock the tick reads, or its status
     # attestation drifts against `now_epoch_s` and `exchange_status_ok` judges
     # freshness against two unrelated timelines (issue #342).
@@ -3259,7 +3267,8 @@ def build_paper_deps(
         transport=transport,
         research_tools=resolved_research_tools,
         search_price_micros=_search_price_micros(evidence_source, config),
-        researcher=_resolve_researcher(evidence_source, config, provider_http),
+        researcher=researcher,
+        challenger=challenger,
         report_dir=report_dir,
         clock=resolved_clock,
         budget=build_research_budget(store, config),
@@ -3476,6 +3485,7 @@ def _forecast_stage(
             research_tools=deps.research_tools,
             search_price_micros=deps.search_price_micros,
             researcher=deps.researcher,
+            challenger=deps.challenger,
             price_weight_ppm=deps.config.forecast.shrink_to_market_lambda_ppm,
             ledger=vote_ledger,
             budget=budget,
@@ -3522,32 +3532,39 @@ def _forecast_stage(
             ai_probability_ppm=forecast.ai_probability_ppm,
         )
     )
-    _ledger_research(deps, forecast, vote_ledger)
+    _ledger_groundwork(deps, forecast, vote_ledger)
     _ledger_provider_votes(deps, forecast.forecast_id, vote_ledger)
     _ledger_provider_gate_holds(deps, forecast, vote_ledger)
     return forecast
 
 
-def _ledger_research(
+def _ledger_groundwork(
     deps: PaperTickDeps, forecast: ForecastRecord, vote_ledger: InMemoryForecastLedger
 ) -> None:
-    """Append what the forecast's web research found, and what was thrown out.
+    """Append what was done on the question before the votes.
+
+    That is what the web research found and threw out, and the case against the
+    first answer, or that it wasn't made.
 
     Args:
         deps: The tick's dependency bundle.
-        forecast: The forecast the research was for, abstentions included.
-        vote_ledger: The buffer the pipeline recorded into. It holds no research
+        forecast: The forecast the work was for, abstentions included.
+        vote_ledger: The buffer the pipeline recorded into. It holds neither
             when the run's evidence was recorded or handed in.
     """
-    for event in vote_ledger.events_by_type(RESEARCH_DONE_EVENT):
-        deps.store.append(
-            research_recorded(
-                event.payload,
-                component=_COMPONENT,
-                forecast_id=forecast.forecast_id,
-                market_ticker=forecast.market_ticker,
+    for event_type, build_row in (
+        (RESEARCH_DONE_EVENT, research_recorded),
+        (CHALLENGE_DONE_EVENT, counterargument_recorded),
+    ):
+        for event in vote_ledger.events_by_type(event_type):
+            deps.store.append(
+                build_row(
+                    event.payload,
+                    component=_COMPONENT,
+                    forecast_id=forecast.forecast_id,
+                    market_ticker=forecast.market_ticker,
+                )
             )
-        )
 
 
 def _ledger_provider_gate_holds(

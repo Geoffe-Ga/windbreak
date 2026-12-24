@@ -2050,8 +2050,8 @@ def test_live_seams_have_an_ai_model_do_the_research(tmp_path: Path) -> None:
     )
     from windbreak.scheduler.loop import (
         RESEARCH_EVIDENCE_LIVE,
+        _resolve_groundwork,
         _resolve_research_tools,
-        _resolve_researcher,
     )
     from windbreak.scheduler.provider_wiring import LiveProviderHttp
 
@@ -2065,7 +2065,7 @@ def test_live_seams_have_an_ai_model_do_the_research(tmp_path: Path) -> None:
     )
 
     assert source == RESEARCH_EVIDENCE_LIVE
-    assert _resolve_researcher(source, WindbreakConfig(), http) is not None
+    assert None not in _resolve_groundwork(source, WindbreakConfig(), http)
 
 
 @pytest.mark.parametrize("missing", ["research", "fetch"])
@@ -2088,8 +2088,8 @@ def test_half_a_live_research_bundle_reports_no_evidence_source(
     )
     from windbreak.scheduler.loop import (
         RESEARCH_EVIDENCE_NONE,
+        _resolve_groundwork,
         _resolve_research_tools,
-        _resolve_researcher,
     )
     from windbreak.scheduler.provider_wiring import LiveProviderHttp
 
@@ -2103,7 +2103,7 @@ def test_half_a_live_research_bundle_reports_no_evidence_source(
 
     assert source == RESEARCH_EVIDENCE_NONE
     assert tools.search("will this reach the network") == ()
-    assert _resolve_researcher(source, WindbreakConfig(), http) is None
+    assert _resolve_groundwork(source, WindbreakConfig(), http) == (None, None)
 
 
 def test_evidence_handed_in_is_not_researched_again(tmp_path: Path) -> None:
@@ -2117,7 +2117,7 @@ def test_evidence_handed_in_is_not_researched_again(tmp_path: Path) -> None:
     from windbreak.forecast.providers.http_cassettes import (
         ForbiddenLiveHttpTransport,
     )
-    from windbreak.scheduler.loop import _resolve_research_tools, _resolve_researcher
+    from windbreak.scheduler.loop import _resolve_groundwork, _resolve_research_tools
     from windbreak.scheduler.provider_wiring import (
         LiveProviderHttp,
         offline_research_tools,
@@ -2132,7 +2132,7 @@ def test_evidence_handed_in_is_not_researched_again(tmp_path: Path) -> None:
     )
 
     assert tools is handed_in
-    assert _resolve_researcher(source, WindbreakConfig(), http) is None
+    assert _resolve_groundwork(source, WindbreakConfig(), http) == (None, None)
 
 
 def test_only_the_absent_evidence_source_is_warned_about(

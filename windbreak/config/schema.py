@@ -401,8 +401,9 @@ class ForecastBudget:
 
         per_forecast_micros = stage0_prior_cost                    #    60_000
                             + research_max_cost                    # 1_000_000
+                            + challenge_max_cost                   #   600_000
                             + ensemble_size * max_cost_micros      # 3 x 1_000_000
-                            = 4_060_000
+                            = 4_660_000
 
     It was ``6_060_000`` while every forecast booked a flat ``3_000_000`` for
     research whatever it did (issue #657), then ``3_090_000`` while research was
@@ -435,7 +436,7 @@ class ForecastBudget:
         max_pages: The maximum pages one forecast's bounded web research fetches.
     """
 
-    per_forecast_micros: int = 4060000
+    per_forecast_micros: int = 4660000
     per_day_micros: int = 20000000
     per_month_micros: int = 30000000
     max_pages: int = 20
@@ -587,7 +588,8 @@ class ResearchSettings:
         search_price_micros: What the AI vendor charges for one web search, in
             micros, on top of the model's tokens. Every search made is booked at
             it (issue #657). Both supported vendors publish one cent.
-        model: The AI model that does the research.
+        model: The AI model that does the research. It also argues against the
+            first answer before the votes (issue #653).
         model_timeout_seconds: The longest one research request may take, in
             whole seconds. Longer than a vote's, because the model reads several
             pages before it answers.
