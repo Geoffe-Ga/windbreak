@@ -1679,6 +1679,39 @@ it.
   units once enabled, and the containers as long as Docker itself starts at boot.
   Containers you stopped yourself stay stopped.
 
+### Daily backups (issue #201)
+
+The bot makes none until you give it a key. On **your own computer**, not the bot's:
+
+```bash
+windbreak backup-key --output <path>
+```
+
+That writes a file with your key and prints the public half. The public half goes in
+the bot's settings, with the folder the backups should go to:
+
+```yaml
+ops:
+  backup_dir: /media/usb/windbreak-backups
+  backup_public_key: age1...
+```
+
+- **Keep the key file safe, in two places, and off the bot's machine.** Without it
+  nobody can open the backups, you included. The bot has only the public half, so
+  whoever breaks into it can't read old backups either.
+- **Use another disk.** The default, `~/windbreak-backups`, is lost with the machine.
+  In the containers, mount a folder of the host there. Give each bot its own folder.
+- **Once a day** the bot copies its ledger, checks every row, locks the copy and keeps
+  the newest 30. Each holds the whole history. The settings file and your keys aren't
+  in it.
+- **When a backup fails** you are told once, and it is tried again every hour. After
+  three days without one, no new bets are made; open bets are still looked after. It
+  all goes on by itself after the next backup that works. The very first backup has
+  to work before the first bet, so a mistyped key or folder shows at once.
+- **To check it now:** `windbreak backup --ledger-path <path> --config <path>`, then
+  open the file on your own computer with `windbreak restore-backup`. The files are in
+  the standard `age` format, so `age --decrypt` opens them too.
+
 ### Configure a sink
 
 Each entry needs `type` plus the fields that type uses, and every destination
