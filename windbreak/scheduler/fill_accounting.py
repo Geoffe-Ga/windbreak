@@ -311,6 +311,7 @@ class LedgerFillBookkeeper:
                     movement_id=movement.id,
                     kind=movement.kind,
                     cash_delta_micros=movement.amount.value,
+                    happened_at=movement.ts.isoformat(),
                 )
             )
             self._booked_movements.add(movement.id)
@@ -332,6 +333,7 @@ class LedgerFillBookkeeper:
                     cash_delta_micros=settlement.payout.value,
                     position_delta_centis=-settlement.closed.value,
                     released_order_ids=settlement.released_order_ids,
+                    happened_at=settlement.ts.isoformat(),
                 )
             )
             self._booked_settlements.add(settlement.id)
@@ -394,6 +396,8 @@ class LedgerFillBookkeeper:
                     cash_delta_micros=-self._venue.fill_cash_micros(fill).value,
                     position_delta_centis=_position_delta_centis(fill),
                     venue_order_id=fill.order_id or "",
+                    price_pips=fill.price.value,
+                    happened_at=fill.ts.isoformat(),
                 )
             )
             self._booked.add(fill.id)

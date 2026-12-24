@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from tests.savings_story import (
@@ -147,6 +148,7 @@ def test_the_books_match_the_account_on_every_tick(tmp_path: Path) -> None:
             "movement_id": "payday-1",
             "kind": "deposit",
             "cash_delta_micros": PAYDAY_MICROS,
+            "happened_at": datetime.fromtimestamp(StoryClock().now, UTC).isoformat(),
         }
     ]
     [settled] = _payloads(deps, "SettlementAccounted")

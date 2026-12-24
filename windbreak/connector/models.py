@@ -384,6 +384,25 @@ class Settlement:
     released_order_ids: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True, slots=True)
+class SettledMarket:
+    """What the exchange's own records say one settled market came to.
+
+    Attributes:
+        ticker: The market.
+        settled_at: When it settled.
+        cost: What the bets on it cost, in micros, without fees.
+        fees: The fees on them, in micros.
+        payout: What it paid, in micros.
+    """
+
+    ticker: str
+    settled_at: datetime
+    cost: MoneyMicros
+    fees: MoneyMicros
+    payout: MoneyMicros
+
+
 def _jsonable_field(value: object) -> object:
     """Convert one market field value into a JSON-safe leaf.
 

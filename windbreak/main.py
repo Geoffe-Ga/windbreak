@@ -760,6 +760,29 @@ def _add_statement_arguments(statement_parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_tax_records_arguments(tax_parser: argparse.ArgumentParser) -> None:
+    """Register the ``tax-records`` subcommand's options (issue #694).
+
+    Args:
+        tax_parser: The ``tax-records`` subparser to populate.
+    """
+    tax_parser.add_argument(
+        "--ledger-path",
+        type=Path,
+        required=True,
+        help="Path to the existing SQLite ledger database to read.",
+    )
+    tax_parser.add_argument(
+        "--year", type=int, required=True, help="The year to write, such as 2026."
+    )
+    tax_parser.add_argument(
+        "--output",
+        type=Path,
+        required=True,
+        help="The new .csv file to write. A file that's already there is kept.",
+    )
+
+
 def _add_weekly_note_arguments(note_parser: argparse.ArgumentParser) -> None:
     """Register the ``weekly-note`` subcommand's option (issue #660).
 
@@ -1031,6 +1054,12 @@ def build_parser() -> argparse.ArgumentParser:
         subparsers.add_parser(
             "statement",
             help="Print what was paid in, and where that money is now.",
+        )
+    )
+    _add_tax_records_arguments(
+        subparsers.add_parser(
+            "tax-records",
+            help="Write one year of bets, fees, payouts and interest to a file.",
         )
     )
     _add_weekly_note_arguments(
@@ -2951,6 +2980,41 @@ def _run_statement(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_tax_records(args: argparse.Namespace) -> int:
+    """Write one year's records from a ledger to a new file (issue #694).
+
+    Args:
+        args: Parsed ``tax-records`` arguments carrying ``ledger_path``, ``year``
+            and ``output``.
+
+    Returns:
+        The process exit code: 0 once written, or when nothing happened that year;
+        1 when there is no such ledger or the file can't be made.
+    """
+    from windbreak.reports.books import read_books
+    from windbreak.reports.tax import render_tax_records
+
+    if not args.ledger_path.is_file():
+        _LOGGER.critical("FATAL: no ledger database at %s", args.ledger_path)
+        return 1
+    store = SqliteLedgerStore(args.ledger_path)
+    try:
+        text = render_tax_records(read_books(store.read_all()), args.year)
+    finally:
+        store.close()
+    if text is None:
+        print(f"Nothing was bet, paid or earned in {args.year}, so there's no file.")
+        return 0
+    try:
+        with args.output.open("x", encoding="utf-8", newline="") as file:
+            file.write(text)
+    except OSError as error:
+        _LOGGER.critical("FATAL: couldn't write %s: %s", args.output, error)
+        return 1
+    print(f"Wrote {args.year} to {args.output}. This is not tax advice.")
+    return 0
+
+
 def _run_weekly_note(args: argparse.Namespace) -> int:
     """Print the weekly note from a ledger (issue #660).
 
@@ -4366,6 +4430,7 @@ _COMMAND_HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
     "set-research-budget": _run_set_research_budget,
     "forecast": _run_forecast,
     "statement": _run_statement,
+    "tax-records": _run_tax_records,
     "weekly-note": _run_weekly_note,
     "read-results": _run_read_results,
     "kill": _run_kill,

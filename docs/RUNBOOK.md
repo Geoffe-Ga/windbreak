@@ -651,6 +651,27 @@ In a recording, a voided market is
 `yes_pays` is in pips of the dollar. A second result for the same market is a
 correction.
 
+### Records for tax time (issue #694)
+
+`windbreak tax-records` writes one year of bets, fees, payouts and interest to a
+`.csv` file that any spreadsheet opens:
+
+```bash
+windbreak tax-records --ledger-path /path/to/state/ledger.db \
+    --year 2026 --output 2026.csv
+```
+
+The totals are at the top and one row for each thing that happened is below.
+Amounts are exact, so the rows add up to the ledger. Money you paid in or took out
+isn't a gain or a loss, so it isn't in the file. Dates are in UTC. A file that is
+already there is never written over.
+
+**It is not tax advice**, and the file says so. It also says when its figures
+weren't compared with the exchange's own records. Today that is always: the money is
+pretend, and reading Kalshi's records takes a key, which the program doesn't have
+yet. The comparison itself is built (`compare_with_exchange`), and it names each
+market where the two differ instead of picking one.
+
 ### What one PAPER tick actually does
 
 Each beat runs one `windbreak.scheduler.loop.run_single_tick` pass over the

@@ -55,8 +55,9 @@ _SCHEMA_VERSION = 1
 #: shape: a v1 row carries no such key and cannot retire anything, while a v2 row
 #: always carries one (``""`` when the execution never rested). Stamping them
 #: apart keeps "this fill retired nothing" distinguishable from "this fill was
-#: booked before ids were recorded at all".
-_FILL_ACCOUNTED_SCHEMA_VERSION = 2
+#: booked before ids were recorded at all". Issue #694 added ``price_pips`` and
+#: ``happened_at``; an older row says neither, so its fee can't be told apart.
+_FILL_ACCOUNTED_SCHEMA_VERSION = 3
 
 #: ``AlertEmitted``'s payload version. Issue #413 added ``deliveries`` and
 #: ``delivery_reported`` so an audit can tell an alert that was *delivered*
@@ -96,8 +97,11 @@ _EQUITY_SAMPLED_SCHEMA_VERSION = 2
 
 #: ``SettlementAccounted``'s payload version. Issue #664 added
 #: ``released_order_ids``. A row written before that carries no such key and
-#: cancelled nothing it could name.
-_SETTLEMENT_ACCOUNTED_SCHEMA_VERSION = 2
+#: cancelled nothing it could name. Issue #694 added ``happened_at``.
+_SETTLEMENT_ACCOUNTED_SCHEMA_VERSION = 3
+
+#: ``CashMovementAccounted``'s payload version. Issue #694 added ``happened_at``.
+_CASH_MOVEMENT_ACCOUNTED_SCHEMA_VERSION = 2
 
 
 def canonical_json(obj: dict[str, object]) -> str:
@@ -186,7 +190,9 @@ def _derive_typed_event(
             (:data:`_RESTING_ORDER_ACCOUNTED_SCHEMA_VERSION`, #423),
             ``CancelAllDirective``
             (:data:`_CANCEL_ALL_DIRECTIVE_SCHEMA_VERSION`, #480),
-            ``EquitySampled`` (:data:`_EQUITY_SAMPLED_SCHEMA_VERSION`, #663) and
+            ``EquitySampled`` (:data:`_EQUITY_SAMPLED_SCHEMA_VERSION`, #663),
+            ``CashMovementAccounted``
+            (:data:`_CASH_MOVEMENT_ACCOUNTED_SCHEMA_VERSION`, #694) and
             ``SettlementAccounted``
             (:data:`_SETTLEMENT_ACCOUNTED_SCHEMA_VERSION`, #664). Each override
             constant carries the reason its shape diverged.
@@ -567,6 +573,11 @@ class FillAccounted(Event):
             Without it no booked fill could name the order it retired, so a
             partially filled order's surviving remainder read as unexplained
             venue movement and HALTed.
+        price_pips: What one contract cost, in pips, on the side that was bought.
+            With the size it gives the fee, which is the rest of the cash. Zero on
+            a row from before it was recorded.
+        happened_at: The venue's own time for it, or empty when it wasn't
+            recorded. The row's own time is when it was booked.
     """
 
     fill_id: str
@@ -574,6 +585,8 @@ class FillAccounted(Event):
     cash_delta_micros: int
     position_delta_centis: int
     venue_order_id: str = ""
+    price_pips: int = 0
+    happened_at: str = ""
     event_type: str = field(init=False)
     payload_schema_version: int = field(init=False)
     payload: dict[str, object] = field(init=False)
@@ -586,6 +599,8 @@ class FillAccounted(Event):
             "cash_delta_micros": self.cash_delta_micros,
             "position_delta_centis": self.position_delta_centis,
             "venue_order_id": self.venue_order_id,
+            "price_pips": self.price_pips,
+            "happened_at": self.happened_at,
         }
         _derive_typed_event(
             self, payload, schema_version=_FILL_ACCOUNTED_SCHEMA_VERSION
@@ -676,11 +691,14 @@ class CashMovementAccounted(Event):
         movement_id: The venue's identifier for the movement; one entry each.
         kind: What it was: ``"deposit"``, ``"transfer"`` or ``"interest"``.
         cash_delta_micros: The signed change in available cash, in micros.
+        happened_at: The venue's own time for it, or empty when it wasn't
+            recorded.
     """
 
     movement_id: str
     kind: str
     cash_delta_micros: int
+    happened_at: str = ""
     event_type: str = field(init=False)
     payload_schema_version: int = field(init=False)
     payload: dict[str, object] = field(init=False)
@@ -693,7 +711,9 @@ class CashMovementAccounted(Event):
                 "movement_id": self.movement_id,
                 "kind": self.kind,
                 "cash_delta_micros": self.cash_delta_micros,
+                "happened_at": self.happened_at,
             },
+            schema_version=_CASH_MOVEMENT_ACCOUNTED_SCHEMA_VERSION,
         )
 
 
@@ -713,6 +733,8 @@ class SettlementAccounted(Event):
             held, so the position ends at zero.
         released_order_ids: The orders still waiting in that market, which the
             settlement cancelled (issue #664).
+        happened_at: The venue's own time for it, or empty when it wasn't
+            recorded.
     """
 
     settlement_id: str
@@ -721,6 +743,7 @@ class SettlementAccounted(Event):
     cash_delta_micros: int
     position_delta_centis: int
     released_order_ids: tuple[str, ...] = ()
+    happened_at: str = ""
     event_type: str = field(init=False)
     payload_schema_version: int = field(init=False)
     payload: dict[str, object] = field(init=False)
@@ -739,6 +762,7 @@ class SettlementAccounted(Event):
                 "cash_delta_micros": self.cash_delta_micros,
                 "position_delta_centis": self.position_delta_centis,
                 "released_order_ids": list(self.released_order_ids),
+                "happened_at": self.happened_at,
             },
             schema_version=_SETTLEMENT_ACCOUNTED_SCHEMA_VERSION,
         )

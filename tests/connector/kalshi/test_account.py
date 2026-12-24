@@ -14,10 +14,11 @@ from tests.kalshi_account import (
     fill,
     position,
     replies,
+    settlement,
 )
 from windbreak.connector.kalshi.account import AccountUnreadableError
 from windbreak.connector.kalshi.client import KalshiApiError, KalshiKeyMissingError
-from windbreak.connector.models import Fill, OpenOrder, Position
+from windbreak.connector.models import Fill, OpenOrder, Position, SettledMarket
 from windbreak.connector.validation import SchemaAnomalyHaltError
 from windbreak.numeric import ContractCentis, MoneyMicros, PricePips
 
@@ -35,6 +36,7 @@ _READS: dict[str, tuple[object, ...]] = {
     "get_positions": (),
     "get_open_orders": (),
     "get_fills": (_LATELY,),
+    "get_settled_markets": (2026,),
 }
 
 
@@ -161,6 +163,48 @@ def test_a_fill_with_only_the_older_time_field() -> None:
     )
 
 
+def test_what_each_market_came_to_in_a_year() -> None:
+    """Costs of both sides together, and the payout from whole cents (issue #694)."""
+    both = settlement(
+        "SUN", "2026-12-31T23:59:59Z", no_total_cost_dollars="0.5000", revenue=125
+    )
+    before = settlement("OLD", "2025-12-31T23:59:59Z")
+    after = settlement("NEW", "2027-01-01T00:00:00Z")
+    account = _with("/portfolio/settlements", "settlements", after, both, before)
+
+    assert account.get_settled_markets(2026) == (
+        SettledMarket(
+            ticker="SUN",
+            settled_at=datetime(2026, 12, 31, 23, 59, 59, tzinfo=UTC),
+            cost=MoneyMicros(1_700_000),
+            fees=MoneyMicros(51_200),
+            payout=MoneyMicros(1_250_000),
+        ),
+    )
+
+
+def test_settled_markets_from_every_page() -> None:
+    """Oldest first, whatever order Kalshi lists them in."""
+    account, _ = _account()
+
+    markets = account.get_settled_markets(2026)
+
+    assert [market.ticker for market in markets] == ["FOG", "SUN"]
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [{"revenue": "300"}, {"revenue": True}, {"fee_cost": 1}, {"settled_time": None}],
+)
+def test_one_bad_settlement_spoils_the_read(changes: dict[str, Any]) -> None:
+    """A payout nobody can read isn't zero."""
+    bad = settlement("BAD", "2026-06-01T00:00:00Z", **changes)
+    account = _with("/portfolio/settlements", "settlements", bad)
+
+    with pytest.raises(AccountUnreadableError, match="portfolio/settlements"):
+        account.get_settled_markets(2026)
+
+
 def test_an_empty_account() -> None:
     """Nothing held, nothing waiting, nothing traded, and no error."""
     pages = replies()
@@ -252,6 +296,7 @@ def test_a_fill_with_no_time_is_refused() -> None:
         ("/portfolio/positions", "market_positions", "get_positions"),
         ("/portfolio/orders", "orders", "get_open_orders"),
         ("/portfolio/fills", "fills", "get_fills"),
+        ("/portfolio/settlements", "settlements", "get_settled_markets"),
         ("/portfolio/balance", "balance_dollars", "get_balances"),
         ("/historical/cutoff", "trades_created_ts", "get_fills"),
     ],

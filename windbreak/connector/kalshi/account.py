@@ -1,4 +1,4 @@
-"""Read one Kalshi account: its cash, holdings, open orders and fills (issue #676).
+"""Read one Kalshi account: its cash, holdings, orders and history (issues #676, #694).
 
 Kalshi sends every amount as decimal text, such as ``"0.5600"`` dollars or
 ``"10.00"`` contracts. Each is turned into whole numbers of small units on the way
@@ -8,7 +8,7 @@ One bad row spoils the whole read. A market listing can drop a bad entry and car
 on, but a holding or an order left out would make the account look safer than it
 is, so the caller hears that the account couldn't be read instead.
 
-An account can be split into numbered parts, and Kalshi's four listings disagree
+An account can be split into numbered parts, and Kalshi's listings disagree
 about which part they mean when none is named. So one is always named.
 """
 
@@ -22,8 +22,15 @@ from windbreak.connector.kalshi.normalize import (
     PIPS_PER_DOLLAR,
     scaled_units,
 )
-from windbreak.connector.models import BalanceSnapshot, Fill, OpenOrder, Position
+from windbreak.connector.models import (
+    BalanceSnapshot,
+    Fill,
+    OpenOrder,
+    Position,
+    SettledMarket,
+)
 from windbreak.numeric import (
+    MICROS_PER_CENT,
     ContractCentis,
     MoneyMicros,
     PricePips,
@@ -170,6 +177,13 @@ def normalize_open_order(raw: Mapping[str, Any]) -> OpenOrder:
     )
 
 
+def _instant(raw: Mapping[str, Any], field: str) -> datetime:
+    """Return a stated time in UTC, refusing one with no offset."""
+    moment = datetime.fromisoformat(raw[field])
+    require_aware(moment, field)
+    return moment.astimezone(UTC)
+
+
 def _filled_at(raw: Mapping[str, Any]) -> datetime:
     """Return when a fill happened, from whichever time Kalshi gave.
 
@@ -183,12 +197,9 @@ def _filled_at(raw: Mapping[str, Any]) -> datetime:
         KeyError: If it states no time at all.
         ValueError: If the time has no offset.
     """
-    created = raw.get("created_time")
-    if created is None:
+    if raw.get("created_time") is None:
         return datetime.fromtimestamp(raw["ts"], UTC)
-    moment = datetime.fromisoformat(created)
-    require_aware(moment, "created_time")
-    return moment.astimezone(UTC)
+    return _instant(raw, "created_time")
 
 
 def normalize_fill(raw: Mapping[str, Any]) -> Fill:
@@ -216,8 +227,36 @@ def normalize_fill(raw: Mapping[str, Any]) -> Fill:
     )
 
 
+def normalize_settled(raw: Mapping[str, Any]) -> SettledMarket:
+    """Turn one raw settlement into what the market came to.
+
+    Args:
+        raw: One ``settlements`` row. Its payout is in whole cents, unlike every
+            other amount.
+
+    Returns:
+        The market's cost, fees and payout.
+
+    Raises:
+        TypeError: If the payout isn't a whole number.
+    """
+    revenue = raw["revenue"]
+    if type(revenue) is not int:
+        raise TypeError("Kalshi field 'revenue' must be a whole number of cents")
+    cost = _micros(raw, "yes_total_cost_dollars") + _micros(
+        raw, "no_total_cost_dollars"
+    )
+    return SettledMarket(
+        ticker=raw["ticker"],
+        settled_at=_instant(raw, "settled_time"),
+        cost=MoneyMicros(cost),
+        fees=MoneyMicros(_micros(raw, "fee_cost")),
+        payout=MoneyMicros(revenue * MICROS_PER_CENT),
+    )
+
+
 class KalshiAccount:
-    """The four reads of one account, or of one numbered part of it."""
+    """The reads of one account, or of one numbered part of it."""
 
     def __init__(
         self,
@@ -329,6 +368,37 @@ class KalshiAccount:
             if fill.ts > since
         }
         return tuple(sorted(found.values(), key=lambda fill: (fill.ts, fill.id)))
+
+    def settled(self, year: int) -> tuple[SettledMarket, ...]:
+        """Return what each market that settled in one UTC year came to.
+
+        Kalshi's listing only goes back so far, and says nothing about what it
+        leaves out.
+
+        Args:
+            year: The year.
+
+        Returns:
+            The markets, oldest first.
+
+        Raises:
+            AccountUnreadableError: If any row is malformed.
+        """
+        start, end = (
+            int(datetime(y, 1, 1, tzinfo=UTC).timestamp()) for y in (year, year + 1)
+        )
+        rows = self._rows(
+            "portfolio/settlements",
+            "settlements",
+            normalize_settled,
+            {"min_ts": str(start - 1), "max_ts": str(end)},
+        )
+        return tuple(
+            sorted(
+                (row for row in rows if row.settled_at.year == year),
+                key=lambda row: (row.settled_at, row.ticker),
+            )
+        )
 
     def _archived_before(self) -> datetime:
         """Return the instant before which fills are only in the archive."""
