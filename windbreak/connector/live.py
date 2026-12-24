@@ -49,10 +49,11 @@ from windbreak.connector.kalshi.client import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
     from windbreak.connector.fees import FeeModel
     from windbreak.connector.kalshi.client import Session
+    from windbreak.connector.kalshi.results import MarketResult
     from windbreak.connector.models import (
         ExchangeStatus,
         NormalizedMarket,
@@ -61,10 +62,14 @@ if TYPE_CHECKING:
     from windbreak.connector.snapshot import EventLedgerWriter
     from windbreak.net.allowlist import OutboundAllowlist
 
+    #: Reads how each named market ended.
+    ResultReader = Callable[[Sequence[str]], tuple[MarketResult, ...]]
+
 __all__ = [
     "MarketDataOnlyView",
     "MarketDataSource",
     "build_kalshi_market_data",
+    "build_kalshi_result_reader",
 ]
 
 #: SPEC S16's ``exchange.environment`` values mapped to their API base. A
@@ -292,6 +297,75 @@ def build_kalshi_market_data(
             the deployment refuses to build a venue reader rather than guessing
             which venue it meant.
     """
+    connector = _kalshi_connector(
+        environment=environment,
+        allowlist=allowlist,
+        ledger_writer=ledger_writer,
+        session=session,
+        clock=clock,
+    )
+    return MarketDataOnlyView(connector)
+
+
+def build_kalshi_result_reader(
+    *,
+    environment: str,
+    allowlist: OutboundAllowlist,
+    ledger_writer: EventLedgerWriter,
+    session: Session | None = None,
+    clock: Callable[[], datetime] = _utc_now,
+) -> ResultReader:
+    """Build the one read that says how markets ended (issue #659).
+
+    Built the same way as :func:`build_kalshi_market_data`, with no credential
+    either. What comes back is a single function, so nothing else about the
+    connector can be reached through it.
+
+    Args:
+        environment: The exchange environment: ``"production"`` or ``"demo"``.
+        allowlist: The deployment's outbound-egress allowlist.
+        ledger_writer: Where unreadable markets and connector halts are recorded.
+        session: An injected ``requests``-like session, or None for a real one.
+        clock: The connector's clock.
+
+    Returns:
+        A function from tickers to their results.
+
+    Raises:
+        ValueError: As :func:`build_kalshi_market_data` does.
+    """
+    return _kalshi_connector(
+        environment=environment,
+        allowlist=allowlist,
+        ledger_writer=ledger_writer,
+        session=session,
+        clock=clock,
+    ).get_market_results
+
+
+def _kalshi_connector(
+    *,
+    environment: str,
+    allowlist: OutboundAllowlist,
+    ledger_writer: EventLedgerWriter,
+    session: Session | None,
+    clock: Callable[[], datetime],
+) -> KalshiConnector:
+    """Build the connector behind both public builders.
+
+    Args:
+        environment: The exchange environment.
+        allowlist: The deployment's outbound-egress allowlist.
+        ledger_writer: The connector's event ledger.
+        session: The session to dial through, or None for a real one.
+        clock: The connector's clock.
+
+    Returns:
+        The connector, which must be narrowed before it is handed out.
+
+    Raises:
+        ValueError: If ``environment`` is unknown, or its host isn't allowed.
+    """
     try:
         base_url = _ENVIRONMENT_API_BASES[environment]
     except KeyError as exc:
@@ -300,4 +374,4 @@ def build_kalshi_market_data(
             f"unknown exchange environment {environment!r}; expected one of {known}"
         ) from exc
     client = KalshiClient(base_url, session=session, allowlist=allowlist)
-    return MarketDataOnlyView(KalshiConnector(client, ledger_writer, clock=clock))
+    return KalshiConnector(client, ledger_writer, clock=clock)
