@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from windbreak.connector.models import Fill, OpenOrder
+from windbreak.connector.models import CashMovement, Fill, OpenOrder, Settlement
 from windbreak.ledger.events import ConfigLoaded, Event
 from windbreak.ledger.store import SqliteLedgerStore, events_from_records
 from windbreak.numeric.types import ContractCentis, MoneyMicros, PricePips
@@ -120,6 +120,16 @@ class _StubVenue:
     cash_by_fill_id: dict[str, int] = field(default_factory=dict)
     rested: list[OpenOrder] = field(default_factory=list)
     collateral_by_order_id: dict[str, int] = field(default_factory=dict)
+    movements: list[CashMovement] = field(default_factory=list)
+    settlements: list[Settlement] = field(default_factory=list)
+
+    def get_cash_movements(self) -> tuple[CashMovement, ...]:
+        """Return every payday the venue has reported."""
+        return tuple(self.movements)
+
+    def get_settlements(self) -> tuple[Settlement, ...]:
+        """Return every settlement that closed a holding."""
+        return tuple(self.settlements)
 
     def get_fills(self, since: datetime) -> tuple[Fill, ...]:
         """Return every executed fill strictly after ``since``."""
@@ -555,3 +565,81 @@ def test_booking_arrivals_and_fills_leaves_the_chain_verifiable(
     LedgerFillBookkeeper(store, venue, component=_COMPONENT).book_new()
 
     store.verify_chain()
+
+
+# --- Paydays and settlements (issue #662) -----------------------------------
+
+
+def _payday(movement_id: str = "payday-1") -> CashMovement:
+    """Build one $100 payday."""
+    return CashMovement(
+        id=movement_id,
+        kind="deposit",
+        amount=MoneyMicros(100_000_000),
+        ts=datetime(2024, 6, 1, 12, tzinfo=UTC),
+    )
+
+
+def _settled(settlement_id: str = "settled-1", *, closed: int = 100) -> Settlement:
+    """Build one settlement that pays a dollar and closes ``closed`` centis."""
+    return Settlement(
+        id=settlement_id,
+        ticker=_TICKER,
+        result="yes",
+        payout=MoneyMicros(1_000_000),
+        closed=ContractCentis(closed),
+        ts=datetime(2024, 6, 1, 13, tzinfo=UTC),
+    )
+
+
+def test_a_payday_and_a_settlement_are_each_booked_once(
+    store: SqliteLedgerStore,
+) -> None:
+    """Asking the venue again never books the same money twice."""
+    venue = _StubVenue(movements=[_payday()], settlements=[_settled()])
+    bookkeeper = LedgerFillBookkeeper(store, venue, component=_COMPONENT)
+
+    assert bookkeeper.book_new() == 2
+    assert bookkeeper.book_new() == 0
+
+    venue.movements.append(_payday("payday-2"))
+    assert bookkeeper.book_new() == 1
+    kinds = [record.event_type for record in store.read_all()]
+    assert kinds == [
+        "CashMovementAccounted",
+        "SettlementAccounted",
+        "CashMovementAccounted",
+    ]
+
+
+@pytest.mark.parametrize(("closed", "delta"), [(100, -100), (-40, 40)])
+def test_a_settlement_books_the_opposite_of_what_was_held(
+    store: SqliteLedgerStore, closed: int, delta: int
+) -> None:
+    """Closing a holding brings that market's position back to zero."""
+    venue = _StubVenue(settlements=[_settled(closed=closed)])
+    LedgerFillBookkeeper(store, venue, component=_COMPONENT).book_new()
+
+    (entry,) = events_from_records(store.read_all())
+    assert entry.payload["position_delta_centis"] == delta
+    assert entry.payload["cash_delta_micros"] == 1_000_000
+
+
+def test_the_feed_hands_over_paydays_and_settlements_in_chain_order(
+    store: SqliteLedgerStore,
+) -> None:
+    """The kernel sees every kind of entry, in the order it was written."""
+    feed = LedgerFillAccountingFeed(store, component=_COMPONENT, after_sequence=0)
+    venue = _StubVenue(
+        fills=[_fill("paper-fill-1")],
+        movements=[_payday()],
+        settlements=[_settled()],
+    )
+    LedgerFillBookkeeper(store, venue, component=_COMPONENT).book_new()
+
+    assert [event.event_type for event in feed.drain()] == [
+        "CashMovementAccounted",
+        "FillAccounted",
+        "SettlementAccounted",
+    ]
+    assert feed.drain() == ()

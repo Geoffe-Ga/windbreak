@@ -178,6 +178,7 @@ from windbreak.riskkernel.tokens import TokenIssuer
 from windbreak.riskkernel.verification import (
     LedgerExpectationSource,
     ReadOnlyVerifier,
+    VerificationOutcome,
     VerificationTolerances,
 )
 from windbreak.scheduler.eligibility import (
@@ -2342,6 +2343,8 @@ class PaperTickDeps:
             mode on the tick heartbeat. Held separately from ``approval``
             precisely because ``approval`` is swappable: a test that doubles
             the seam still ticks the real kernel's verification.
+        reservations: The money set aside for approved orders, which
+            :func:`_release_spent_reservations` lets go of.
         verification_key: The ephemeral per-process signing key the kernel mints
             and the gateway verifies under (SPEC S10.6 symmetric tokens).
         transport: The offline LLM transport the forecast vote stage would use.
@@ -2401,6 +2404,7 @@ class PaperTickDeps:
     reconciler: Reconciler
     approval: ApprovalSeam
     kernel: RiskKernel
+    reservations: ReservationLedger
     verification_key: bytes
     transport: LlmTransport
     research_tools: ResearchTools
@@ -2764,8 +2768,8 @@ LedgerExpectationSource` folds the replayed history *once, here at startup*
     This is not the issue #352 tautology returning. A booked entry is frozen at
     execution and describes one discrete movement; the observation is the
     venue's live *aggregate*. A venue that moves by anything the books cannot
-    explain -- an unbooked fill, a settlement, a retired resting order -- still
-    diverges and still halts. Only the explained part is absorbed. Re-reading
+    explain -- an unbooked fill, an unbooked payday, a retired resting order --
+    still diverges and still halts. Only the explained part is absorbed. Re-reading
     the expectation off the same connector each cycle, by contrast, would make
     all three dimensions structurally incapable of failing.
 
@@ -2930,7 +2934,7 @@ def _build_approval(
     clock: Callable[[], int],
     dispatcher: AlertDispatcher,
     directive_sink: DirectiveSink,
-) -> tuple[KernelApproval, RiskKernel]:
+) -> tuple[KernelApproval, RiskKernel, ReservationLedger]:
     """Wire the real kernel + approval pipeline into a `KernelApproval` seam.
 
     The kernel tracks PAPER mode (so its ledgered evaluation stamps PAPER) and
@@ -2966,8 +2970,10 @@ def _build_approval(
             :func:`_build_kill_integration`.
 
     Returns:
-        The composed :class:`KernelApproval` seam and the kernel inside it, so
-        the tick can drive that kernel's verification cycle and read its mode.
+        The composed :class:`KernelApproval` seam, the kernel inside it, so the
+        tick can drive that kernel's verification cycle and read its mode, and
+        the reservation ledger behind both, so the tick can let go of money the
+        account has already spent.
     """
     writer = _SqliteKernelLedgerWriter(store)
     mode_machine = ModeStateMachine(
@@ -2995,7 +3001,7 @@ def _build_approval(
     )
     issuer = TokenIssuer.from_key_material(key)
     pipeline = ApprovalPipeline(ledger, issuer, config_hash=config_hash(config))
-    return KernelApproval(kernel, pipeline), kernel
+    return KernelApproval(kernel, pipeline), kernel, ledger
 
 
 def _build_gateway(
@@ -3323,7 +3329,7 @@ def build_paper_deps(
     # bookkeeper is built before the verifier so no execution can slip between
     # the baseline capture and the first booking (issue #365).
     fill_bookkeeper = LedgerFillBookkeeper(store, exchange, component=_COMPONENT)
-    approval, kernel = _build_approval(
+    approval, kernel, reservations = _build_approval(
         store,
         config,
         key,
@@ -3361,6 +3367,7 @@ def build_paper_deps(
         reconciler=reconciler,
         approval=approval,
         kernel=kernel,
+        reservations=reservations,
         verification_key=key,
         transport=transport,
         research_tools=resolved_research_tools,
@@ -4335,6 +4342,19 @@ def _kill_stage(deps: PaperTickDeps) -> None:
     deps.kernel.poll_kill_triggers()
 
 
+def _account_stage(deps: PaperTickDeps) -> None:
+    """Let any payday and any settled bet reach the account (issue #662).
+
+    Runs before the screen, so a market that has settled is off the list and its
+    winnings can be bet on this same tick. The verification stage then books
+    whatever arrived before it compares the books with the account.
+
+    Args:
+        deps: The tick's dependency bundle.
+    """
+    deps.exchange.catch_up()
+
+
 def _verification_stage(deps: PaperTickDeps) -> None:
     """Run one read-only verification cycle, HALTing the kernel on a breach.
 
@@ -4379,6 +4399,27 @@ def _verification_stage(deps: PaperTickDeps) -> None:
     """
     deps.fill_bookkeeper.book_new()
     deps.kernel.run_verification_cycle()
+    _release_spent_reservations(deps)
+
+
+def _release_spent_reservations(deps: PaperTickDeps) -> None:
+    """Let go of money set aside for orders the account has since paid for.
+
+    An approval sets an order's cost aside, because the balance the checks read
+    is older than the order. An order is placed or refused before its tick ends,
+    so once a later cycle has read the account and found the books match, that
+    cost is already out of the balance. Holding it any longer counts it twice,
+    and the next bet is refused for money that isn't at risk.
+
+    Nothing is let go when the books didn't match.
+
+    Args:
+        deps: The tick's dependency bundle.
+    """
+    snapshot = deps.kernel.latest_verification
+    if snapshot is None or snapshot.outcome is VerificationOutcome.BREACH:
+        return
+    deps.reservations.release_all_active(reason="the verified balance shows it")
 
 
 @dataclass(frozen=True, slots=True)
@@ -4709,6 +4750,7 @@ def run_single_tick(deps: PaperTickDeps, *, beat: int) -> TickOutcome:
     now_epoch_s = deps.clock()
     created_at = datetime.fromtimestamp(now_epoch_s, UTC)
     _kill_stage(deps)
+    _account_stage(deps)
     candidates = _screen_stage(deps)
     heartbeat_epoch_s = _heartbeat_stage(deps, now_epoch_s)
     _verification_stage(deps)

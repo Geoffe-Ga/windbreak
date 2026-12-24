@@ -62,10 +62,12 @@ from windbreak.connector.semantics import (
     UnsettledProceeds,
 )
 from windbreak.ledger.events import (
+    CashMovementAccounted,
     ConfigLoaded,
     Event,
     FillAccounted,
     RestingOrderAccounted,
+    SettlementAccounted,
 )
 from windbreak.numeric.types import ContractCentis, MoneyMicros, PricePips
 from windbreak.riskkernel.process import InMemoryKernelLedgerWriter
@@ -1205,3 +1207,68 @@ def test_a_zero_quantity_startup_capture_releases_nothing_and_does_not_raise() -
 
     assert expectations.expected_available_cash == MoneyMicros(98_000_000)
     assert expectations.expected_open_order_ids == frozenset()
+
+
+# --- Paydays and settlements (issue #662) -----------------------------------
+
+
+def _payday() -> CashMovementAccounted:
+    """Build one booked $100 payday."""
+    return CashMovementAccounted(
+        component="scheduler",
+        movement_id="payday-1",
+        kind="deposit",
+        cash_delta_micros=100_000_000,
+    )
+
+
+def test_a_booked_payday_moves_only_the_expected_cash() -> None:
+    """The balance is expected to be a payday higher, and nothing else moves."""
+    venue = _MutableVenue(MoneyMicros(0))
+    source = LedgerExpectationSource(
+        (), venue, fill_accounting=_StubFeed(batches=[(_payday(),)])
+    )
+
+    expected = source.get_expectations()
+
+    assert expected.expected_available_cash == MoneyMicros(100_000_000)
+    assert expected.expected_positions == {}
+    assert expected.expected_open_order_ids == frozenset()
+
+
+def test_a_booked_settlement_pays_and_flattens_the_holding() -> None:
+    """A win is expected in cash, and the position is expected to be gone."""
+    venue = _MutableVenue(MoneyMicros(5_000_000), positions=_held(200))
+    settled = SettlementAccounted(
+        component="scheduler",
+        settlement_id="settled-1",
+        ticker=_TICKER,
+        result="yes",
+        cash_delta_micros=2_000_000,
+        position_delta_centis=-200,
+    )
+    source = LedgerExpectationSource(
+        (), venue, fill_accounting=_StubFeed(batches=[(settled,)])
+    )
+
+    expected = source.get_expectations()
+
+    assert expected.expected_available_cash == MoneyMicros(7_000_000)
+    assert expected.expected_positions == {_TICKER: ContractCentis(0)}
+
+
+def test_a_payday_with_no_readable_amount_is_a_gap() -> None:
+    """An entry that can't be read stops the books rather than being skipped."""
+    venue = _MutableVenue(MoneyMicros(0))
+    unreadable = Event(
+        event_type="CashMovementAccounted",
+        component="scheduler",
+        payload_schema_version=1,
+        payload={"movement_id": "payday-0", "cash_delta_micros": "lots"},
+    )
+    source = LedgerExpectationSource(
+        (), venue, fill_accounting=_StubFeed(batches=[(unreadable,), (_payday(),)])
+    )
+
+    assert source.get_expectations().expected_available_cash == MoneyMicros(0)
+    assert source.get_expectations().expected_available_cash == MoneyMicros(0)
