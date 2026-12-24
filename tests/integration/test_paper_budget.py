@@ -327,6 +327,7 @@ def test_forecast_stage_passes_the_deps_budget_to_run_pipeline(
     deps.store.verify_chain()
 
 
+@pytest.mark.usefixtures("forecast_every_beat")
 def test_ticking_past_the_per_day_ceiling_halts_research_and_ledgers_the_overrun(
     books_dir: Path,
     cassette_path: Path,
@@ -379,6 +380,7 @@ def test_ticking_past_the_per_day_ceiling_halts_research_and_ledgers_the_overrun
     deps.store.verify_chain()
 
 
+@pytest.mark.usefixtures("forecast_every_beat")
 def test_per_day_spend_accumulates_across_ticks_and_only_resets_at_utc_midnight(
     books_dir: Path,
     cassette_path: Path,
@@ -510,6 +512,8 @@ def test_unexhausted_budget_leaves_the_tick_ledger_payloads_byte_identical(
         # record.
         "ResearchSpendRecorded",
         "ForecastCreated",
+        # Issue #658: the whole forecast, so a restarted loop can go on using it.
+        "ForecastRecorded",
         "SelectorDecisionRecorded",
         "ExchangeStatusObserved",
         "ModeHeartbeat",
@@ -635,6 +639,7 @@ def test_a_negative_ceiling_aborts_composition_rather_than_running_unbudgeted(
         )
 
 
+@pytest.mark.usefixtures("forecast_every_beat")
 def test_at_the_months_limit_forecasts_stop_and_the_loop_keeps_beating(
     books_dir: Path,
     cassette_path: Path,

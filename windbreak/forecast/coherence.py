@@ -9,17 +9,29 @@ inclusive tolerance band around the member target -- is additionally flagged
 and barred from live eligibility, on every result including the residual
 bucket. Every quantity is a bare parts-per-million integer (SPEC S6.3), so no
 float ever enters the probability path guarded by ``scripts/lint_no_floats.py``.
+
+The loop uses :func:`compare_outcomes` (issue #654), which only compares: each
+number stays as the AI gave it, so it can be scored against what happened.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Final
 
-from windbreak.forecast.records import _require_non_empty, _require_ppm
+from windbreak.forecast.records import (
+    COHERENCE_ADDS_UP,
+    COHERENCE_NOT_APPLICABLE,
+    COHERENCE_NOT_COMPARED,
+    COHERENCE_OFF,
+    _require_non_empty,
+    _require_ppm,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+
+    from windbreak.forecast.records import ForecastRecord
 
 #: The reserved outcome key for the residual "other" probability bucket, chosen
 #: to be human-unlikely so a real outcome key never silently collides with it.
@@ -27,6 +39,10 @@ OTHER_BUCKET_KEY = "__other__"
 
 #: One full probability (1.0) in ppm: the grand-total apportionment target.
 _PPM_SCALE = 1_000_000
+
+#: How far from 100% a set may be, in ppm. Each number carries its own error, so
+#: a set of honest ones rarely lands on it.
+SET_TOLERANCE_PPM: Final = 100_000
 
 
 def _require_non_negative_int(value: object, field_name: str) -> None:
@@ -265,3 +281,61 @@ def forecast_group(
             )
         )
     return tuple(results)
+
+
+@dataclass(frozen=True, slots=True)
+class SetComparison:
+    """What a set of outcomes, of which only one can happen, adds up to.
+
+    Attributes:
+        check: One of the ``COHERENCE_*`` codes.
+        sum_ppm: What the forecasts there are add up to, in ppm, or ``None`` when
+            there is no set.
+    """
+
+    check: str
+    sum_ppm: int | None
+
+    def stamp(self, forecast: ForecastRecord) -> ForecastRecord:
+        """Return ``forecast`` with this result on it.
+
+        A set that doesn't add up says at least one of its numbers is wrong, not
+        which, so none of them may back a bet.
+
+        Args:
+            forecast: A forecast for one of the outcomes.
+
+        Returns:
+            The stamped forecast.
+        """
+        off = self.check == COHERENCE_OFF
+        return replace(
+            forecast,
+            coherence_check=self.check,
+            coherence_group_sum_ppm=self.sum_ppm,
+            coherence_flag=off,
+            eligible_for_live=forecast.eligible_for_live and not off,
+        )
+
+
+def compare_outcomes(forecasts_ppm: Mapping[str, int | None]) -> SetComparison:
+    """Add up the forecasts for a set of outcomes of which only one can happen.
+
+    Args:
+        forecasts_ppm: The AI's own number for every outcome the exchange lists,
+            in ppm, or ``None`` where there is no forecast.
+
+    Returns:
+        What the set adds up to, and whether that is about 100%.
+    """
+    if len(forecasts_ppm) < 2:
+        return SetComparison(COHERENCE_NOT_APPLICABLE, None)
+    known = [ppm for ppm in forecasts_ppm.values() if ppm is not None]
+    total = sum(known)
+    if total > _PPM_SCALE + SET_TOLERANCE_PPM:
+        return SetComparison(COHERENCE_OFF, total)
+    if len(known) < len(forecasts_ppm):
+        return SetComparison(COHERENCE_NOT_COMPARED, total)
+    if total < _PPM_SCALE - SET_TOLERANCE_PPM:
+        return SetComparison(COHERENCE_OFF, total)
+    return SetComparison(COHERENCE_ADDS_UP, total)

@@ -805,7 +805,7 @@ def test_select_emits_the_pinned_sizing_reason_alongside_the_sized_intent() -> N
         "pass:quote_snapshot_fresh",
         "pass:forecast_fresh",
         "pass:fee_model_current",
-        "pass:market_coherent",
+        "not_applicable:market_coherent",
         "pass:citation_support",
         "pass:jurisdiction_eligible",
         "pass:category_eligible",

@@ -856,6 +856,7 @@ def test_a_pending_kill_pre_empts_the_same_beats_verification_halt(
     ]
 
 
+@pytest.mark.usefixtures("forecast_every_beat")
 def test_a_paper_loop_with_no_kill_file_keeps_trading(
     books_dir: Path,
     captured_deps: list[PaperTickDeps],
@@ -1166,6 +1167,7 @@ def test_a_rearmed_loops_paper_beat_is_unchanged_and_its_paused_beat_is_not(
     assert rearmed[2].event_types != rearmed[0].event_types
 
 
+@pytest.mark.usefixtures("forecast_every_beat")
 def test_paused_beats_leave_the_utc_days_research_ceiling_for_the_next_run(
     books_dir: Path,
     captured_deps: list[PaperTickDeps],

@@ -182,7 +182,7 @@ EXIT_TIMEOUT_SECONDS = 60.0
 CAPPED_DAY_MICROS = 90_000
 
 #: One refused beat per beat of the phase that opens on a spent day.
-CAPPED_PHASE_TWO_HALTS = 2
+CAPPED_PHASE_HALTS = 2
 
 #: A per-UTC-day ceiling no bounded run in this module can reach, used by the
 #: tests that assert nothing about spend. Without it they would be coupled to a
@@ -238,9 +238,8 @@ FRESH_LEDGER_VETO_REASONS = ["daily loss limit reached"]
 
 #: How many of the seven beats
 #: :func:`test_a_kill_survives_a_restart_that_lost_its_state_directory` runs are
-#: in a mode that may research, and therefore how many forecasts that run may
-#: buy: two before the kill and two after the restart. The three in between --
-#: two ``KILLED`` and one ``PAUSED`` -- buy nothing since issue #526. The test
+#: in a mode that may research: two before the kill and two after the restart. The
+#: three in between are two ``KILLED`` and one ``PAUSED`` (issue #526). The test
 #: derives the same figure from its own ledger and compares the two, so this
 #: constant cannot drift away from the sequence it describes.
 PAPER_BEATS_IN_THIS_RUN = 4
@@ -772,17 +771,17 @@ def test_a_restart_on_the_same_ledger_resumes_instead_of_starting_over(
 def test_the_daily_research_ceiling_binds_across_a_restart(run_root: RunRoot) -> None:
     """The day's AI spend is the *day's*, not the process's (#442, #483).
 
-    Issue #473's item 2, in exact micros, over three processes sharing one
-    ledger. A demonstration run replays everything and so costs nothing (issue
-    #657), which is why the money is spent by the second process: another
-    windbreak command that asked a real model, exactly as ``windbreak forecast``
-    does while a loop is stopped.
+    Issue #473's item 2, in exact micros, over processes sharing one ledger. A
+    demonstration run replays everything and so costs nothing (issue #657), which
+    is why the money is spent by another windbreak command that asked a real model,
+    exactly as ``windbreak forecast`` does while a loop is stopped.
 
-    * phase one is under the ceiling and forecasts;
-    * the whole day's ceiling is then spent on the same ledger;
-    * phase two, a new process, is refused on every beat;
-    * phase three, whose only difference is a ceiling one micro higher,
-      forecasts again -- so it was the ledgered spend that refused phase two.
+    * the whole day's ceiling is spent on the ledger;
+    * phase one, a new process, is refused on every beat;
+    * phase two, whose only difference is a ceiling one micro higher, forecasts
+      -- so it was the ledgered spend that refused phase one;
+    * phase three, a restart of phase two, buys nothing: the market isn't due
+      again until tomorrow (issue #658).
 
     The halts are asserted as whole payloads rather than as a count, because the
     interesting claim is *which* ceiling refused and what it thought had been
@@ -795,17 +794,20 @@ def test_the_daily_research_ceiling_binds_across_a_restart(run_root: RunRoot) ->
     config = _prepared_run(run_root, alerts=False)
     cap = str(CAPPED_DAY_MICROS)
 
-    _phase(run_root, config, beats=ONE_BEAT, per_day_micros=cap)
-    after_phase_one = ledger_payloads(run_root.ledger_path, FORECAST_CREATED_EVENT)
+    raised = str(CAPPED_DAY_MICROS + 1)
+
     today = _spend_today(run_root.ledger_path, CAPPED_DAY_MICROS)
     _phase(run_root, config, beats=TWO_BEATS, per_day_micros=cap)
+    after_phase_one = ledger_payloads(run_root.ledger_path, FORECAST_CREATED_EVENT)
+    _phase(run_root, config, beats=ONE_BEAT, per_day_micros=raised)
     after_phase_two = ledger_payloads(run_root.ledger_path, FORECAST_CREATED_EVENT)
-    _phase(run_root, config, beats=ONE_BEAT, per_day_micros=str(CAPPED_DAY_MICROS + 1))
+    _phase(run_root, config, beats=ONE_BEAT, per_day_micros=raised)
+    after_phase_three = ledger_payloads(run_root.ledger_path, FORECAST_CREATED_EVENT)
 
     verify_ledger_chain(run_root.ledger_path)
-    assert len(after_phase_one) == 1
-    assert after_phase_two == after_phase_one
-    assert len(ledger_payloads(run_root.ledger_path, FORECAST_CREATED_EVENT)) == 2
+    assert after_phase_one == []
+    assert len(after_phase_two) == 1
+    assert after_phase_three == after_phase_two
     halts = ledger_payloads(run_root.ledger_path, RESEARCH_HALTED_EVENT)
     assert (
         halts
@@ -818,7 +820,7 @@ def test_the_daily_research_ceiling_binds_across_a_restart(run_root: RunRoot) ->
                 "utc_day": today,
             }
         ]
-        * CAPPED_PHASE_TWO_HALTS
+        * CAPPED_PHASE_HALTS
     )
 
 
@@ -1043,11 +1045,11 @@ def test_a_kill_survives_a_restart_that_lost_its_state_directory(
     book a charge against the durable per-UTC-day ceiling, and only then veto the intent
     it had paid for on ``mode PAUSED may not trade``. So the assertion that used to read
     "the paused beat leaves a veto row" now reads "the paused beat leaves **no** veto
-    row and **no** spend row", and the spend rows are counted across the whole run: one
-    per ``PAPER`` beat, none for any other mode. Each is for zero micros, because this
-    run replays everything (issue #657). Those two figures -- four charges here, five
-    before the fix -- are the whole difference, which is why they are counted rather
-    than bounded.
+    row and **no** spend row", and the spend rows are counted across the whole run.
+    There is one, for zero micros, because this run replays everything (issue #657):
+    the first beat's forecast stands for the rest of the run, restarts included (issue
+    #658). ``test_paper_kill_switch.py`` pins that a paused beat that was due a
+    forecast buys none.
 
     Both directions are load-bearing. A paused beat that bought nothing would
     also be produced by a loop that had stopped beating altogether, so the mode
@@ -1099,6 +1101,6 @@ def test_a_kill_survives_a_restart_that_lost_its_state_directory(
     paper_beats = [mode for _, mode in _modes(run_root.ledger_path)].count(MODE_PAPER)
     spends = ledger_payloads(run_root.ledger_path, RESEARCH_SPEND_EVENT)
     assert paper_beats == PAPER_BEATS_IN_THIS_RUN
-    assert [int(spend["cost_micros"]) for spend in spends] == [0] * paper_beats
+    assert [int(spend["cost_micros"]) for spend in spends] == [0]
     assert ledger_payloads(run_root.ledger_path, RESEARCH_HALTED_EVENT) == []
     verify_ledger_chain(run_root.ledger_path)

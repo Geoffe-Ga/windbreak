@@ -412,6 +412,7 @@ def test_the_swept_drifts_straddle_the_shipped_quote_ttl() -> None:
 
 
 @pytest.mark.parametrize("drift_s", sorted(VETO_REASONS_BY_DRIFT))
+@pytest.mark.usefixtures("forecast_every_beat")
 def test_the_quote_veto_fires_only_past_the_ttl_under_a_drifting_clock(
     tmp_path: Path, drift_s: int
 ) -> None:
@@ -486,6 +487,7 @@ def test_no_drift_fills_through_the_same_slow_vote_harness(tmp_path: Path) -> No
     deps.store.verify_chain()
 
 
+@pytest.mark.usefixtures("forecast_every_beat")
 def test_a_drift_past_every_ttl_ages_out_the_forecast_and_the_heartbeat(
     tmp_path: Path,
 ) -> None:
@@ -537,6 +539,7 @@ def test_a_drift_past_every_ttl_ages_out_the_forecast_and_the_heartbeat(
     deps.store.verify_chain()
 
 
+@pytest.mark.usefixtures("forecast_every_beat")
 def test_the_stale_quote_is_the_one_this_tick_was_priced_against(
     tmp_path: Path,
 ) -> None:

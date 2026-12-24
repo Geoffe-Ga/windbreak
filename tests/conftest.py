@@ -34,6 +34,7 @@ import pytest
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+    from datetime import datetime
 
 
 @contextmanager
@@ -152,3 +153,21 @@ def local_timezone_utc_plus_5() -> Iterator[None]:
     """
     with pinned_local_timezone("XXX-5"):
         yield
+
+
+@pytest.fixture
+def forecast_every_beat(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Put a loop back on one forecast a beat, for tests about something else.
+
+    The loop forecasts a market about once a day (issue #658). Tests of what one
+    forecast costs, or how old it may get, need the next one on the next beat.
+    ``tests/scheduler/test_timetable.py`` covers the timetable itself.
+    """
+    from windbreak.scheduler.timetable import DUE_SCHEDULE, Timetable
+
+    def always(self: Timetable, ticker: str, price_pips: int, *, at: datetime) -> str:
+        """Say the market is due."""
+        del self, ticker, price_pips, at
+        return DUE_SCHEDULE
+
+    monkeypatch.setattr(Timetable, "due", always)

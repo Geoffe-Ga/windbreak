@@ -88,7 +88,7 @@ import logging
 import secrets
 import time
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal, Protocol, cast
 
@@ -229,11 +229,18 @@ from windbreak.scheduler.provider_wiring import (
     replay_corpus_source,
 )
 from windbreak.scheduler.research_budget import build_research_budget
+from windbreak.scheduler.rivals import compare_rivals
 from windbreak.scheduler.savings_plan import SavingsPlan, money_outside_the_pocket
 from windbreak.scheduler.screening import (
     ScreenLedgerWriter,
     require_candidate_bound,
     screen_universe,
+)
+from windbreak.scheduler.timetable import (
+    DUE_PRICE_MOVE,
+    ForecastPutOff,
+    ForecastRecorded,
+    Timetable,
 )
 from windbreak.scheduler.weekly_data import weekly_report_body
 from windbreak.screener import Screener
@@ -2262,6 +2269,8 @@ class PaperTickDeps:
             deserves full research (SPEC S8.4), or ``None`` when no paid model
             answers this run. A replay costs nothing, so there is nothing for a
             first look to save.
+        timetable: When each market was last forecast, and what came of it (issue
+            #658). Mutable like ``budget``, and one per process.
     """
 
     config: WindbreakConfig
@@ -2288,6 +2297,7 @@ class PaperTickDeps:
     provider_factory: ProviderFactory
     savings: SavingsPlan
     first_look: FirstLookFactory | None
+    timetable: Timetable
 
 
 def _default_clock() -> int:
@@ -3276,6 +3286,12 @@ def build_paper_deps(
         provider_factory=build_provider_factory(config, live=live),
         savings=SavingsPlan(config.savings, store, exchange, component=_COMPONENT),
         first_look=build_first_look(config) if live else None,
+        timetable=Timetable.from_ledger(
+            config.forecast.refresh,
+            store,
+            stands_for=timedelta(seconds=_DEFAULT_FORECAST_TTL_SECONDS),
+            at=datetime.fromtimestamp(resolved_clock(), UTC),
+        ),
     )
 
 
@@ -3299,7 +3315,7 @@ class TickOutcome:
             ticker order the walk would take them in. This is the *screened-in
             set*, not a record of what ran: a budget halt stops the walk, so
             markets after the halting one appear here having never reached
-            :func:`_run_candidate` at all. Empty when the whole universe
+            :func:`_forecast_batch` at all. Empty when the whole universe
             screened out, which is a tick that correctly forecast nothing.
         forecast_ids: One forecast id per market this tick actually forecast, in
             processing order. Shorter than ``candidate_tickers`` exactly when
@@ -3402,7 +3418,11 @@ def _baseline_pips(order_book: OrderBookSnapshot) -> int:
 
 
 def _forecast_stage(
-    deps: PaperTickDeps, candidate: MarketCandidate, created_at: datetime
+    deps: PaperTickDeps,
+    candidate: MarketCandidate,
+    created_at: datetime,
+    *,
+    price_moved: bool = False,
 ) -> ForecastRecord | None:
     """Run the forecast pipeline and ledger the forecast event.
 
@@ -3450,6 +3470,8 @@ def _forecast_stage(
         candidate: The screened market being forecast, carrying the book the
             baseline is struck against.
         created_at: The injected creation instant, for determinism.
+        price_moved: Whether a large price move asked for this one. Then full
+            research follows whatever the first look says (SPEC S8.4).
 
     Returns:
         The produced forecast record, or ``None`` when the first look ruled full
@@ -3516,6 +3538,7 @@ def _forecast_stage(
             created_at=created_at,
             budget=deps.budget,
             triage_threshold_ppm=deps.config.forecast.triage_threshold_ppm,
+            refresh_triggered=price_moved,
         )
     if forecast is None:
         return None
@@ -4567,42 +4590,233 @@ class _UniverseOutcome:
     research_halted: bool
 
 
-def _run_candidate(
-    deps: PaperTickDeps,
-    candidate: MarketCandidate,
-    created_at: datetime,
-    heartbeat_epoch_s: int,
-) -> tuple[str, int, int] | None:
-    """Run one screened market through snapshot, forecast, label, select, approve.
+@dataclass(frozen=True, slots=True)
+class _ForecastBatch:
+    """What there is to decide on in one batch of markets.
 
-    Narrows the optional forecast in one place so the select and approve stages
-    keep their non-optional contracts. That narrowing is why a market with no
-    forecast needs no fail-closed forecast stamp of its own (issue #380): it
-    never reaches an approval at all, which is strictly stronger than vetoing
-    one.
+    Attributes:
+        made_ids: The id of each forecast made this beat, in processing order.
+        standing: Each market with a forecast young enough to bet on, whether made
+            this beat or an earlier one.
+        halted: Whether a budget ceiling stopped the batch early.
+    """
+
+    made_ids: tuple[str, ...]
+    standing: tuple[tuple[MarketCandidate, ForecastRecord], ...]
+    halted: bool
+
+
+def _rival_batches(
+    candidates: tuple[MarketCandidate, ...],
+) -> tuple[tuple[MarketCandidate, ...], ...]:
+    """Put markets of which only one can happen into one batch (issue #654).
+
+    Args:
+        candidates: The screened markets, in processing order.
+
+    Returns:
+        The batches, in the order of their first market. A market the exchange
+        puts in no set is a batch of its own.
+    """
+    batches: dict[str, list[MarketCandidate]] = {}
+    for candidate in candidates:
+        group_id = candidate.market.mutually_exclusive_group_id
+        key = f"market:{candidate.ticker}" if group_id is None else f"set:{group_id}"
+        batches.setdefault(key, []).append(candidate)
+    return tuple(tuple(batch) for batch in batches.values())
+
+
+def _due_now(
+    deps: PaperTickDeps, candidate: MarketCandidate, at: datetime
+) -> str | None:
+    """Say why a market is forecast this beat, or that it isn't (issue #658).
+
+    A forecast that is due waits once the day has spent its share of the month's AI
+    money, and a ``ForecastPutOff`` row says so. When the whole month is spent there
+    is no tomorrow to wait for: it goes on to the budget, which stops it and says so.
 
     Args:
         deps: The tick's dependency bundle.
-        candidate: The screened market to run.
+        candidate: The market.
+        at: The injected creation instant, for determinism.
+
+    Returns:
+        Why it is due, or ``None``.
+    """
+    because = deps.timetable.due(
+        candidate.ticker, _baseline_pips(candidate.order_book), at=at
+    )
+    if because is None:
+        return None
+    spent = deps.budget.day_spent_micros(at=at)
+    share = deps.budget.share_of_today_micros(at=at)
+    if spent < share or not deps.budget.month_has_room(at=at):
+        return because
+    if deps.timetable.first_put_off_today(candidate.ticker, at=at):
+        deps.store.append(
+            ForecastPutOff(
+                component=_COMPONENT,
+                market_ticker=ledger_safe_ticker(candidate.ticker),
+                due_because=because,
+                spent_today_micros=spent,
+                share_micros=share,
+            )
+        )
+    return None
+
+
+def _forecast_due(
+    deps: PaperTickDeps, candidate: MarketCandidate, created_at: datetime
+) -> str | None:
+    """Forecast one market if it is due, and note that it was looked at.
+
+    A market refused for its own hostile text was never put to the AI, and neither
+    was one the day or month had no money for, so neither counts as a look. One
+    that cost more than a forecast may does: the money is spent.
+
+    Args:
+        deps: The tick's dependency bundle.
+        candidate: The market.
+        created_at: The injected creation instant, for determinism.
+
+    Returns:
+        The id of the forecast made, or ``None`` when none was.
+
+    Raises:
+        MonthlyBudgetExhaustedError: If the month has no room for a forecast.
+        DailyBudgetExhaustedError: If the day's budget is exhausted.
+        PerForecastBudgetExceededError: If this forecast cost more than one may.
+    """
+    because = _due_now(deps, candidate, created_at)
+    if because is None:
+        return None
+    price_pips = _baseline_pips(candidate.order_book)
+    try:
+        forecast = _forecast_stage(
+            deps, candidate, created_at, price_moved=because == DUE_PRICE_MOVE
+        )
+    except ProviderMarketMetadataRejectedError:
+        return None
+    except PerForecastBudgetExceededError:
+        deps.timetable.looked(candidate.ticker, price_pips, None, at=created_at)
+        raise
+    deps.timetable.looked(candidate.ticker, price_pips, forecast, at=created_at)
+    return None if forecast is None else forecast.forecast_id
+
+
+def _standing_forecasts(
+    deps: PaperTickDeps, batch: tuple[MarketCandidate, ...], at: datetime
+) -> tuple[tuple[MarketCandidate, ForecastRecord], ...]:
+    """Pair each market in a batch with its forecast, if one still stands.
+
+    Args:
+        deps: The tick's dependency bundle.
+        batch: The markets.
+        at: The injected creation instant, for determinism.
+
+    Returns:
+        The markets whose forecast is still worth betting on.
+    """
+    found = (
+        (
+            candidate,
+            deps.timetable.standing(
+                candidate.ticker, _baseline_pips(candidate.order_book), at=at
+            ),
+        )
+        for candidate in batch
+    )
+    return tuple((market, record) for market, record in found if record is not None)
+
+
+def _forecast_batch(
+    deps: PaperTickDeps, batch: tuple[MarketCandidate, ...], created_at: datetime
+) -> _ForecastBatch:
+    """Snapshot every market in a batch, and forecast the ones that are due.
+
+    A market with no forecast never reaches a decision at all, which is why it needs
+    no fail-closed stamp of its own (issue #380).
+
+    Args:
+        deps: The tick's dependency bundle.
+        batch: The markets, of which only one can happen when there are several.
+        created_at: The injected creation instant, for determinism.
+
+    Returns:
+        The forecasts that stand, each saying whether the set adds up (SPEC S8.7).
+    """
+    made_ids: list[str] = []
+    halted = False
+    for candidate in batch:
+        _snapshot_stage(deps, candidate)
+        try:
+            forecast_id = _forecast_due(deps, candidate, created_at)
+        except _BUDGET_HALTS:
+            halted = True
+            break
+        if forecast_id is not None:
+            made_ids.append(forecast_id)
+    if made_ids:
+        _compare_stage(deps, batch, created_at)
+    standing = _standing_forecasts(deps, batch, created_at)
+    if made_ids:
+        for _, forecast in standing:
+            deps.store.append(ForecastRecorded(component=_COMPONENT, record=forecast))
+    for candidate, forecast in standing:
+        if forecast.forecast_id in made_ids:
+            _label_stage(deps, candidate, forecast, created_at)
+    return _ForecastBatch(tuple(made_ids), standing, halted)
+
+
+def _compare_stage(
+    deps: PaperTickDeps, batch: tuple[MarketCandidate, ...], created_at: datetime
+) -> None:
+    """Compare a set's forecasts, and mark the ones that stand with the result.
+
+    Args:
+        deps: The tick's dependency bundle.
+        batch: The markets.
+        created_at: The injected creation instant, for determinism.
+    """
+    group_id = batch[0].market.mutually_exclusive_group_id
+    if group_id is None:
+        return
+    for forecast in compare_rivals(
+        deps.store,
+        [record for _, record in _standing_forecasts(deps, batch, created_at)],
+        group_id=group_id,
+        listed=deps.exchange.list_markets(),
+        at=created_at,
+    ):
+        deps.timetable.keep(forecast)
+
+
+def _decide_candidate(
+    deps: PaperTickDeps,
+    candidate: MarketCandidate,
+    forecast: ForecastRecord,
+    created_at: datetime,
+    heartbeat_epoch_s: int,
+) -> tuple[int, int]:
+    """Run one forecast market through select and approve, at this beat's price.
+
+    Args:
+        deps: The tick's dependency bundle.
+        candidate: The market.
+        forecast: Its forecast.
         created_at: The injected creation instant, for determinism.
         heartbeat_epoch_s: The instant an earlier stage observed the pipeline
             alive, threaded through to the approval context.
 
     Returns:
-        A ``(forecast_id, intent_count, filled_centis)`` triple, or ``None``
-        when the first look made no case for forecasting this market.
+        An ``(intent_count, filled_centis)`` pair.
     """
-    _snapshot_stage(deps, candidate)
-    forecast = _forecast_stage(deps, candidate, created_at)
-    if forecast is None:
-        return None
-    _label_stage(deps, candidate, forecast, created_at)
     exposure = read_candidate_exposure(deps, candidate)
     decision = _select_stage(deps, candidate, forecast, created_at, exposure)
     filled = _approve_stage(
         deps, candidate, decision, heartbeat_epoch_s, forecast, exposure
     )
-    return forecast.forecast_id, len(decision.intents), filled
+    return len(decision.intents), filled
 
 
 def _run_universe(
@@ -4635,6 +4849,9 @@ def _run_universe(
     A market the cheap first look **skipped**, or got no answer on, is likewise
     about that one market, so the walk continues past it too (issue #655).
 
+    Markets of which only one can happen are all forecast before any of them is
+    bet on, so a set that adds up to 140% is caught first (issue #654).
+
     Args:
         deps: The tick's dependency bundle.
         candidates: The screened markets, in processing order.
@@ -4649,20 +4866,18 @@ def _run_universe(
     intent_count = 0
     filled_centis = 0
     halted = False
-    for candidate in candidates:
-        try:
-            result = _run_candidate(deps, candidate, created_at, heartbeat_epoch_s)
-        except ProviderMarketMetadataRejectedError:
-            continue
-        except _BUDGET_HALTS:
+    for batch in _rival_batches(candidates):
+        forecast = _forecast_batch(deps, batch, created_at)
+        forecast_ids.extend(forecast.made_ids)
+        for candidate, record in forecast.standing:
+            intents, filled = _decide_candidate(
+                deps, candidate, record, created_at, heartbeat_epoch_s
+            )
+            intent_count += intents
+            filled_centis += filled
+        if forecast.halted:
             halted = True
             break
-        if result is None:
-            continue
-        forecast_id, intents, filled = result
-        forecast_ids.append(forecast_id)
-        intent_count += intents
-        filled_centis += filled
     return _UniverseOutcome(
         forecast_ids=tuple(forecast_ids),
         intent_count=intent_count,
@@ -4842,7 +5057,7 @@ def run_single_tick(deps: PaperTickDeps, *, beat: int) -> TickOutcome:
     auditing a halt reads this paragraph to know which rows to expect:
 
     * **The halting market** keeps its ``MarketSnapshotRecorded``.
-      :func:`_run_candidate` ledgers the snapshot before :func:`_forecast_stage`
+      :func:`_forecast_batch` ledgers the snapshot before :func:`_forecast_stage`
       can return ``None``, so the book it was about to research is on record.
       What it loses is ``ForecastCreated``, ``SelectorDecisionRecorded``, and
       the ``ExchangeStatusObserved`` the approval stage would have appended.
@@ -4905,7 +5120,7 @@ def run_single_tick(deps: PaperTickDeps, *, beat: int) -> TickOutcome:
     # Every research charge is levied inside `run_pipeline`, which the walk
     # reaches through `_forecast_stage`; `ResearchBudget.ensure_day_open` and
     # `charge_stage` are both downstream of this line. Moving the gate any
-    # later -- into `_run_universe`'s loop body, or into `_run_candidate` after
+    # later -- into `_run_universe`'s loop body, or into `_forecast_batch` after
     # the forecast -- would charge the day first and refuse afterwards, which
     # is the defect, not the fix. Gating *before* the screen would be wrong in
     # the other direction: the screen is free and its rows are the honest

@@ -114,6 +114,7 @@ def test_a_no_bet_is_the_mirror_image_of_a_yes_bet(
     assert runs[0][1][0] > 0
 
 
+@pytest.mark.usefixtures("forecast_every_beat")
 def test_a_change_of_mind_does_not_buy_the_other_side(tmp_path: Path) -> None:
     """The bet stands, the reason is on record, and the run goes on.
 

@@ -308,7 +308,7 @@ ALL_ENTRY_CONDITIONS_PASSING = [
     "pass:quote_snapshot_fresh",
     "pass:forecast_fresh",
     "pass:fee_model_current",
-    "pass:market_coherent",
+    "not_applicable:market_coherent",
     "pass:citation_support",
     "pass:jurisdiction_eligible",
     "pass:category_eligible",
@@ -1107,6 +1107,7 @@ def test_raising_the_cap_on_the_same_ledger_restores_the_intent(
     assert deps.config.forecast.budget.per_day_micros == DAY_CAP_MICROS
 
 
+@pytest.mark.usefixtures("forecast_every_beat")
 def test_the_day_shuts_itself_on_the_spend_the_first_beat_recorded(
     shipped_books: Path, tmp_path: Path, report_dir: Path
 ) -> None:
@@ -1119,7 +1120,8 @@ def test_the_day_shuts_itself_on_the_spend_the_first_beat_recorded(
     one forecast's charge and nothing is pre-seeded: beat 1 emits an intent and
     books :data:`RECORDED_RESEARCH_COST_MICROS`, and beat 2 -- same
     process, same config object, same books, same votes -- is halted by the
-    spend beat 1 recorded.
+    spend beat 1 recorded. Only the AI stops: beat 1's forecast is seconds old, so
+    beat 2 still bets on it (issue #658).
 
     The ceiling is read from the production constant rather than restated, so a
     charge that changed would move the ceiling with it and this would still be
@@ -1151,7 +1153,8 @@ def test_the_day_shuts_itself_on_the_spend_the_first_beat_recorded(
     spends = [data for event, data in rows if event == "ResearchSpendRecorded"]
     assert first.intent_count == 1
     assert first.research_halted is False
-    assert second.intent_count == 0
+    assert second.forecast_ids == ()
+    assert second.intent_count == 1
     assert second.research_halted is True
     assert entered.count("ForecastCreated") == 1
     assert entered.count("ResearchSpendRecorded") == 1

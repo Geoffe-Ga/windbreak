@@ -1357,6 +1357,22 @@ It defaults to `1000000` -- 100% of worst-case equity -- which preserves the
 previous ceiling rather than choosing a tighter appetite on your behalf. It is a
 live cap either way now that total exposure is fed real figures.
 
+## Outcomes that rule each other out
+
+Kalshi often lists one question as several markets, such as "a cut of 25", "a cut
+of 50" and "no change", and says only one can happen. Their forecasts should add
+up to about 100%. The loop checks that before it bets on any of them
+([SPEC §8.7](../plans/SPEC_v3.md)), and says what it found twice: in an
+`OutcomesCompared` row, and in front of `market_coherent` in the reasons of the
+`SelectorDecisionRecorded` row.
+
+| `check` | Reason | What it means | Bet? |
+| --- | --- | --- | --- |
+| `adds_up` | `pass:` | Every outcome has a forecast, and they add up to between 90% and 110% | Yes, if everything else passes |
+| `does_not_add_up` | `fail:` | They're outside that, so at least one is wrong | No, on none of them |
+| `not_compared` | `not_compared:` | An outcome has no forecast from the last seven days. The row lists it with `null` | Yes, if everything else passes |
+| no row | `not_applicable:` | The exchange lists nothing that this market rules out | Yes, if everything else passes |
+
 ## Demonstrating the whole stack offline (the replay corpus)
 
 **What this is for.** Bringing up the shipped stack produces heartbeats and
@@ -1856,6 +1872,28 @@ keeps running, and forecasts start again on the first of the next month (UTC).
 To change the limit, edit `per_month_micros` in your configuration. Set a limit
 with each AI provider as well: this one only knows what windbreak spent.
 `windbreak forecast` logs `AI spending this month: X of Y micros` after each run.
+
+**When a market is forecast again (issue #658).** The loop beats every few
+seconds, but it asks the AI about a market only when it first picks it, then after
+a day, or sooner if the price moves five points. Every other beat decides again
+from the forecast it has, for up to an hour ([SPEC §8.4](../plans/SPEC_v3.md)).
+Change either under `forecast.refresh`:
+
+| Setting | Default | What it means |
+| --- | --- | --- |
+| `every_hours` | 24 | how long until a market is due again |
+| `price_move_pips` | 500 (five points) | how far its price must move to be due sooner |
+
+The month's money is spread too. Once a day has spent its share, or the month is
+ahead of an even pace, a market that is due waits, and a `ForecastPutOff` row says
+so once a day: `due_because` is `first`, `schedule` or `price_move`, and
+`share_micros` is what today could spend. If markets wait most days, the monthly
+limit buys fewer forecasts than the screen finds markets for: lower
+`screener.max_candidates_per_tick`, raise `every_hours`, or raise the limit.
+
+A restart buys nothing twice. The loop reads back when it last asked about each
+market, and the whole of any forecast that still stands from its
+`ForecastRecorded` row.
 
 Three events name the three ways a run can be halted:
 
