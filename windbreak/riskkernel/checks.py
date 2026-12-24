@@ -1,6 +1,8 @@
 """Pre-trade veto checks for the Risk Kernel (SPEC S10.3).
 
-This module ships the 24 SPEC S10.3 pre-trade checks. Issues #30, #31, #32,
+This module ships the 24 SPEC S10.3 pre-trade checks. The ones behind the money
+rules always run; the rest are parked, and :func:`checks_to_run` picks up any the
+owner has turned on (issue #672). Issues #30, #31, #32,
 #34, #110, and #340 give all 24 real logic -- instrument whitelist, mode/ceiling,
 the floor invariant, balance/position/open-order reconciliation (#32), fee-bound
 presence, concentration, daily loss, trailing drawdown, velocity, quote/forecast
@@ -16,7 +18,7 @@ returning a :class:`CheckResult`; :func:`evaluate_intent` runs the whole
 sequence fail-closed: a check that *raises* is converted into a veto reason
 (``"{name}: error: {exc}"``) rather than propagating, and the checks after it
 still run. The 24-check order is pinned by :data:`_SPEC_10_3_CHECK_NAMES`, and
-:data:`DEFAULT_CHECKS` is assembled from a name-to-check table so that order can
+:data:`ALL_CHECKS` is assembled from a name-to-check table so that order can
 never drift.
 """
 
@@ -25,6 +27,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
+from windbreak.config.schema import PARKED_CHECKS
 from windbreak.numeric import RoundingDirection, divide
 from windbreak.riskkernel.context import (
     ExchangeTradingStatus,
@@ -35,6 +38,8 @@ from windbreak.riskkernel.floor import worst_case_cost, worst_case_equity
 from windbreak.riskkernel.modes import Mode
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
+
     from windbreak.numeric.types import (
         ContractCentis,
         MoneyMicros,
@@ -504,7 +509,7 @@ class _ModePermissionCeiling:
             return _veto(_UNPROVABLE_REASON)
         # The ceiling must count capital already reserved against other in-flight
         # approvals (``pending_kernel_reservations``, stamped from ledger truth by
-        # ``ApprovalPipeline._effective_context`` inside the ledger lock), not just
+        # ``ApprovalPipeline.effective_context`` inside the ledger lock), not just
         # settled exposure: two intents each under the cap alone can otherwise
         # jointly breach it. All-integer ``MoneyMicros`` math (SPEC S6.1).
         projected_exposure = (
@@ -1240,10 +1245,49 @@ _REAL_CHECKS: tuple[Check, ...] = (
 #: :data:`_SPEC_10_3_CHECK_NAMES` sequence selects and orders them.
 _CHECK_BY_NAME: dict[str, Check] = {check.name: check for check in _REAL_CHECKS}
 
-#: The default pre-trade check sequence, in exact SPEC S10.3 order.
-DEFAULT_CHECKS: tuple[Check, ...] = tuple(
+#: Every pre-trade check, parked or not, in exact SPEC S10.3 order.
+ALL_CHECKS: tuple[Check, ...] = tuple(
     _CHECK_BY_NAME[name] for name in _SPEC_10_3_CHECK_NAMES
 )
+
+
+def checks_to_run(extra: Collection[str]) -> tuple[Check, ...]:
+    """Return the checks an order has to pass, in SPEC S10.3 order (issue #672).
+
+    Args:
+        extra: The parked checks the owner has turned on.
+
+    Returns:
+        Every check that isn't parked, plus those.
+
+    Raises:
+        ValueError: If ``extra`` names something that isn't a parked check.
+    """
+    unknown = sorted(set(extra) - set(PARKED_CHECKS))
+    if unknown:
+        raise ValueError(f"not parked checks: {', '.join(unknown)}")
+    return tuple(
+        check
+        for check in ALL_CHECKS
+        if check.name not in PARKED_CHECKS or check.name in extra
+    )
+
+
+def describe_checks(extra: Collection[str]) -> tuple[str, str]:
+    """Say which checks are on and which are parked, for startup (issue #672).
+
+    Args:
+        extra: The parked checks the owner has turned on.
+
+    Returns:
+        One line for the checks that run and one for those that don't.
+    """
+    on = [check.name for check in checks_to_run(extra)]
+    parked = [check.name for check in ALL_CHECKS if check.name not in on]
+    return (
+        f"order checks on ({len(on)}): {', '.join(on)}",
+        f"order checks parked ({len(parked)}): {', '.join(parked) or 'none'}",
+    )
 
 
 def _run_check(
@@ -1273,19 +1317,22 @@ def _run_check(
 def evaluate_intent(
     intent: OrderIntent,
     context: EvaluationContext,
-    checks: tuple[Check, ...] = DEFAULT_CHECKS,
+    checks: tuple[Check, ...] | None = None,
 ) -> Decision:
-    """Evaluate an intent against every check, fail-closed.
+    """Evaluate an intent against the checks that are on, fail-closed.
 
     Args:
         intent: The order intent to evaluate.
         context: The full evaluation context every check reads.
-        checks: The checks to run, in order. Defaults to :data:`DEFAULT_CHECKS`.
+        checks: The checks to run, in order. Defaults to the ones that always
+            run plus any ``context`` says the owner turned on.
 
     Returns:
         A :class:`Decision` carrying one reason per vetoing (or raising) check,
         in evaluation order; ``vetoed`` is True iff any reason was collected.
     """
+    if checks is None:
+        checks = checks_to_run(context.limits.extra_checks)
     reasons: list[str] = []
     for check in checks:
         reason = _run_check(check, intent, context)

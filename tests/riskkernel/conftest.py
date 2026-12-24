@@ -207,6 +207,7 @@ _DEFAULT_LIMITS = RiskLimits(
     require_human_ack_above_micros=None,
     exchange_status_ttl_seconds=3_600,
     pipeline_heartbeat_ttl_seconds=3_600,
+    extra_checks=frozenset(),
 )
 
 #: The permissive default `AccountState`: flat $1,000 equity, zero

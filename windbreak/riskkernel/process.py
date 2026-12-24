@@ -900,7 +900,7 @@ class RiskKernel:
         event type on ``decision.vetoed`` -- rather than always emitting
         ``IntentVetoed`` -- keeps the audit trail correct. Since issue #340 made
         the last SPEC S10.3 check real, both branches are live and reachable: a
-        context that clears all 24 checks genuinely yields ``IntentApproved``.
+        context that clears every check that's on genuinely yields ``IntentApproved``.
 
         Args:
             intent: The order intent to evaluate.

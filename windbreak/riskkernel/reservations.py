@@ -363,13 +363,13 @@ class ApprovalPipeline:
             vetoed, else a freshly signed single-use token.
         """
         with self._ledger.transaction():
-            effective = self._effective_context(context)
+            effective = self.effective_context(context)
             decision = checks.evaluate_intent(intent, effective)
             if decision.vetoed:
                 return ApprovalOutcome(decision=decision, token=None)
             return self._reserve_and_issue(intent, effective, decision)
 
-    def _effective_context(self, context: EvaluationContext) -> EvaluationContext:
+    def effective_context(self, context: EvaluationContext) -> EvaluationContext:
         """Stamp current ledger state onto a copy of ``context``.
 
         Replaces the account's ``pending_kernel_reservations`` with the ledger's

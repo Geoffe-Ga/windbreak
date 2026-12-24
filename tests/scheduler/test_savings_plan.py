@@ -201,11 +201,9 @@ def test_the_real_loop_is_paid_bets_and_shows_what_waits(tmp_path: Path) -> None
 
     first = run_single_tick(deps, beat=1)
     second = run_single_tick(deps, beat=2)
-    third = run_single_tick(deps, beat=3)
 
-    assert first.equity_micros == POCKET
-    assert second.filled_centis > 0
-    assert not third.kernel_halted
+    assert first.filled_centis > 0
+    assert not second.kernel_halted
     assert deps.kernel.mode is Mode.PAPER
     statement = build_statement(deps.store.read_all())
     assert statement is not None

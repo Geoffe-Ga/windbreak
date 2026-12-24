@@ -38,6 +38,7 @@ import pytest
 
 from windbreak.config.schema import (
     DEFAULT_RESEARCH_CACHE_MAX_BYTES,
+    PARKED_CHECKS,
     CapitalConfig,
     HorizonDays,
     OpsConfig,
@@ -205,13 +206,14 @@ def paper_config(state_dir: Path) -> WindbreakConfig:
     that is a genuinely open, orthogonal economic-modeling question the
     stock forecast pipeline's fixed per-forecast research-cost amortization
     raises), so there is no reason to hand-tune the thresholds toward a
-    particular outcome here.
+    particular outcome here. The parked order checks are switched on, so that
+    this suite covers how the loop feeds them too (issue #672).
     """
     return WindbreakConfig(
         mode_ceiling="paper",
         capital=CapitalConfig(floor_micros=0),
         ops=OpsConfig(state_dir=str(state_dir)),
-        risk=RiskConfig(),
+        risk=RiskConfig(extra_checks=PARKED_CHECKS),
         screener=FIXTURE_SCREENER_CONFIG,
     )
 

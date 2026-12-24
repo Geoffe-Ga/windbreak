@@ -178,12 +178,12 @@ def test_kernel_approval_mints_a_token_when_every_check_passes() -> None:
     )
     real_only_checks = tuple(
         check
-        for check in checks_module.DEFAULT_CHECKS
+        for check in checks_module.ALL_CHECKS
         if check.name not in {"exchange_status_ok", "pipeline_heartbeat_ok"}
         and check.name != "jurisdiction_product_eligibility"
     )
     # Neither `RiskKernel.evaluate_intent` nor `ApprovalPipeline.approve`
-    # exposes a seam to override `DEFAULT_CHECKS`; both call
+    # exposes a seam to override `ALL_CHECKS`; both call
     # `checks.evaluate_intent(intent, effective)` via a module-attribute
     # lookup (`from windbreak.riskkernel import checks`), so patching the
     # attribute on the shared `windbreak.riskkernel.checks` module object
@@ -748,11 +748,11 @@ def _check_named(name: str):
         name: The pinned check name.
 
     Returns:
-        The check callable from the production `DEFAULT_CHECKS` sequence.
+        The check callable from the production `ALL_CHECKS` sequence.
     """
-    from windbreak.riskkernel.checks import DEFAULT_CHECKS
+    from windbreak.riskkernel.checks import ALL_CHECKS
 
-    return next(check for check in DEFAULT_CHECKS if check.name == name)
+    return next(check for check in ALL_CHECKS if check.name == name)
 
 
 def _context_with(*, status, status_epoch_s: int | None, heartbeat_epoch_s: int | None):
@@ -2207,3 +2207,25 @@ def test_the_starvation_warning_carries_no_interpolation_site(
     assert [record.getMessage() for record in caplog.records] == [
         EVIDENCE_STARVED_MESSAGE
     ]
+
+
+def test_the_kernel_refuses_the_same_order_twice() -> None:
+    """The verdict on record is the refusal, not an approval nothing came of."""
+    from tests.riskkernel.conftest import make_verification_snapshot
+    from windbreak.scheduler.loop import KernelApproval
+
+    kernel, pipeline, writer = build_kernel_approval_components()
+    approval = KernelApproval(kernel, pipeline)
+    context = make_context(mode=Mode.PAPER, verification=make_verification_snapshot())
+
+    first = approval.decide(make_intent(), context)
+    again = approval.decide(make_intent(), context)
+
+    assert first.token is not None
+    assert again.token is None
+    verdicts = [
+        event.event_type
+        for event in writer.events
+        if event.event_type in {"IntentApproved", "IntentVetoed"}
+    ]
+    assert verdicts == ["IntentApproved", "IntentVetoed"]

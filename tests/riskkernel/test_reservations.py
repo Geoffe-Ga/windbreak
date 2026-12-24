@@ -473,9 +473,7 @@ def test_approval_pipeline_admits_exactly_k_of_n_under_headroom_contention() -> 
     # unrelated veto cannot mask the headroom behavior this test targets.
     original_evaluate_intent = checks_module.evaluate_intent
     floor_only_checks = tuple(
-        check
-        for check in checks_module.DEFAULT_CHECKS
-        if check.name == "floor_invariant"
+        check for check in checks_module.ALL_CHECKS if check.name == "floor_invariant"
     )
 
     def _floor_only_evaluate(intent: object, context: object) -> checks_module.Decision:

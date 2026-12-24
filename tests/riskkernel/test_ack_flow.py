@@ -21,7 +21,7 @@ exactly, or confirm/rename via the handoff):
 
   * ``.submit(intent, context) -> AckGatedOutcome`` -- stamps the queue's
     currently-granted intent ids onto a copy of ``context`` (mirroring
-    ``ApprovalPipeline._effective_context``'s ledger-stamping precedent),
+    ``ApprovalPipeline.effective_context``'s ledger-stamping precedent),
     runs the wrapped pipeline, and:
 
     - no veto -> ``AckGatedOutcome(token=..., decision=..., held=False,
@@ -116,7 +116,7 @@ def _isolate_checks(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:
         *names: The ``Check.name`` value(s) to keep, in SPEC S10.3 order.
     """
     original_evaluate_intent = checks_module.evaluate_intent
-    kept = tuple(check for check in checks_module.DEFAULT_CHECKS if check.name in names)
+    kept = tuple(check for check in checks_module.ALL_CHECKS if check.name in names)
 
     def _kept_only_evaluate(intent: object, context: object) -> checks_module.Decision:
         return original_evaluate_intent(intent, context, checks=kept)

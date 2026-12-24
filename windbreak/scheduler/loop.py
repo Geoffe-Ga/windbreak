@@ -94,6 +94,7 @@ from typing import TYPE_CHECKING, Final, Literal, Protocol, cast
 
 from windbreak.alerts.dispatch import AlertDispatcher, LoggingLedgerWriter
 from windbreak.config import config_hash
+from windbreak.connector.fees import UnknownFeeModelError
 from windbreak.connector.freshness import is_fresh
 from windbreak.connector.interface import UnknownMarketError
 from windbreak.connector.paper import (
@@ -509,6 +510,9 @@ class KernelApproval:
             ``None`` token on a veto, else the pipeline's reserve-and-mint
             outcome.
         """
+        # The kernel's verdict is the one on the record, so it has to know about
+        # earlier orders too, or it would approve the same one twice (issue #672).
+        context = self._pipeline.effective_context(context)
         decision: Decision = self._kernel.evaluate_intent(intent, context)
         if decision.vetoed:
             return ApprovalOutcome(decision=decision, token=None)
@@ -1703,6 +1707,7 @@ def _build_limits(
         require_human_ack_above_micros=_human_ack_micros(config),
         exchange_status_ttl_seconds=_DEFAULT_EXCHANGE_STATUS_TTL_SECONDS,
         pipeline_heartbeat_ttl_seconds=_DEFAULT_PIPELINE_HEARTBEAT_TTL_SECONDS,
+        extra_checks=frozenset(risk.extra_checks),
     )
 
 
@@ -1936,6 +1941,38 @@ def _account_from_verification(
     )
 
 
+#: Fees nobody has worked out, which every check that needs them refuses.
+_FEES_NOT_YET_KNOWN: Final = FeeBounds(max_trading_fee=None, max_settlement_fee=None)
+
+
+def _fee_bounds(deps: PaperTickDeps, intent: OrderIntent) -> FeeBounds:
+    """Return the most an order's fees can be, on the venue's own schedule.
+
+    The trading fee is the one at the limit price. A cheaper fill can be charged
+    more, but never by as much as it saves, so price and fee together are most
+    at the limit.
+
+    Args:
+        deps: The tick's dependency bundle, for the venue.
+        intent: The order.
+
+    Returns:
+        Both bounds, or neither when the venue names no schedule for the market.
+    """
+    try:
+        model = deps.exchange.get_fee_model(intent.market_ticker)
+    except UnknownFeeModelError:
+        return _FEES_NOT_YET_KNOWN
+    return FeeBounds(
+        max_trading_fee=MoneyMicros(
+            model.max_trading_fee_micros(intent.price.value, intent.size.value)
+        ),
+        max_settlement_fee=MoneyMicros(
+            model.max_settlement_fee_micros(intent.size.value)
+        ),
+    )
+
+
 def build_evaluation_context(
     config: WindbreakConfig,
     *,
@@ -1957,6 +1994,7 @@ def build_evaluation_context(
     exposure: ExposureProjection | None,
     notional_today: MoneyMicros | None,
     orders_last_hour: int | None,
+    fees: FeeBounds = _FEES_NOT_YET_KNOWN,
 ) -> EvaluationContext:
     """Compose the evaluation context a PAPER-mode approval reads.
 
@@ -2115,6 +2153,9 @@ def build_evaluation_context(
             *different* clock than the one stamped here: the count and the
             instant it is a trailing hour of must be one reading, or the window
             is measured against a boundary the evaluation never used.
+        fees: The most the order's fees can be. They depend on its price and
+            size, so :func:`_approve_stage` fills them in for each order; left
+            out, they're unknown and every order is refused.
 
     Returns:
         The composed :class:`~windbreak.riskkernel.context.EvaluationContext`.
@@ -2138,7 +2179,6 @@ def build_evaluation_context(
             market.market_type if market is not None else None
         ),
     )
-    fees = FeeBounds(max_trading_fee=MoneyMicros(0), max_settlement_fee=MoneyMicros(0))
     return EvaluationContext(
         mode=Mode.PAPER,
         limits=_build_limits(
@@ -4232,7 +4272,8 @@ def _approve_stage(
     )
     filled = 0
     for intent in decision.intents:
-        outcome = deps.approval.decide(intent, context)
+        priced = replace(context, fees=_fee_bounds(deps, intent))
+        outcome = deps.approval.decide(intent, priced)
         if outcome.token is not None:
             filled += _route_intent(deps, intent, outcome.token)
     return filled
@@ -4478,6 +4519,7 @@ def _pocket_stage(deps: PaperTickDeps) -> None:
                 moved_in_micros=pocket.moved_in.value,
             )
         )
+        # Nothing has been lost since the count restarted a moment ago.
         return
     if pocket.must_stop(deps.config.risk.max_drawdown_pct_ppm):
         deps.kernel.engage_kill(KillTrigger.POCKET_STOP)

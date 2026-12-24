@@ -86,6 +86,7 @@ def write_run_config(
     state_dir: Path,
     alert_url_env: str | None = None,
     allowed_hosts: Iterable[str] = (),
+    extra_checks: Iterable[str] = (),
 ) -> Path:
     """Write the committed demonstration's declarations, plus a run's own dirs.
 
@@ -110,6 +111,7 @@ def write_run_config(
         allowed_hosts: The hosts ``alerts.allowed_hosts`` declares. A sink whose
             resolved host is absent from this list refuses at composition, so it
             is stated separately from the destination on purpose (issue #274).
+        extra_checks: The parked order checks to switch on (issue #672).
 
     Returns:
         The path that was written.
@@ -127,6 +129,8 @@ def write_run_config(
         '      tagged_at: "2025-01-01T00:00:00+00:00"',
         "ops:",
         f"  state_dir: {state_dir}",
+        "risk:",
+        f"  extra_checks: [{', '.join(extra_checks)}]",
     ]
     if alert_url_env is not None:
         lines += [

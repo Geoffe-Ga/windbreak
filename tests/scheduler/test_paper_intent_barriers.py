@@ -166,6 +166,7 @@ from tests.paper_books import set_close_time
 from tests.research_costs import RECORDED_RESEARCH_COST_MICROS
 from windbreak.config.schema import (
     DEFAULT_RESEARCH_CACHE_MAX_BYTES,
+    PARKED_CHECKS,
     CorrelationConfig,
     CorrelationTagConfig,
     ForecastBudget,
@@ -332,7 +333,7 @@ SIZED_FILL_CENTIS = 6300
 DAILY_LOSS_VETO_REASON = "daily loss limit reached"
 
 #: Every fail-closed veto the first beat of a fresh ledger carries, in the order
-#: `DEFAULT_CHECKS` evaluates them.
+#: `ALL_CHECKS` evaluates them.
 FRESH_LEDGER_VETO_REASONS = [DAILY_LOSS_VETO_REASON]
 
 
@@ -546,7 +547,7 @@ def _record_days_spend(deps: PaperTickDeps, micros: int) -> None:
 
 
 def _bucketed_config() -> WindbreakConfig:
-    """Return the shipped config with one correlation bucket and the provider gate.
+    """Return the shipped config with one bucket and everything parked switched on.
 
     Returns:
         A configuration identical to the shipped defaults except that
@@ -554,9 +555,11 @@ def _bucketed_config() -> WindbreakConfig:
         :func:`windbreak.scheduler.exposure.project_exposure` requires before
         it will project any exposure at all, and that the provider track-record
         gate is on. The gate is parked by default (issue #667), and this suite
-        is what shows it still holds when it is switched back on.
+        is what shows it still holds when it is switched back on. The same goes
+        for the nine order checks (issue #672).
     """
     return WindbreakConfig(
+        risk=RiskConfig(extra_checks=PARKED_CHECKS),
         forecast=ForecastConfig(provider_gate=ProviderGateConfig(enabled=True)),
         correlation=CorrelationConfig(
             tags=(
