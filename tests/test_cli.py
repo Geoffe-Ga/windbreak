@@ -543,10 +543,10 @@ _IN_WINDOW_HORIZON_DAYS = 30
 #: taker-walk arithmetic is readable by hand.
 _DEEP_QUANTITY_CENTIS = 100_000
 
-#: The fixed per-forecast research charge one CLI-driven PAPER tick incurs.
+#: What one CLI-driven PAPER tick is charged: its searches reach nothing paid.
 #: Mirrored rather than imported so a change to the production constant
 #: surfaces here as a failing assertion instead of silently re-deriving itself.
-_EXPECTED_RESEARCH_COST_MICROS = 3_000_000
+_EXPECTED_RESEARCH_COST_MICROS = 0
 
 
 def _paper_books(tmp_path: Path) -> Path:
@@ -697,8 +697,8 @@ def test_run_research_per_day_micros_books_the_charge_it_permits(
     The negative half of the test above needs to be a *real* forecast rather
     than merely the absence of a halt, or a wire-cut capped arm could match a
     wire-cut uncapped arm and both assertions would be describing one
-    behaviour. The exact charge is pinned, so a tick that forecast for free
-    would fail here.
+    behaviour. The charge is pinned at zero, because nothing this tick did
+    costs money and a flat charge would be made up (issue #657).
 
     Args:
         tmp_path: pytest's per-test temporary directory.

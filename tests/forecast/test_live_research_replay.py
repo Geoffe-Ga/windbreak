@@ -239,7 +239,7 @@ def test_replayed_live_research_yields_verified_citations_with_real_dates(
         subquestions=subquestions,
     )
 
-    citations = bounded_web_research(subquestions, tools=tools)
+    citations = bounded_web_research(subquestions, tools=tools).citations
     verdicts = verify_citations(tools, citations, as_of=created_at)
 
     assert citations

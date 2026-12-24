@@ -41,9 +41,11 @@ from windbreak.forecast.budget import (
     DEFAULT_MAX_PAGES,
     DEFAULT_PER_DAY_BUDGET_MICROS,
     DEFAULT_PER_FORECAST_BUDGET_MICROS,
+    DEFAULT_PER_MONTH_BUDGET_MICROS,
     BudgetEvent,
     DailyBudgetExhaustedError,
     InMemoryBudgetLedger,
+    MonthlyBudgetExhaustedError,
     PerForecastBudgetExceededError,
     ResearchBudget,
     report_research_costs,
@@ -66,10 +68,10 @@ if TYPE_CHECKING:
     FakeVoteTransportFactory = Callable[..., object]
     ResearchToolsFactory = Callable[..., ResearchTools]
 
-#: `windbreak.forecast.pipeline`'s private `_RESEARCH_COST_MICROS` stub cost for
+#: What three web searches cost at the default price: the cost before any vote of
 #: a full run -- named here (rather than imported, since it is private) so
 #: every budget-boundary assertion below reads against the same known figure.
-_FULL_RUN_RESEARCH_COST_MICROS = 3_000_000
+_FULL_RUN_RESEARCH_COST_MICROS = 30_000
 
 
 class CountingFetchTransport:
@@ -119,15 +121,16 @@ def _assert_json_safe_leaves(node: object) -> None:
 
 
 def test_budget_default_constants_have_expected_values() -> None:
-    """The three budget defaults are pinned to their SPEC S16 values.
+    """The four budget defaults are pinned to their SPEC S16 values.
 
     The per-forecast ceiling is *derived* (issue #394): it is the worst case a
     correct triaged PROCEED run can cost, with zero intended headroom above it.
     `test_budget_headroom.py` pins that derivation term by term; this assertion
     is the plain value check the rest of this module reads against.
     """
-    assert DEFAULT_PER_FORECAST_BUDGET_MICROS == 6_060_000
+    assert DEFAULT_PER_FORECAST_BUDGET_MICROS == 3_090_000
     assert DEFAULT_PER_DAY_BUDGET_MICROS == 20_000_000
+    assert DEFAULT_PER_MONTH_BUDGET_MICROS == 30_000_000
     assert DEFAULT_MAX_PAGES == 20
 
 
@@ -146,6 +149,7 @@ def test_budget_event_constants_have_expected_values() -> None:
     [
         {"per_forecast_micros": -1},
         {"per_day_micros": -1},
+        {"per_month_micros": -1},
         {"max_pages": -1},
     ],
 )
@@ -231,6 +235,58 @@ def test_per_forecast_exact_budget_succeeds_with_zero_breach_events(
     assert ledger.events_by_type(BUDGET_FORECAST_EXCEEDED_EVENT) == ()
 
 
+# --- Per-month limit: never knowingly gone over (issue #657) -------------------
+
+
+def _month(limit: int, spent: dict[str, int]) -> ResearchBudget:
+    """Open a budget partway through a month, as a restarted process does.
+
+    Args:
+        limit: The month's limit, in micros.
+        spent: What each UTC day already cost.
+
+    Returns:
+        The budget.
+    """
+    return ResearchBudget(
+        per_forecast_micros=100,
+        per_month_micros=limit,
+        ledger=InMemoryBudgetLedger(),
+        opening_spend_by_day=spent,
+    )
+
+
+def test_a_month_with_exactly_one_worst_case_left_is_open() -> None:
+    """The last forecast may take the month to its limit, and not past it."""
+    at = datetime(2026, 12, 24, 12, 0, tzinfo=UTC)
+    spent = {"2026-11-30": 999, "2026-12-01": 300, "2026-12-23": 600}
+
+    _month(1_000, spent).ensure_day_open(at=at)
+    with pytest.raises(MonthlyBudgetExhaustedError) as caught:
+        _month(999, spent).ensure_day_open(at=at)
+
+    assert caught.value.spent_micros == 900
+    assert caught.value.budget_micros == 999
+    assert caught.value.utc_month == "2026-12"
+
+
+def test_a_month_of_zero_is_shut_even_to_a_free_forecast() -> None:
+    """Zero is an off switch, whatever the next forecast would cost."""
+    with pytest.raises(MonthlyBudgetExhaustedError):
+        _month(0, {}).ensure_day_open(
+            at=datetime(2026, 12, 24, tzinfo=UTC), may_cost_micros=0
+        )
+
+
+def test_a_triaged_forecast_carries_the_month_into_its_second_stage() -> None:
+    """The budget handed on after the first stage still knows the month's limit."""
+    at = datetime(2026, 12, 24, 12, 0, tzinfo=UTC)
+    rest = _month(150, {}).charge_stage(60, market_ticker="MKT", at=at)
+
+    with pytest.raises(MonthlyBudgetExhaustedError):
+        rest.ensure_day_open(at=at)
+
+
 # --- Per-day halt: before-any-research fail-closed -----------------------------
 
 
@@ -242,7 +298,7 @@ def test_per_day_halt_blocks_the_third_run_before_any_fetch(
     research_tools_factory: ResearchToolsFactory,
     tmp_path: Path,
 ) -> None:
-    """Two same-UTC-day runs exhaust a `6_000_000`-micros day budget; the third
+    """Two same-UTC-day runs exhaust a day budget of twice one run's cost; the third
     raises `DailyBudgetExhaustedError` before touching research at all.
     """
     ledger = InMemoryBudgetLedger()
@@ -353,7 +409,9 @@ def test_bounded_web_research_max_pages_one_yields_one_fetch_and_one_citation(
     )
     subquestions = decompose_subquestions(market)
 
-    citations = bounded_web_research(subquestions, tools=tools, max_pages=1)
+    research = bounded_web_research(subquestions, tools=tools, max_pages=1)
+    citations = research.citations
+    assert research.searches == 1
 
     assert counting_transport.fetch_count == 1
     assert len(citations) == 1
@@ -371,7 +429,7 @@ def test_bounded_web_research_max_pages_zero_yields_zero_fetches(
     )
     subquestions = decompose_subquestions(market)
 
-    citations = bounded_web_research(subquestions, tools=tools, max_pages=0)
+    citations = bounded_web_research(subquestions, tools=tools, max_pages=0).citations
 
     assert counting_transport.fetch_count == 0
     assert citations == ()
@@ -391,7 +449,9 @@ def test_bounded_web_research_max_pages_none_is_unbounded_default(
     )
     subquestions = decompose_subquestions(market)
 
-    citations = bounded_web_research(subquestions, tools=tools, max_pages=None)
+    citations = bounded_web_research(
+        subquestions, tools=tools, max_pages=None
+    ).citations
 
     assert counting_transport.fetch_count == 3
     assert len(citations) == 3

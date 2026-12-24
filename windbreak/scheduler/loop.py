@@ -108,6 +108,7 @@ from windbreak.evaluation.track_records import (
 )
 from windbreak.forecast.budget import (
     DailyBudgetExhaustedError,
+    MonthlyBudgetExhaustedError,
     PerForecastBudgetExceededError,
     ResearchBudget,
 )
@@ -282,6 +283,11 @@ RESEARCH_EVIDENCE_SOURCES: Final = (
     RESEARCH_EVIDENCE_CORPUS,
     RESEARCH_EVIDENCE_LIVE,
     RESEARCH_EVIDENCE_NONE,
+)
+
+#: The sources whose searches reach no paid service, so nothing is booked for them.
+_FREE_EVIDENCE_SOURCES: Final = frozenset(
+    {RESEARCH_EVIDENCE_CORPUS, RESEARCH_EVIDENCE_NONE}
 )
 
 #: What an operator is told, once at startup, when this deployment composed no
@@ -2341,6 +2347,7 @@ class PaperTickDeps:
         transport: The offline LLM transport the forecast vote stage would use.
         research_tools: The sandboxed, offline research tools the forecast stage
             gathers citations through.
+        search_price_micros: What each search those tools make costs, in micros.
         report_dir: Where the weekly report stub is written each tick.
         clock: The injected zero-arg epoch-second clock, for determinism.
         budget: The research spend guard every tick's forecast runs under. This
@@ -2397,6 +2404,7 @@ class PaperTickDeps:
     verification_key: bytes
     transport: LlmTransport
     research_tools: ResearchTools
+    search_price_micros: int
     report_dir: Path
     clock: Callable[[], int]
     budget: ResearchBudget
@@ -2600,6 +2608,22 @@ def _resolve_research_tools(
             return RESEARCH_EVIDENCE_NONE, tools
         return RESEARCH_EVIDENCE_LIVE, tools
     return RESEARCH_EVIDENCE_NONE, offline_research_tools(cache_dir)
+
+
+def _search_price_micros(source: str, config: WindbreakConfig) -> int:
+    """Return what each of this run's searches is booked at (issue #657).
+
+    Args:
+        source: The token :func:`_resolve_research_tools` returned.
+        config: The active configuration naming the search service's price.
+
+    Returns:
+        The configured price, in micros, or zero when the run replays or makes no
+        search at all: a bill for a search nobody made would be made up.
+    """
+    if source in _FREE_EVIDENCE_SOURCES:
+        return 0
+    return config.forecast.research.search_price_micros
 
 
 def research_evidence_fold(source: str) -> str:
@@ -3340,6 +3364,7 @@ def build_paper_deps(
         verification_key=key,
         transport=transport,
         research_tools=resolved_research_tools,
+        search_price_micros=_search_price_micros(evidence_source, config),
         report_dir=report_dir,
         clock=resolved_clock,
         budget=build_research_budget(store, config),
@@ -3502,7 +3527,7 @@ def _forecast_stage(
     pipeline raises, and this stage answers ``None`` rather than fabricating a
     forecast: in a hash-chained audit ledger an honest gap beats a
     ``ForecastCreated`` row for a tick where the engine provably never ran. The
-    ``except`` deliberately names exactly the two budget errors -- widening it
+    ``except`` deliberately names exactly the three budget errors -- widening it
     would dress an unrelated pipeline failure up as a benign budget halt. It
     ledgers nothing itself, because the budget's own ledger writer has already
     appended the durable ``ResearchBudgetHalted`` row before raising.
@@ -3537,6 +3562,7 @@ def _forecast_stage(
             transport=deps.transport,
             created_at=created_at,
             research_tools=deps.research_tools,
+            search_price_micros=deps.search_price_micros,
             ledger=vote_ledger,
             budget=deps.budget,
             ensemble=deps.config.forecast.vote_ensemble,
@@ -3548,7 +3574,11 @@ def _forecast_stage(
                 deps.transport, member
             ),
         )
-    except (DailyBudgetExhaustedError, PerForecastBudgetExceededError):
+    except (
+        MonthlyBudgetExhaustedError,
+        DailyBudgetExhaustedError,
+        PerForecastBudgetExceededError,
+    ):
         return None
     deps.store.append(
         ForecastCreated(
@@ -4624,7 +4654,7 @@ def run_single_tick(deps: PaperTickDeps, *, beat: int) -> TickOutcome:
     ``ModeHeartbeat`` carries the real mode, so the ledger and the heartbeat
     line both say which one stopped the walk.
 
-    A market whose per-forecast or per-UTC-day research budget is exhausted
+    A market whose per-forecast, per-UTC-day or per-UTC-month budget is exhausted
     halts fail-closed (issue #339): it ledgers one ``ResearchBudgetHalted`` row,
     skips that market's forecast, select, and approve stages, and stops the
     universe walk there. The tick still emits its heartbeat, equity sample,

@@ -83,11 +83,11 @@ if TYPE_CHECKING:
     from windbreak.forecast.records import BaselineQuoteSnapshot
     from windbreak.forecast.sandbox import ResearchTools
 
-#: `windbreak.forecast.pipeline`'s private `_RESEARCH_COST_MICROS` stub cost for
+#: What three web searches cost at the default price: the cost before any vote of
 #: a full run -- named locally (it is private), mirroring
 #: `tests/forecast/test_provider_failures.py`'s identical convention, so every
 #: exact-charge assertion below reads against the same known figure.
-_FULL_RUN_RESEARCH_COST_MICROS = 3_000_000
+_FULL_RUN_RESEARCH_COST_MICROS = 30_000
 
 #: The three pinned default ensemble members (SPEC S6.3), indexed rather than
 #: unpacked from the variable-length `DEFAULT_VOTE_ENSEMBLE` tuple (mirrors

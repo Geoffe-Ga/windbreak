@@ -24,7 +24,7 @@ import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, Protocol
 
-from windbreak.forecast.budget import FULL_PIPELINE_RESEARCH_COST_MICROS
+from windbreak.forecast.budget import DEFAULT_SEARCH_PRICE_MICROS
 from windbreak.forecast.calibration import ensure_temporal_integrity
 from windbreak.forecast.citations import (
     content_hash_of,
@@ -103,12 +103,6 @@ _SUBQUESTION_PREFIXES: tuple[str, ...] = (
     "Recent evidence on",
     "Counter-signal for",
 )
-
-#: Deterministic stub research cost for a full-pipeline run, in micros.
-#: Imported, not restated: ``budget`` derives the per-forecast ceiling from this
-#: figure, and the two were once the same number by accident -- leaving a
-#: forecast zero headroom for its triage prior and its votes (issue #394).
-_RESEARCH_COST_MICROS = FULL_PIPELINE_RESEARCH_COST_MICROS
 
 #: Hours per day and seconds per hour, for the integer horizon computation.
 _HOURS_PER_DAY = 24
@@ -616,12 +610,27 @@ def _page_budget_reached(max_pages: int | None, pages_fetched: int) -> bool:
     return max_pages is not None and pages_fetched >= max_pages
 
 
+@dataclass(frozen=True, slots=True)
+class WebResearch:
+    """What stage 5 found, and how much searching it took.
+
+    Attributes:
+        citations: One citation per reachable candidate URL, in subquestion
+            order.
+        searches: How many searches were made, each of which is paid for
+            whatever it found.
+    """
+
+    citations: tuple[Citation, ...]
+    searches: int
+
+
 def bounded_web_research(
     subquestions: tuple[str, ...],
     *,
     tools: ResearchTools,
     max_pages: int | None = None,
-) -> tuple[Citation, ...]:
+) -> WebResearch:
     """Stage 5: gather citations through the sandboxed research tools.
 
     Each subquestion is searched for a candidate URL, whose content is fetched
@@ -664,7 +673,7 @@ def bounded_web_research(
 
     Returns:
         One deterministic citation per reachable subquestion candidate URL, up
-        to the ``max_pages`` fetch-attempt ceiling.
+        to the ``max_pages`` fetch-attempt ceiling, and the searches made.
 
     Raises:
         ValueError: If ``max_pages`` is negative.
@@ -674,9 +683,11 @@ def bounded_web_research(
         raise ValueError(msg)
     citations: list[Citation] = []
     pages_fetched = 0
+    searches = 0
     for subquestion in subquestions:
         if _page_budget_reached(max_pages, pages_fetched):
             break
+        searches += 1
         urls = tools.search(subquestion)
         if not urls:
             continue
@@ -697,7 +708,7 @@ def bounded_web_research(
                 source_type="research_note",
             )
         )
-    return tuple(citations)
+    return WebResearch(citations=tuple(citations), searches=searches)
 
 
 def _source_note(verdict: CitationVerdict) -> str:
@@ -1215,6 +1226,7 @@ def build_forecast_record(
     source_notes: tuple[str, ...],
     rationale: str,
     coherence_sum: int | None,
+    research_cost_micros: int,
     eligible_for_live: bool = True,
 ) -> ForecastRecord:
     """Assemble and validate the final :class:`ForecastRecord`.
@@ -1231,6 +1243,7 @@ def build_forecast_record(
         source_notes: The source-quality notes.
         rationale: The rationale markdown.
         coherence_sum: The coherence group sum, or None.
+        research_cost_micros: What the run actually cost, in micros.
         eligible_for_live: Whether the record may back a live order; defaults to
             ``True`` and is overridden by the caller's live-eligibility gate.
 
@@ -1249,7 +1262,7 @@ def build_forecast_record(
         rationale_markdown=rationale,
         citations=citations,
         source_quality_notes=source_notes,
-        research_cost_micros=_RESEARCH_COST_MICROS,
+        research_cost_micros=research_cost_micros,
         triage_stage="full",
         created_at=created_at,
         forecast_horizon_hours=_forecast_horizon_hours(market, created_at),
@@ -1270,6 +1283,7 @@ def _build_abstention_record(
     question_hash: str,
     citations: tuple[Citation, ...],
     abstention_reason: str,
+    research_cost_micros: int,
 ) -> ForecastRecord:
     """Assemble a schema-valid abstention record (mirrors the triage-only one).
 
@@ -1285,6 +1299,7 @@ def _build_abstention_record(
         question_hash: The normalized-question hash.
         citations: The gathered citations, retained for audit.
         abstention_reason: Why the engine abstained. Must be a known reason.
+        research_cost_micros: What the run cost before it abstained, in micros.
 
     Returns:
         A schema-valid, immutable abstention forecast record.
@@ -1312,7 +1327,7 @@ def _build_abstention_record(
         rationale_markdown=rationale_markdown,
         citations=citations,
         source_quality_notes=(),
-        research_cost_micros=_RESEARCH_COST_MICROS,
+        research_cost_micros=research_cost_micros,
         triage_stage="full",
         created_at=created_at,
         forecast_horizon_hours=_forecast_horizon_hours(market, created_at),
@@ -1651,6 +1666,7 @@ def _open_budget_day(budget: ResearchBudget | None, created_at: datetime) -> int
         ``None`` when no budget is wired (an unbounded fetch, exactly as before).
 
     Raises:
+        MonthlyBudgetExhaustedError: If the UTC month has no room for this forecast.
         DailyBudgetExhaustedError: If ``budget`` is supplied and its UTC day is
             already exhausted; raised before any research.
     """
@@ -1693,11 +1709,13 @@ class _VoteBundle:
         shortfall_reason: The abstention reason when too few votes survived to
             aggregate over (see :func:`_vote_shortfall_reason`), or ``None`` when
             the quorum is met and aggregation may proceed.
+        cost_micros: What the whole run cost, searches included, in micros.
     """
 
     votes: tuple[ModelVote, ...]
     forecasts: tuple[ProviderForecast, ...]
     shortfall_reason: str | None
+    cost_micros: int
 
 
 def _collect_votes(
@@ -1712,11 +1730,12 @@ def _collect_votes(
     budget: ResearchBudget | None,
     ensemble: tuple[EnsembleMemberLike, ...] | None,
     provider_factory: Callable[[EnsembleMemberLike], ForecastProvider] | None,
+    search_cost_micros: int,
 ) -> _VoteBundle:
     """Drive the vote stage, charge its spend, and classify any shortfall.
 
     Collects one forecast per ensemble member (discarding per-vote failures),
-    charges the run's full research spend -- the fixed stub cost plus every
+    charges the run's full spend -- what its searches cost plus every
     surviving *and* discarded vote's cost (an abstaining member is charged too:
     it did call the provider) -- into ``budget``. It then partitions off any
     explicitly abstaining members (:func:`_partition_abstaining`): only the
@@ -1737,6 +1756,7 @@ def _collect_votes(
         ensemble: The vote ensemble to drive, or ``None`` for the pinned default.
         provider_factory: The caller's provider factory, or ``None`` for the
             default fixture provider.
+        search_cost_micros: What the run's searches cost, in micros.
 
     Returns:
         The surviving votes and forecasts paired with the shortfall abstention
@@ -1755,15 +1775,12 @@ def _collect_votes(
         members=_resolve_vote_ensemble(ensemble),
         provider_factory=provider_factory,
     )
-    provider_cost_micros = sum(
-        forecast.cost_micros for forecast in collection.forecasts
+    cost_micros = (
+        search_cost_micros
+        + sum(forecast.cost_micros for forecast in collection.forecasts)
+        + collection.discarded_cost_micros
     )
-    _charge_research(
-        budget,
-        _RESEARCH_COST_MICROS + provider_cost_micros + collection.discarded_cost_micros,
-        market,
-        created_at,
-    )
+    _charge_research(budget, cost_micros, market, created_at)
     voting_forecasts, abstain_count = _partition_abstaining(collection.forecasts)
     votes = tuple(_build_model_vote(forecast) for forecast in voting_forecasts)
     shortfall_reason = _vote_shortfall_reason(
@@ -1773,7 +1790,10 @@ def _collect_votes(
         abstain_count=abstain_count,
     )
     return _VoteBundle(
-        votes=votes, forecasts=voting_forecasts, shortfall_reason=shortfall_reason
+        votes=votes,
+        forecasts=voting_forecasts,
+        shortfall_reason=shortfall_reason,
+        cost_micros=cost_micros,
     )
 
 
@@ -1864,6 +1884,7 @@ def _aggregate_into_record(
         source_notes=source_notes,
         rationale=rationale,
         coherence_sum=coherence_sum,
+        research_cost_micros=bundle.cost_micros,
         eligible_for_live=_full_run_eligible_for_live(
             canary_gate=canary_gate,
             provider_gate_ok=provider_gate_ok,
@@ -1891,6 +1912,7 @@ def run_pipeline(
     provider_factory: Callable[[EnsembleMemberLike], ForecastProvider] | None = None,
     calibration_map: CalibrationMap | None = None,
     provider_gate: ProviderTrackRecordGate | None = None,
+    search_price_micros: int = DEFAULT_SEARCH_PRICE_MICROS,
 ) -> ForecastRecord:
     """Run the twelve-stage pipeline into a schema-valid forecast record.
 
@@ -1974,6 +1996,9 @@ def run_pipeline(
             :data:`PROVIDER_GATE_HELD_EVENT` when any voting provider is unproven,
             independently of the canary gate (never short-circuited). It never
             changes which votes run.
+        search_price_micros: What each web search costs, in micros
+            (keyword-only). A caller that says nothing is booked at the default
+            price; pass ``0`` only for tools that reach no paid service.
 
     Returns:
         The produced, immutable forecast record.
@@ -1988,6 +2013,7 @@ def run_pipeline(
             the *market* -- rather than every vote for it in turn -- is what
             keeps an unscreened ticker out of the caller's ledger: there is no
             record to append.
+        MonthlyBudgetExhaustedError: If the UTC month has no room for this forecast.
         DailyBudgetExhaustedError: If ``budget`` is supplied and the run's UTC
             day is already exhausted; raised before any research.
         PerForecastBudgetExceededError: If ``budget`` is supplied and the run's
@@ -2014,13 +2040,15 @@ def run_pipeline(
     criteria = extract_resolution_criteria(market)
     base_rate_ppm = outside_view_base_rate(baseline)
     subquestions = decompose_subquestions(market)
-    citations = bounded_web_research(
+    research = bounded_web_research(
         subquestions, tools=research_tools, max_pages=max_pages
     )
+    citations = research.citations
+    search_cost_micros = research.searches * search_price_micros
     verdicts = verify_citations(research_tools, citations, as_of=created_at)
     verified_count = count_verified(verdicts)
     if verified_count == 0:
-        _charge_research(budget, _RESEARCH_COST_MICROS, market, created_at)
+        _charge_research(budget, search_cost_micros, market, created_at)
         return _build_abstention_record(
             market=market,
             baseline=baseline,
@@ -2028,6 +2056,7 @@ def run_pipeline(
             question_hash=question_hash,
             citations=citations,
             abstention_reason=ABSTENTION_NO_VERIFIED_CITATIONS,
+            research_cost_micros=search_cost_micros,
         )
     source_notes = assess_source_reliability(verdicts)
     counterpoints = adversarial_counterargument(subquestions)
@@ -2042,6 +2071,7 @@ def run_pipeline(
         budget=budget,
         ensemble=ensemble,
         provider_factory=provider_factory,
+        search_cost_micros=search_cost_micros,
     )
     if bundle.shortfall_reason is not None:
         return _build_abstention_record(
@@ -2051,6 +2081,7 @@ def run_pipeline(
             question_hash=question_hash,
             citations=citations,
             abstention_reason=bundle.shortfall_reason,
+            research_cost_micros=bundle.cost_micros,
         )
     return _aggregate_into_record(
         bundle,

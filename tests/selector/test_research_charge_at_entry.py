@@ -86,7 +86,7 @@ def test_the_real_pipeline_charge_leaves_every_entry_figure_untouched() -> None:
     free_figures = probe_figures(free)
     charged_figures = probe_figures(charged)
 
-    assert FULL_PIPELINE_RESEARCH_COST_MICROS == 3_000_000
+    assert FULL_PIPELINE_RESEARCH_COST_MICROS == 30_000
     assert free_figures == charged_figures
     assert charged_figures.net_edge_ppm == BASELINE_NET_EDGE_PPM
 

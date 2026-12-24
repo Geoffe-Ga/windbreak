@@ -379,8 +379,8 @@ def test_secrets_files_not_world_readable_fails_if_any_one_of_several_is_bad(
 
 
 def test_llm_budgets_configured_passes_on_the_spec_default_config() -> None:
-    """The built-in SPEC S16 default budget (per_forecast_micros=3000000,
-    per_day_micros=20000000) passes.
+    """The built-in SPEC S16 default budget (per_forecast_micros=3090000,
+    per_day_micros=20000000, per_month_micros=30000000) passes.
     """
     config = load_default_config()
 
@@ -401,10 +401,13 @@ def test_llm_budgets_configured_fails_when_per_forecast_budget_is_zero() -> None
     assert check.status is CheckStatus.FAIL
 
 
-def test_llm_budgets_configured_fails_when_per_day_budget_is_zero() -> None:
-    """A zeroed-out `per_day_micros` budget fails."""
+@pytest.mark.parametrize("limit", ["per_day_micros", "per_month_micros"])
+def test_llm_budgets_configured_fails_when_a_calendar_budget_is_zero(
+    limit: str,
+) -> None:
+    """A zeroed-out day or month fails."""
     config = load_default_config()
-    zero_budget = replace(config.forecast.budget, per_day_micros=0)
+    zero_budget = replace(config.forecast.budget, **{limit: 0})
     config = replace(config, forecast=replace(config.forecast, budget=zero_budget))
 
     check = check_credentials_llm_budgets_configured(config)

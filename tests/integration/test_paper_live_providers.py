@@ -724,6 +724,39 @@ def test_a_live_tick_ledgers_a_forecast_built_from_provider_responses(
     assert [f["probability_ppm"] for f in forecasts] == [_LIVE_VOTE_PPM]
 
 
+@pytest.mark.parametrize(
+    ("mode", "live_http", "booked"),
+    [(PROVIDER_TRANSPORT_LIVE, True, 7_000), (PROVIDER_TRANSPORT_CASSETTE, False, 0)],
+)
+def test_only_a_search_that_reaches_a_paid_service_is_booked(
+    books_dir: Path,
+    cassette_path: Path,
+    report_dir: Path,
+    tmp_path: Path,
+    mode: str,
+    live_http: bool,
+    booked: int,
+) -> None:
+    """The operator's own search price is booked live, and nothing offline."""
+    config = _config(mode=mode)
+    research = dataclasses.replace(config.forecast.research, search_price_micros=7_000)
+    config = dataclasses.replace(
+        config, forecast=dataclasses.replace(config.forecast, research=research)
+    )
+
+    deps = _build_deps(
+        books_dir=books_dir,
+        cassette_path=cassette_path,
+        report_dir=report_dir,
+        tmp_path=tmp_path,
+        config=config,
+        research_tools=None,
+        provider_http=_live_http() if live_http else None,
+    )
+
+    assert deps.search_price_micros == booked
+
+
 def test_an_unroutable_provider_abstains_rather_than_crashing_the_tick(
     books_dir: Path,
     cassette_path: Path,

@@ -46,7 +46,8 @@ Will the Fed cut rates in March? AI 62%, market 55%. Settles March 18, 2027.
   `forecast.vote_ensemble` whose key is exported, and only that one.
 - **With no key it says so.** The note reads `No forecast: AI unavailable.` and
   shows no number. The other reasons a note can give are that the AI gave no
-  usable answer, that it declined, that the AI spending limit is reached, and
+  usable answer, that it declined, that today's or this month's AI spending limit is
+  reached, and
   that the market has no price right now.
 - **Only a real answer is stored as a forecast.** A `ForecastCreated` row means
   an AI model answered. Every other run leaves a `ForecastNotMade` row with the
@@ -316,15 +317,13 @@ windbreak run --paper-books-dir ... --cassette-path ... --ledger-path ... \
   deliberately *not* wrapped: billing a list price for a replayed call would
   corrupt the cost accounting the table exists to keep honest.
 - **Budget headroom.** `forecast.budget.per_forecast_micros` defaults to
-  `6060000` -- the Stage-0 triage prior (`60000`) plus the fixed research charge
-  (`3000000`) plus the default three-member ensemble's worst case, which
+  `3090000` -- the Stage-0 triage prior (`60000`) plus three searches (`10000`
+  each) plus the default three-member ensemble's worst case, which
   `retry.max_cost_micros` bounds at `1000000` per member. That is the exact cost
   of the most expensive *correct* run, with zero headroom above it by design
   (SPEC §16.1). Raising `max_cost_micros` or the ensemble size without raising
   this ceiling will make ticks halt fail-closed on budget and produce no
-  forecast at all. Raising either money ceiling also changes
-  `screener.max_candidates_per_tick`, which is derived as
-  `per_day_micros // per_forecast_micros`.
+  forecast at all.
 
 ### Sizing the research fetch cache (issue #453)
 
@@ -1532,13 +1531,39 @@ force at the time of each decision are on the row itself.
 
 ### Respond to budget exhaustion
 
-`windbreak.forecast.budget.ResearchBudget` enforces SPEC S16's three research
-spend ceilings, mirrored in config at `config.forecast.budget.per_forecast_micros`
-(default 6,060,000 micros / $6.06), `config.forecast.budget.per_day_micros`
-(default 20,000,000 micros / $20), and `config.forecast.budget.max_pages`
-(default 20 pages per forecast). Two events name the two ways a run can be
-halted:
+`windbreak.forecast.budget.ResearchBudget` enforces four limits, set in config
+under `config.forecast.budget`:
 
+| Setting | Default | What it limits |
+| --- | --- | --- |
+| `per_forecast_micros` | 3,090,000 ($3.09) | one forecast |
+| `per_day_micros` | 20,000,000 ($20) | one UTC day |
+| `per_month_micros` | 30,000,000 ($30) | one UTC calendar month: the AI bill |
+| `max_pages` | 20 | web pages one forecast may fetch |
+
+**What is counted (issue #657).** A model call costs the tokens its reply says it
+used, at the published rates in `provider_transport.token_prices`. A live web
+search costs `forecast.research.search_price_micros` ($0.01 unless you set your
+search service's own price). A replayed run costs nothing. Two cases are counted
+high on purpose, because the real cost can't be known: a call that failed is
+counted at that provider's list price, and a reply with no token counts at $1.
+Rows written before this change booked a flat $3.00 per loop forecast, and count
+against the month they were written in.
+
+**The month stops early, not late.** A forecast is refused once what is left of
+the month is less than that forecast could cost: $1 for `windbreak forecast`,
+`per_forecast_micros` for the loop. So spending ends a little under the limit.
+The note then says "this month's AI spending limit is reached", everything else
+keeps running, and forecasts start again on the first of the next month (UTC).
+To change the limit, edit `per_month_micros` in your configuration. Set a limit
+with each AI provider as well: this one only knows what windbreak spent.
+`windbreak forecast` logs `AI spending this month: X of Y micros` after each run.
+
+Three events name the three ways a run can be halted:
+
+- `BUDGET_MONTH_EXHAUSTED` -- `ResearchBudget.ensure_day_open` halts a run
+  **before any research is attempted** when the UTC month has no room for it;
+  raises `MonthlyBudgetExhaustedError`.
 - `BUDGET_DAY_EXHAUSTED` -- `ResearchBudget.ensure_day_open` halts a run
   **before any research is attempted** once the current UTC day's cumulative
   spend is at or above the per-day ceiling; raises `DailyBudgetExhaustedError`.
@@ -1548,7 +1573,7 @@ halted:
   `PerForecastBudgetExceededError` only if that forecast's own cost *strictly
   exceeds* the per-forecast ceiling (an exactly-equal cost passes).
 
-Since issue #442 a third row is written on the *successful* path too:
+Since issue #442 a further row is written on the *successful* path too:
 
 - `ResearchSpendRecorded` -- one ledger row per charge, carrying `utc_day`,
   `market_ticker` and `cost_micros`. Nothing halts on it; it exists so the
@@ -1558,7 +1583,7 @@ The day bucket is keyed by the run's UTC calendar date
 (`datetime.astimezone(UTC).date().isoformat()`) -- it resets, not decays, at
 each UTC midnight; there is no manual reset lever and no partial-day rollover.
 
-When either error is raised: check which UTC day is exhausted (the error's
+When a day or forecast error is raised: check which UTC day is exhausted (the error's
 `utc_day` field) and how much was spent (`spent_micros`/`cost_micros` vs.
 `budget_micros`); a day-exhaustion halt clears itself automatically at the
 next UTC midnight, while a per-forecast breach is a signal to look at that
@@ -1574,7 +1599,7 @@ tick that bundle runs. There is deliberately no `budget` parameter on
 through which an unlimited or absent budget could arrive.
 
 A halted market appends exactly one `ResearchBudgetHalted` ledger row (component
-`scheduler`) carrying `halt_kind` (`per_day` or `per_forecast`), `utc_day`,
+`scheduler`) carrying `halt_kind` (`per_day`, `per_month` or `per_forecast`), `utc_day`,
 `spent_micros`, and `budget_micros`. The tick then **skips that market's
 forecast, select, and approve stages and stops walking its remaining
 candidates**, but still emits its heartbeat, equity sample, positions snapshot,
@@ -1609,9 +1634,8 @@ one hardcoded ticker: it screens the venue's market universe and forecasts up to
 `3`). The screen itself is free -- the four §16 filters are integer comparisons
 over market metadata and a book, with no model calls -- so it is the *candidate
 bound*, not the screen, that caps a tick's research bill at
-`max_candidates_per_tick x per_forecast_micros`. The default `3` is
-`per_day_micros // per_forecast_micros` at their own defaults, so a single tick
-cannot plan to spend more than a whole worst-case day. Raising
+`max_candidates_per_tick x per_forecast_micros`. At the defaults that is $9.27,
+so a single tick cannot plan to spend more than a day. Raising
 `max_candidates_per_tick` without raising `per_day_micros` simply moves the
 day's halt earlier in the day; a value below `1` is refused at startup by
 `build_paper_deps`.
@@ -1620,23 +1644,18 @@ Markets the walk did not reach get **no** `ScreenDecisionRecorded` row. That is
 deliberate: the ledger states which markets were examined and does not claim a
 verdict on markets the tick never looked at.
 
-**Operator arithmetic.** With the SPEC defaults -- a 20,000,000-micro day
-ceiling against the fixed 3,000,000-micro per-forecast research charge -- a UTC
-day permits **7 charged forecasts** before research halts for the rest of that
-day. There is no partial-day rollover: the bucket resets, it does not decay.
-
-**The daily ceiling is now the *only* governor of research spend (issue #483).**
+**The daily and monthly limits are the only governors of research spend (issue #483).**
 The entry gate used to subtract a forecast's whole research cost from the net
 edge of a fixed 1.00-contract probe. A binary contract's gross edge over one
-contract cannot exceed 1,000,000 ppm and the charge is 3,000,000 micros, so
+contract cannot exceed 1,000,000 ppm and the charge then was 3,000,000 micros, so
 `net_edge_min` was arithmetically unreachable for every market at every price
 -- spend was held near zero by an accident, not by a policy. The owner's
 2026-08-10 decision removed that subtraction and moved governance here. Read
-that as an operational fact: the number below is what stands between an
+that as an operational fact: these two numbers are what stand between an
 unattended loop and its LLM bill.
 
 **Caveat -- a negative ceiling now aborts startup.** The YAML loader applies no
-range checks, so a negative `per_forecast_micros`/`per_day_micros`/`max_pages`
+range checks, so a negative value for any of the four
 reaches the composition root intact and `ResearchBudget` rejects it with a
 `ValueError` while `--paper` is starting. That is the intended fail-closed
 outcome: a loop that cannot determine its ceiling must not run. A **zero**

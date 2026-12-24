@@ -318,7 +318,7 @@ def test_screened_market_record_bundles_epic_surface(
 
     # `_RESEARCH_COST_MICROS` is a private pipeline constant (SPEC stub); pin
     # its documented value directly rather than importing it.
-    assert record.research_cost_micros == 3_000_000
+    assert record.research_cost_micros == 30_000
 
     cost_events = ledger.events_by_type(PROVIDER_VOTE_COSTED_EVENT)
     assert len(cost_events) == 3

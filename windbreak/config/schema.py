@@ -310,17 +310,10 @@ class ScreenerConfig:
     ensemble vote books real money against
     :class:`ForecastBudget`'s per-forecast and per-day ceilings, so an unbounded
     universe is an unbounded bill whose only stopping condition is a fail-closed
-    halt. The default of ``3`` is derived rather than invented: it is
-    ``per_day_micros // per_forecast_micros`` at their own defaults
-    (``20_000_000 // 6_060_000``), i.e. the most forecasts a *worst-case* day can
-    afford at all. A tick therefore cannot plan to spend more than a whole day's
-    research budget, and raising either ceiling is what raises this bound --
-    never the other way round.
-
-    The derivation is documented here but *stored* as a literal, because a
-    computed default would silently follow a ceiling change instead of forcing
-    someone to look at it. A test pins the equality, so editing either money
-    ceiling without revisiting this bound fails the suite (issue #394).
+    halt. The default of ``3`` costs at most 9_270_000 micros even if every
+    forecast is a worst case, so a tick cannot plan to spend more than a whole
+    day's research budget. A test pins that, so raising the bound or the
+    per-forecast ceiling past it fails the suite (issue #394).
 
     Attributes:
         category_blocklist: Topical categories no market may be screened in from.
@@ -349,7 +342,7 @@ class ScreenerConfig:
 
 @dataclass(frozen=True, slots=True)
 class ForecastBudget:
-    """Per-forecast and per-day research spend caps (micro-dollar units).
+    """Per-forecast, per-day and per-month AI spend caps (micro-dollar units).
 
     ``per_forecast_micros`` mirrors
     :data:`windbreak.forecast.budget.DEFAULT_PER_FORECAST_BUDGET_MICROS` exactly
@@ -358,18 +351,13 @@ class ForecastBudget:
     and the intended headroom above that worst case is **zero**::
 
         per_forecast_micros = stage0_prior_cost                    #    60_000
-                            + full_pipeline_research_cost          # 3_000_000
+                            + searches * search_price              # 3 x 10_000
                             + ensemble_size * max_cost_micros      # 3 x 1_000_000
-                            = 6_060_000
+                            = 3_090_000
 
-    It was ``3_000_000`` until issue #269's follow-up 4, which is to say exactly
-    the fixed research charge -- leaving *zero* room for the votes themselves,
-    so the first live tick with failing providers breached the ceiling and
-    produced no forecast at all. That follow-up raised it to ``6_000_000``, but
-    derived that figure from ``3_000_000 + 3 x 1_000_000`` and omitted the
-    Stage-0 triage charge, which is levied against the same forecast. The
-    default was therefore ``60_000`` micros short of its own stated worst case;
-    issue #394 closes that gap and pins every term.
+    It was ``6_060_000`` while every forecast booked a flat ``3_000_000`` for
+    research whatever it did (issue #657). Real costs replaced that charge, so
+    the ceiling dropped with it.
 
     Anything lower guarantees breaches on a healthy run. Anything higher is
     slack the guard cannot see into -- a ceiling above any reachable cost is an
@@ -383,16 +371,23 @@ class ForecastBudget:
     per-forecast ceiling now binds on the healthy path and not only when
     providers are failing.
 
+    ``per_month_micros`` is the bill's real limit (SPEC S1.3): $30 a calendar
+    month, decided by the owner. Unlike the day's, it stops *before* a forecast
+    that could take the month over it, so spending ends a little under $30.
+
     Attributes:
         per_forecast_micros: The ceiling one forecast's research plus provider
             votes may spend, in micros.
         per_day_micros: The ceiling all forecasts in one UTC day may spend, in
             micros.
+        per_month_micros: The limit all forecasts in one UTC calendar month may
+            spend, in micros.
         max_pages: The maximum pages one forecast's bounded web research fetches.
     """
 
-    per_forecast_micros: int = 6060000
+    per_forecast_micros: int = 3090000
     per_day_micros: int = 20000000
+    per_month_micros: int = 30000000
     max_pages: int = 20
 
 
@@ -526,6 +521,10 @@ class ResearchSettings:
             the life of the run. Must be a positive byte count; a
             non-positive value is refused at composition rather than
             reinterpreted.
+        search_price_micros: What the search service publishes as the price of
+            one search, in micros. Every search made is booked at it (issue
+            #657), so set it to your own service's price; the default of one cent
+            is the upper end of what they publish.
     """
 
     search_endpoint_url: str = UNCONFIGURED_PLACEHOLDER
@@ -535,6 +534,7 @@ class ResearchSettings:
     fetch_max_bytes: int = 2_000_000
     allowed_content_types: tuple[str, ...] = ("text/html",)
     cache_max_bytes: int = DEFAULT_RESEARCH_CACHE_MAX_BYTES
+    search_price_micros: int = 10_000
 
 
 #: Transport-selection token naming the recorded offline replay cassette. The
