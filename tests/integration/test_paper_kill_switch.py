@@ -98,9 +98,9 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from tests.integration.conftest import FIXED_NOW_EPOCH_S, ledger_path_for
+from tests.research_costs import RECORDED_RESEARCH_COST_MICROS
 from windbreak.alerts.dispatch import AlertDispatcher, LoggingLedgerWriter
 from windbreak.alerts.registry import AlertSeverity, AlertType
-from windbreak.forecast.budget import FULL_PIPELINE_RESEARCH_COST_MICROS
 from windbreak.ledger.store import SqliteLedgerStore
 from windbreak.numeric.types import MoneyMicros
 from windbreak.riskkernel.modes import Mode
@@ -189,7 +189,7 @@ _DELIVERY_KEYS = {"sink", "outcome", "fallback"}
 #: a bound, because "greater than zero" is precisely the assertion that let this
 #: defect survive: a `PAUSED` beat charged *this same number*, so only comparing
 #: the number itself could tell the two behaviours apart.
-_PAPER_BEAT_RESEARCH_MICROS = FULL_PIPELINE_RESEARCH_COST_MICROS
+_PAPER_BEAT_RESEARCH_MICROS = RECORDED_RESEARCH_COST_MICROS
 
 #: A per-UTC-day ceiling admitting exactly two PAPER beats and no third. Small
 #: enough that a handful of non-trading beats would exhaust it outright, which

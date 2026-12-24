@@ -75,10 +75,9 @@ def test_research_settings_is_frozen() -> None:
 def test_research_settings_defaults_are_fail_closed_operator_placeholders() -> None:
     """The bare no-arg default matches the "operator must configure this"
     idiom `AlertSink`/`ModelRef`/`FutureSearchProviderSettings` all use for a
-    field with no safe real-world default, and fails *closed*:
-    `allowed_research_hosts` defaults empty, so an unconfigured deployment's
-    live-research egress allowlist contributes zero hosts rather than an
-    invented, plausible-looking one.
+    field with no safe real-world default. `allowed_research_hosts` defaults
+    empty, so it adds no host to the credentialed egress allowlist; pages are
+    read under research's own public-site rule instead.
     """
     settings = ResearchSettings()
 
@@ -92,6 +91,21 @@ def test_research_settings_defaults_are_fail_closed_operator_placeholders() -> N
     assert settings.fetch_max_bytes > 0
     assert settings.cache_max_bytes > settings.fetch_max_bytes
     assert isinstance(settings.allowed_content_types, tuple)
+
+
+def test_the_default_research_model_needs_no_key_or_price_of_its_own() -> None:
+    """It is one of the default votes' models, so a deployment that can vote can
+    research, and its tokens are booked at a published rate (issue #651).
+    """
+    forecast = ForecastConfig()
+    model = forecast.research.model
+
+    assert (model.provider, model.model) in {
+        (member.provider, member.model_version) for member in forecast.vote_ensemble
+    }
+    assert model.model in {
+        price.model_version for price in forecast.provider_transport.token_prices
+    }
 
 
 def test_research_settings_leaves_are_never_float() -> None:

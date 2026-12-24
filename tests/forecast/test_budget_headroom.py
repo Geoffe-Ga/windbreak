@@ -40,7 +40,6 @@ state (see `test_budget.py`'s module docstring for the same convention).
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
 
 import pytest
 
@@ -59,17 +58,13 @@ from windbreak.forecast.budget import (
     DEFAULT_VOTE_ENSEMBLE_SIZE,
     FIRST_LOOK_ATTEMPT_COST_MICROS,
     FULL_PIPELINE_RESEARCH_COST_MICROS,
-    SEARCHES_PER_FORECAST,
+    RESEARCH_ATTEMPT_COST_MICROS,
     STAGE0_PRIOR_COST_MICROS,
     InMemoryBudgetLedger,
     PerForecastBudgetExceededError,
     ResearchBudget,
 )
-from windbreak.forecast.pipeline import decompose_subquestions
 from windbreak.forecast.providers import DEFAULT_VOTE_ENSEMBLE
-
-if TYPE_CHECKING:
-    from windbreak.connector.models import NormalizedMarket
 
 #: A timezone-aware instant for every charge below; the exact day is irrelevant
 #: because no test here approaches the per-day ceiling.
@@ -97,10 +92,10 @@ def test_the_per_forecast_ceiling_equals_its_documented_worst_case() -> None:
     precisely the silent drift this test exists to catch.
     """
     assert STAGE0_PRIOR_COST_MICROS == 60_000
-    assert FULL_PIPELINE_RESEARCH_COST_MICROS == 30_000
+    assert FULL_PIPELINE_RESEARCH_COST_MICROS == 1_000_000
     assert DEFAULT_VOTE_ENSEMBLE_SIZE == 3
     assert DEFAULT_PER_MEMBER_VOTE_CEILING_MICROS == 1_000_000
-    assert DEFAULT_PER_FORECAST_BUDGET_MICROS == 3_090_000
+    assert DEFAULT_PER_FORECAST_BUDGET_MICROS == 4_060_000
 
 
 def test_the_ceiling_is_the_sum_of_its_terms_and_not_merely_a_larger_number() -> None:
@@ -126,9 +121,10 @@ def test_the_first_looks_limit_is_three_tries() -> None:
     assert STAGE0_PRIOR_COST_MICROS == 3 * FIRST_LOOK_ATTEMPT_COST_MICROS
 
 
-def test_a_forecast_searches_once_per_subquestion(market: NormalizedMarket) -> None:
-    """Adding a subquestion without raising the ceiling fails here."""
-    assert len(decompose_subquestions(market)) == SEARCHES_PER_FORECAST
+def test_the_researchs_limit_leaves_room_for_three_tries() -> None:
+    """The limit is what its retries are held to, so the term is a true bound."""
+    assert RESEARCH_ATTEMPT_COST_MICROS == 300_000
+    assert 3 * RESEARCH_ATTEMPT_COST_MICROS <= FULL_PIPELINE_RESEARCH_COST_MICROS
 
 
 def test_the_configured_search_price_matches_the_engine_default() -> None:

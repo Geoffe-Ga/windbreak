@@ -109,13 +109,12 @@ INFO = "INFO"
 #: The prefix every startup fold line carries, whatever source won.
 FOLD_PREFIX = "research evidence source="
 
-#: The four configuration leaves the warning's remedy names, as field paths to
+#: The three configuration leaves the warning's remedy names, as field paths to
 #: be walked out of the live schema rather than trusted as strings.
 REMEDY_LEAVES = [
     ("forecast", "replay_corpus", "mode"),
     ("forecast", "replay_corpus", "corpus_dir"),
     ("forecast", "provider_transport", "mode"),
-    ("forecast", "research", "search_endpoint_url"),
 ]
 
 

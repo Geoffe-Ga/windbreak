@@ -13,15 +13,16 @@ import json
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import pytest
 
+from tests import research_replies
 from tests.kalshi_catalog import THIN_BOOK, Listing, answer
 from windbreak.main import main
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterator, Mapping
 
 _FIXTURES = Path(__file__).resolve().parent / "fixtures" / "exchange" / "kalshi"
 _TICKER = "KXFEDCUT-27MAR"
@@ -53,6 +54,17 @@ _AI_REPLIES: dict[str, dict[str, Any]] = {
     },
 }
 
+_RESEARCH_REPLIES = {
+    research_replies.ANTHROPIC_URL: research_replies.anthropic_reply,
+    research_replies.OPENAI_URL: research_replies.openai_reply,
+}
+
+#: One market's research: 20,000 tokens in and 1,000 out at the default models'
+#: $2 and $10 a million, and two searches at a cent.
+_RESEARCH_MICROS = 40_000 + 10_000 + 20_000
+#: Its answer: 500 tokens in and 2,000 out at the same prices.
+_ANSWER_MICROS = 21_000
+
 
 class _Reply:
     """A minimal ``requests``-shaped response."""
@@ -79,9 +91,12 @@ class _Wire:
     def __init__(self) -> None:
         """Start with a healthy venue and healthy AI vendors."""
         self.ai_requests: list[dict[str, Any]] = []
+        self.research_requests: list[dict[str, Any]] = []
         self.venue_hosts: set[str] = set()
         self.ai_status = 200
+        self.findings: list[dict[str, str]] = [research_replies.finding()]
         self.listings: tuple[Listing, ...] | None = None
+        self.web = _Web()
 
     def get(
         self, url: str, *, params: Mapping[str, str] | None = None, **_kwargs: object
@@ -125,17 +140,57 @@ class _Wire:
         Returns:
             The recorded reply, or an error with the scripted status.
         """
-        self.ai_requests.append(
-            {
-                "method": method,
-                "url": url,
-                "headers": dict(headers),
-                "body": json.loads(data),
-            }
+        body = json.loads(data)
+        researching = "tools" in body
+        (self.research_requests if researching else self.ai_requests).append(
+            {"method": method, "url": url, "headers": dict(headers), "body": body}
         )
         if self.ai_status != 200:
             return _Reply(self.ai_status, {"error": "no"})
+        if researching:
+            return _Reply(200, _RESEARCH_REPLIES[url](self.findings))
         return _Reply(200, _AI_REPLIES[url])
+
+
+class _Page:
+    """A streamed ``requests`` response holding one web page."""
+
+    status_code = 200
+    headers: ClassVar[dict[str, str]] = {"content-type": "text/html; charset=utf-8"}
+
+    def __enter__(self) -> _Page:
+        """Open the response."""
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        """Close it."""
+
+    def iter_content(self, _size: int) -> Iterator[bytes]:
+        """Yield the page."""
+        yield research_replies.NEWS_PAGE.encode()
+
+
+class _Web:
+    """Stands in for the public web and remembers every page read."""
+
+    def __init__(self) -> None:
+        """Start with nothing read."""
+        self.cookies: dict[str, str] = {}
+        self.read: list[tuple[str, dict[str, str]]] = []
+
+    def get(self, url: str, *, headers: Mapping[str, str], **_: object) -> _Page:
+        """Serve the one page.
+
+        Args:
+            url: The address.
+            headers: The request headers.
+            **_: Ignored.
+
+        Returns:
+            The page.
+        """
+        self.read.append((url, dict(headers)))
+        return _Page()
 
 
 @pytest.fixture
@@ -150,6 +205,9 @@ def wire(monkeypatch: pytest.MonkeyPatch) -> _Wire:
     """
     session = _Wire()
     monkeypatch.setattr("requests.Session", lambda: session)
+    monkeypatch.setattr(
+        "windbreak.net.public_web.public_web_session", lambda: session.web
+    )
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     return session
@@ -251,8 +309,61 @@ def test_the_whole_path_ends_in_a_note(
     assert created["ai_probability_ppm"] == 620_000
     assert created["probability_ppm"] == 573_100
     assert created["market_price_baseline_pips"] == 5_500
-    # 500 tokens in at $2 a million and 2,000 out at $10 a million.
-    assert created["research_cost_micros"] == 21_000
+    assert created["research_cost_micros"] == _RESEARCH_MICROS + _ANSWER_MICROS
+
+
+@pytest.mark.parametrize(
+    ("env_var", "url", "model"),
+    [
+        ("ANTHROPIC_API_KEY", research_replies.ANTHROPIC_URL, "claude-sonnet-5-6"),
+        ("OPENAI_API_KEY", research_replies.OPENAI_URL, "gpt-6.2-sol"),
+    ],
+)
+def test_the_same_model_researches_first_with_its_one_key(
+    wire: _Wire,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    env_var: str,
+    url: str,
+    model: str,
+) -> None:
+    """The quote it found is checked on its page and then shown to it, and the
+    page is read without the key.
+    """
+    monkeypatch.setenv(env_var, "a-canary-key")
+
+    assert _run(tmp_path) == 0
+
+    [request] = wire.research_requests
+    assert (request["url"], request["body"]["model"]) == (url, model)
+    [(page, headers)] = wire.web.read
+    assert page == research_replies.NEWS_URL
+    assert "a-canary-key" not in str(headers)
+    assert research_replies.NEWS_QUOTE in str(wire.ai_requests[0]["body"])
+    [research] = _rows(tmp_path, "ResearchRecorded")
+    [created] = _rows(tmp_path, "ForecastCreated")
+    assert research["forecast_id"] == created["forecast_id"]
+    assert research_replies.NEWS_QUOTE in str(research["findings"])
+
+
+def test_a_quote_nobody_can_find_buys_no_forecast(
+    wire: _Wire,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A made-up quote is caught on its page, and the note says what happened."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", _ANTHROPIC_CANARY)
+    wire.findings = [research_replies.finding(quote="nobody on this page said that")]
+
+    assert _run(tmp_path) == 0
+
+    assert capsys.readouterr().out == (
+        "Will the Fed cut rates in March? No forecast: no source could be found "
+        "and checked.\n"
+    )
+    assert wire.ai_requests == []
+    assert _rows(tmp_path, "ForecastCreated") == []
 
 
 def test_with_no_key_the_note_says_ai_unavailable_and_shows_no_number(
@@ -264,7 +375,7 @@ def test_with_no_key_the_note_says_ai_unavailable_and_shows_no_number(
     note = capsys.readouterr().out
     assert note == "Will the Fed cut rates in March? No forecast: AI unavailable.\n"
     assert not any(character.isdigit() for character in note)
-    assert wire.ai_requests == []
+    assert wire.ai_requests == wire.research_requests == []
     assert _rows(tmp_path, "ForecastCreated") == []
     assert _rows(tmp_path, "ForecastNotMade")[0]["reason"] == "ai_unavailable"
 
@@ -278,7 +389,7 @@ def test_with_both_keys_only_one_model_is_paid(
 
     assert _run(tmp_path) == 0
 
-    assert len(wire.ai_requests) == 1
+    assert len(wire.ai_requests) == len(wire.research_requests) == 1
 
 
 def test_a_refused_ai_call_is_not_a_forecast(
@@ -309,7 +420,7 @@ def test_a_full_month_stops_the_ai_and_the_note_says_so(
     monkeypatch.setenv("ANTHROPIC_API_KEY", _ANTHROPIC_CANARY)
     config = tmp_path / "windbreak.yaml"
     config.write_text(
-        "forecast:\n  budget: {per_month_micros: 1020999}\n", encoding="utf-8"
+        "forecast:\n  budget: {per_month_micros: 2090999}\n", encoding="utf-8"
     )
 
     assert _run(tmp_path, "--config", str(config)) == 0
@@ -317,7 +428,7 @@ def test_a_full_month_stops_the_ai_and_the_note_says_so(
     assert _run(tmp_path, "--config", str(config)) == 0
 
     assert "AI 62%" in first.out
-    assert "AI spending this month: 21000 of 1020999 micros" in first.err
+    assert "AI spending this month: 91000 of 2090999 micros" in first.err
     assert capsys.readouterr().out == (
         "Will the Fed cut rates in March? No forecast: this month's AI spending "
         "limit is reached.\n"

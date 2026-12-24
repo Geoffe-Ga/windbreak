@@ -394,13 +394,14 @@ class ForecastBudget:
     and the intended headroom above that worst case is **zero**::
 
         per_forecast_micros = stage0_prior_cost                    #    60_000
-                            + searches * search_price              # 3 x 10_000
+                            + research_max_cost                    # 1_000_000
                             + ensemble_size * max_cost_micros      # 3 x 1_000_000
-                            = 3_090_000
+                            = 4_060_000
 
     It was ``6_060_000`` while every forecast booked a flat ``3_000_000`` for
-    research whatever it did (issue #657). Real costs replaced that charge, so
-    the ceiling dropped with it.
+    research whatever it did (issue #657), then ``3_090_000`` while research was
+    three plain searches. An AI model does the research now (issue #651), and its
+    term is what that model's tries may cost.
 
     Anything lower guarantees breaches on a healthy run. Anything higher is
     slack the guard cannot see into -- a ceiling above any reachable cost is an
@@ -428,7 +429,7 @@ class ForecastBudget:
         max_pages: The maximum pages one forecast's bounded web research fetches.
     """
 
-    per_forecast_micros: int = 3090000
+    per_forecast_micros: int = 4060000
     per_day_micros: int = 20000000
     per_month_micros: int = 30000000
     max_pages: int = 20
@@ -468,6 +469,18 @@ def _default_ensemble() -> tuple[ModelRef, ...]:
         ModelRef("anthropic", "pinned-by-operator"),
         ModelRef("openai", "pinned-by-operator"),
     )
+
+
+def _default_research_model() -> ModelRef:
+    """Return the default model that does the web research (issue #651).
+
+    One of the default votes' own models, so research needs no key the votes
+    don't already need.
+
+    Returns:
+        The pinned default.
+    """
+    return ModelRef("anthropic", "claude-sonnet-5-6")
 
 
 def _default_triage_model() -> ModelRef:
@@ -540,21 +553,16 @@ DEFAULT_RESEARCH_CACHE_MAX_BYTES: int = 268_435_456
 class ResearchSettings:
     """The live web-research config-schema section (issue #192).
 
-    Backs the :class:`windbreak.forecast.providers.search_live.LiveSearchTransport`
-    / :class:`windbreak.forecast.providers.fetch_live.LiveFetchTransport` pair
-    and the outbound-allowlist host derivation in
-    :func:`windbreak.net.allowlist.allowlist_from_config`. Per SPEC §6.1 every
+    An AI model searches the web for each question and its quotes are checked on
+    their pages (issue #651); see :mod:`windbreak.forecast.research`. The search
+    is the AI vendor's own, so it needs no account of its own. Per SPEC §6.1 every
     leaf is an integer, string, or tuple of strings -- never a float.
 
-    ``search_endpoint_url`` has no safe real-world default, so -- like
-    :class:`AlertSink`, :class:`ModelRef`, and
-    :class:`FutureSearchProviderSettings` -- it defaults to the "operator must
-    fill this in" placeholder, and live research stays off until it is set.
-
     Attributes:
-        search_endpoint_url: The search endpoint a live search POSTs to.
-        search_api_key_env: The environment variable a live recorder reads the
-            search API key from; never a secret itself, only the var's *name*.
+        search_endpoint_url: Not read by a live run. The recorder in
+            ``scripts/record_research_cassettes.py`` searches here.
+        search_api_key_env: Not read by a live run. Names the environment
+            variable that same recorder reads its search key from.
         allowed_research_hosts: The only hosts live research may read. Empty,
             the default, means any public site (issue #651). Either way it never
             reads the exchange's own site, a private address, or anything that
@@ -570,10 +578,13 @@ class ResearchSettings:
             the life of the run. Must be a positive byte count; a
             non-positive value is refused at composition rather than
             reinterpreted.
-        search_price_micros: What the search service publishes as the price of
-            one search, in micros. Every search made is booked at it (issue
-            #657), so set it to your own service's price; the default of one cent
-            is the upper end of what they publish.
+        search_price_micros: What the AI vendor charges for one web search, in
+            micros, on top of the model's tokens. Every search made is booked at
+            it (issue #657). Both supported vendors publish one cent.
+        model: The AI model that does the research.
+        model_timeout_seconds: The longest one research request may take, in
+            whole seconds. Longer than a vote's, because the model reads several
+            pages before it answers.
     """
 
     search_endpoint_url: str = UNCONFIGURED_PLACEHOLDER
@@ -584,6 +595,8 @@ class ResearchSettings:
     allowed_content_types: tuple[str, ...] = ("text/html",)
     cache_max_bytes: int = DEFAULT_RESEARCH_CACHE_MAX_BYTES
     search_price_micros: int = 10_000
+    model: ModelRef = field(default_factory=_default_research_model)
+    model_timeout_seconds: int = 300
 
 
 #: Transport-selection token naming the recorded offline replay cassette. The

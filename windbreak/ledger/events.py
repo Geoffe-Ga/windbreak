@@ -37,6 +37,10 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING, cast
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 #: All-zero, SHA-256-width sentinel used as the ``prev_hash`` of the first
 #: record in a chain, since it has no predecessor to link back to.
@@ -1834,6 +1838,84 @@ class FirstLookRecorded(Event):
 
 
 @dataclass(frozen=True)
+class ResearchRecorded(Event):
+    """Records what an AI model's web research came to (issue #651).
+
+    Written after the ``ForecastCreated`` it belongs to, abstentions included, so
+    a forecast's evidence can be read back, and so can what was thrown out.
+
+    Attributes:
+        forecast_id: The forecast the research was for, or ``""`` when it ended
+            in no forecast.
+        market_ticker: The market researched.
+        model_version: The model that searched.
+        searches: How many paid searches it made.
+        cost_micros: What it cost, in micros. Already part of the forecast's own
+            ``research_cost_micros``.
+        failure_code: Why the model gave no readable answer, or ``""``.
+        findings: One mapping per finding with its ``outcome``, ``url``,
+            ``quote`` and ``statement``. Only one whose outcome is ``"checked"``
+            had its quote found on its page.
+    """
+
+    forecast_id: str
+    market_ticker: str
+    model_version: str
+    searches: int
+    cost_micros: int
+    failure_code: str
+    findings: tuple[Mapping[str, str], ...]
+    event_type: str = field(init=False)
+    payload_schema_version: int = field(init=False)
+    payload: dict[str, object] = field(init=False)
+
+    def __post_init__(self) -> None:
+        """Assemble the payload and derive the base ``Event`` fields."""
+        payload: dict[str, object] = {
+            "forecast_id": self.forecast_id,
+            "market_ticker": self.market_ticker,
+            "model_version": self.model_version,
+            "searches": self.searches,
+            "cost_micros": self.cost_micros,
+            "failure_code": self.failure_code,
+            "findings": [dict(finding) for finding in self.findings],
+        }
+        _derive_typed_event(self, payload)
+
+
+def research_recorded(
+    payload: Mapping[str, object],
+    *,
+    component: str,
+    forecast_id: str,
+    market_ticker: str,
+) -> ResearchRecorded:
+    """Build the row for one research run from what the forecast engine reported.
+
+    Args:
+        payload: The engine's own account of the run, as
+            :meth:`windbreak.forecast.research.ResearchResult.to_payload` writes
+            it.
+        component: The component recording it (keyword-only).
+        forecast_id: The forecast it was for, or ``""`` (keyword-only).
+        market_ticker: The market researched (keyword-only).
+
+    Returns:
+        The event to append.
+    """
+    return ResearchRecorded(
+        component=component,
+        forecast_id=forecast_id,
+        market_ticker=market_ticker,
+        model_version=cast("str", payload["model_version"]),
+        searches=cast("int", payload["searches"]),
+        cost_micros=cast("int", payload["cost_micros"]),
+        failure_code=cast("str", payload["failure_code"]),
+        findings=tuple(cast("list[Mapping[str, str]]", payload["findings"])),
+    )
+
+
+@dataclass(frozen=True)
 class ExchangeStatusObserved(Event):
     """Records one observation of the exchange's trading status (issue #342).
 
@@ -1932,6 +2014,7 @@ EVENT_TYPES: dict[str, type[Event]] = {
     "ProviderGateHeld": ProviderGateHeld,
     "ResearchBudgetHalted": ResearchBudgetHalted,
     "FirstLookRecorded": FirstLookRecorded,
+    "ResearchRecorded": ResearchRecorded,
     "ExchangeStatusObserved": ExchangeStatusObserved,
     "PipelineHeartbeatRecorded": PipelineHeartbeatRecorded,
 }

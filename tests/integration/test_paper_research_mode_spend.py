@@ -73,7 +73,7 @@ import json
 from typing import TYPE_CHECKING, Any
 
 from tests.integration.conftest import FIXED_NOW_EPOCH_S, ledger_path_for
-from windbreak.forecast.budget import FULL_PIPELINE_RESEARCH_COST_MICROS
+from tests.research_costs import RECORDED_RESEARCH_COST_MICROS
 from windbreak.ledger.rebuild import forecasts_read_model
 from windbreak.riskkernel.demotion import DemotionTrigger
 from windbreak.riskkernel.modes import Mode
@@ -251,9 +251,9 @@ def test_a_demoted_research_loop_keeps_producing_the_evidence_that_promotes_it(
     assert deps.kernel.mode.may_trade() is False
     assert counts == [1, 2, 3]
     assert spends == [
-        FULL_PIPELINE_RESEARCH_COST_MICROS,
-        2 * FULL_PIPELINE_RESEARCH_COST_MICROS,
-        3 * FULL_PIPELINE_RESEARCH_COST_MICROS,
+        RECORDED_RESEARCH_COST_MICROS,
+        2 * RECORDED_RESEARCH_COST_MICROS,
+        3 * RECORDED_RESEARCH_COST_MICROS,
     ]
     assert [mode for _, mode in _heartbeat_modes(deps)] == ["RESEARCH"] * _BEATS
     deps.store.verify_chain()
@@ -350,7 +350,7 @@ def test_a_research_beat_is_byte_identical_to_a_paper_beat_but_for_the_mode(
     assert (
         "ResearchSpendRecorded",
         {
-            "cost_micros": FULL_PIPELINE_RESEARCH_COST_MICROS,
+            "cost_micros": RECORDED_RESEARCH_COST_MICROS,
             "market_ticker": "MKT-DEEP",
             "utc_day": "2024-12-24",
         },

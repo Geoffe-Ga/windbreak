@@ -11,9 +11,10 @@ chance each settles "yes", and writes a one-line note on each comparing the
 answer with the price. It places no bets and can't: it holds no Kalshi key and
 builds no way to send an order.
 
-**It costs money when an AI key is set.** Each market is one question to one
-model. With the default models that is usually a few cents a market, up to three
-markets a run. It counts against the same daily ceiling as the PAPER loop when
+**It costs money when an AI key is set.** Each market is one web-research
+request and one question, both to the same model. Expect tens of cents a market
+with the default models, up to three markets a run. That is an estimate: nothing
+has been bought yet. It counts against the same daily ceiling as the PAPER loop when
 both use the same ledger. Nothing stops a second run from asking about the same
 markets again, so don't put it on a timer yet (that is issue #658).
 
@@ -46,9 +47,14 @@ Will the Fed cut rates in March? AI 62%, market 55%, blend 57%. Settles March 18
   `forecast.vote_ensemble` whose key is exported, and only that one.
 - **With no key it says so.** The note reads `No forecast: AI unavailable.` and
   shows no number. The other reasons a note can give are that the AI gave no
-  usable answer, that it declined, that today's or this month's AI spending limit is
-  reached, and
-  that the market has no price right now.
+  usable answer, that it declined, that no source could be found and checked,
+  that its research cost more than one forecast may,
+  that today's or this month's AI spending limit is reached, and that the market
+  has no price right now.
+- **It researches first.** The model searches the web, and each quote it reports
+  is looked up on its page. Only the ones that are really there reach the model
+  when it's asked for its number. The ledger's `ResearchRecorded` row lists every
+  finding with its link and quote, and why any was thrown out.
 - **It reads old results first,** for free. See "Reading results from Kalshi".
 - **Only a real answer is stored as a forecast.** A `ForecastCreated` row means
   an AI model answered. Every other run leaves a `ForecastNotMade` row with the
@@ -156,9 +162,8 @@ and it can never emit an order intent -- it will keep beating, and keep
 reporting healthy, for as long as it runs. REMEDY: either replay a committed
 corpus (set forecast.replay_corpus.mode to 'replay' and
 forecast.replay_corpus.corpus_dir to that directory), or configure live research
-(set forecast.provider_transport.mode to 'live' and
-forecast.research.search_endpoint_url to your search endpoint). WHAT THIS DOES
-NOT CLAIM: it reads the research wiring this process actually composed and
+(set forecast.provider_transport.mode to 'live' and export the AI keys it names).
+WHAT THIS DOES NOT CLAIM: it reads the research wiring this process actually composed and
 nothing else. Its implication runs one way -- no evidence source means no
 intent, ever -- and it proves nothing about a deployment that has one, because
 the depth floor, the resolution horizon, the correlation declaration and the
@@ -335,26 +340,45 @@ windbreak run --paper-books-dir ... --cassette-path ... --ledger-path ... \
 - **Egress is still gated twice.** Each provider endpoint is screened against
   the deployment's own outbound allowlist *before any session exists* (SPEC
   S15); a provider host only reaches that allowlist by being named in
-  `forecast.vote_ensemble` or `forecast.triage_model`. The transport is then additionally pinned to that
-  one host. Redirects are refused, so an on-path responder cannot steer a dial
+  `forecast.vote_ensemble`, `forecast.triage_model` or `forecast.research.model`.
+  The transport is then additionally pinned to that one host. Redirects are refused, so an on-path responder cannot steer a dial
   elsewhere.
 - **A half-configuration refuses to start**, in either direction -- live mode
   with no live seam, or a live seam without live mode. Silently replaying a
   recording for an operator who asked for novel forecasts would hand them a
   paper tape they believed was the market. An unrecognized `mode` refuses too.
-- **Live providers and live research are independent, and unconfigured research
-  produces no evidence at all.** Leaving
-  `forecast.research.search_endpoint_url` unconfigured means research finds
-  nothing, so the pipeline abstains on zero verified citations *before* any vote
-  (SPEC S8.8). That is the correct fail-closed direction, but do not read it as
-  a benign default: a loop left this way abstains on **every tick, forever**,
-  and a week of uptime yields exactly the evidence that zero days would.
-  `research.search_endpoint_url` and `research.search_api_key_env` are
-  therefore **required** for any evidence-producing run, not optional.
+- **An AI model does the web research (issue #651).** It is given the question
+  and its vendor's own web search, and hands back quotes with their links. Each
+  page is then read and each quote looked up on it, and only the quotes that are
+  there reach the votes:
 
-  Configuring research clears **one** of the six barriers issue #481 mapped
-  between an activated PAPER loop and a single order intent, so do not read a
-  configured search endpoint as a working deployment. The end-to-end
+  ```yaml
+  forecast:
+    research:
+      model: {provider: anthropic, model: claude-sonnet-5-6}   # the default
+      model_timeout_seconds: 300
+      search_price_micros: 10000
+  ```
+
+  - No search account is needed, only that model's own AI key. To run on one
+    vendor's key, name that vendor's model here as well.
+  - A `ResearchRecorded` row in the ledger lists every finding, its link and
+    quote, and what became of it: `checked`, or why not (`quote_not_found`,
+    `unreachable`, `repeated`, `quote_length`, `site_not_allowed`, `page_limit`,
+    `publication_date_invalid`, `rejected`).
+  - When no quote survives, the forecast abstains before any vote is bought.
+    `research_failed` means the model gave no readable answer, so check the key
+    and the model name. `no_sources_found` and `no_quote_checked` are about the
+    question.
+  - `research.search_endpoint_url` and `research.search_api_key_env` are no
+    longer read by a run. Only the recorder in
+    `scripts/record_research_cassettes.py` uses them.
+  - **Not tried live yet.** It was built from both vendors' published API
+    references and made-up replies in that shape.
+
+  Working research clears **one** of the six barriers issue #481 mapped between
+  an activated PAPER loop and a single order intent, so don't read it as a
+  working deployment. The end-to-end
   composition that does reach an intent is the offline one in "Demonstrating
   the whole stack offline (the replay corpus)" (issue #510); it clears the
   remaining barriers with committed books, a declared correlation bucket and a
@@ -377,8 +401,8 @@ windbreak run --paper-books-dir ... --cassette-path ... --ledger-path ... \
   deliberately *not* wrapped: billing a list price for a replayed call would
   corrupt the cost accounting the table exists to keep honest.
 - **Budget headroom.** `forecast.budget.per_forecast_micros` defaults to
-  `3090000` -- the Stage-0 triage prior (`60000`) plus three searches (`10000`
-  each) plus the default three-member ensemble's worst case, which
+  `4060000` -- the Stage-0 triage prior (`60000`) plus the web research's limit
+  (`1000000`) plus the default three-member ensemble's worst case, which
   `retry.max_cost_micros` bounds at `1000000` per member. That is the exact cost
   of the most expensive *correct* run, with zero headroom above it by design
   (SPEC §16.1). Raising `max_cost_micros` or the ensemble size without raising
@@ -1727,22 +1751,23 @@ under `config.forecast.budget`:
 
 | Setting | Default | What it limits |
 | --- | --- | --- |
-| `per_forecast_micros` | 3,090,000 ($3.09) | one forecast |
+| `per_forecast_micros` | 4,060,000 ($4.06) | one forecast |
 | `per_day_micros` | 20,000,000 ($20) | one UTC day |
 | `per_month_micros` | 30,000,000 ($30) | one UTC calendar month: the AI bill |
 | `max_pages` | 20 | web pages one forecast may fetch |
 
 **What is counted (issue #657).** A model call costs the tokens its reply says it
-used, at the published rates in `provider_transport.token_prices`. A live web
-search costs `forecast.research.search_price_micros` ($0.01 unless you set your
-search service's own price). A replayed run costs nothing. Two cases are counted
+used, at the published rates in `provider_transport.token_prices`. A web search
+the research model makes costs `forecast.research.search_price_micros` ($0.01,
+what both AI vendors publish) on top of its tokens. A replayed run costs nothing. Two cases are counted
 high on purpose, because the real cost can't be known: a call that failed is
-counted at that provider's list price, and a reply with no token counts at $1.
+counted at that provider's list price ($0.30 for research), and a reply with no
+token counts at $1.
 Rows written before this change booked a flat $3.00 per loop forecast, and count
 against the month they were written in.
 
 **The month stops early, not late.** A forecast is refused once what is left of
-the month is less than that forecast could cost: $1 for `windbreak forecast`,
+the month is less than that forecast could cost: $2 for `windbreak forecast`,
 `per_forecast_micros` for the loop. So spending ends a little under the limit.
 The note then says "this month's AI spending limit is reached", everything else
 keeps running, and forecasts start again on the first of the next month (UTC).
@@ -1825,7 +1850,7 @@ one hardcoded ticker: it screens the venue's market universe and forecasts up to
 `3`). The screen itself is free -- the four §16 filters are integer comparisons
 over market metadata and a book, with no model calls -- so it is the *candidate
 bound*, not the screen, that caps a tick's research bill at
-`max_candidates_per_tick x per_forecast_micros`. At the defaults that is $9.27,
+`max_candidates_per_tick x per_forecast_micros`. At the defaults that is $12.18,
 so a single tick cannot plan to spend more than a day. Raising
 `max_candidates_per_tick` without raising `per_day_micros` simply moves the
 day's halt earlier in the day; a value below `1` is refused at startup by
