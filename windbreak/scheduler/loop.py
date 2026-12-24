@@ -5074,7 +5074,9 @@ def _refreshed_budget(deps: PaperTickDeps) -> PaperTickDeps:
     )
 
 
-def run_single_tick(deps: PaperTickDeps, *, beat: int) -> TickOutcome:
+def run_single_tick(
+    deps: PaperTickDeps, *, beat: int, forecasts_paused: bool = False
+) -> TickOutcome:
     """Drive one PAPER tick end to end, ledgering every stage (SPEC S5.3).
 
     The tick opens by screening the venue's market universe
@@ -5246,6 +5248,8 @@ def run_single_tick(deps: PaperTickDeps, *, beat: int) -> TickOutcome:
     Args:
         deps: The fully wired dependency bundle.
         beat: The 1-based tick sequence number, stamped on the heartbeat.
+        forecasts_paused: Whether to buy no forecasts, because an AI model or key
+            they need has stopped working (issue #693).
 
     Returns:
         A :class:`TickOutcome` summarizing the tick.
@@ -5280,7 +5284,8 @@ def run_single_tick(deps: PaperTickDeps, *, beat: int) -> TickOutcome:
     # is the defect, not the fix. Gating *before* the screen would be wrong in
     # the other direction: the screen is free and its rows are the honest
     # record of what a non-trading loop examined.
-    tradeable = candidates if deps.kernel.mode.may_research() else ()
+    may_forecast = deps.kernel.mode.may_research() and not forecasts_paused
+    tradeable = candidates if may_forecast else ()
     universe = _run_universe(deps, tradeable, created_at, heartbeat_epoch_s)
     # The kernel's *real* mode, never a hardcoded PAPER: a verification breach
     # drives it to HALT mid-tick, and a heartbeat still claiming PAPER would be

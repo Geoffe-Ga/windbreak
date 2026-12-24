@@ -2,7 +2,7 @@
 
 Defines :class:`AlertType` (the 14 verbatim SPEC S14 alert strings, one internal
 SPEC T12 crosscheck addition, ``GATE_COMPUTATION_MISMATCH``, the two messages an
-ordinary month brings the owner, an outage, and two warnings),
+ordinary month brings the owner, an outage, and what the bot watches for itself),
 :class:`AlertSeverity`, the
 :data:`ALERT_REGISTRY` mapping each type to a severity, a human-readable
 description and what the owner should do, and :func:`cli_token`, which derives a
@@ -48,14 +48,15 @@ _SEVERITY_LOG_LEVELS: Final[Mapping[AlertSeverity, int]] = MappingProxyType(
 
 
 class AlertType(enum.Enum):
-    """Operator alert types: the 14 verbatim SPEC S14 members plus six more.
+    """Operator alert types: the 14 verbatim SPEC S14 members plus nine more.
 
     The first 14 members are the alert strings defined verbatim in SPEC
     Section 14. ``GATE_COMPUTATION_MISMATCH`` is an internal SPEC T12 crosscheck
     addition (issue #186), not part of the closed S14 set. ``PAYDAY_REMINDER``
     and ``MONTHLY_STATEMENT`` aren't about anything wrong (issue #690).
     ``OUTAGE`` is something wrong that clears by itself (issue #673), and
-    ``DISK_LOW`` and ``KEY_ENDING`` something that is about to be (issue #693).
+    ``DISK_LOW``, ``KEY_ENDING`` and ``AI_MODEL_ENDING`` something that is about to
+    be (issue #693). ``KEY_REFUSED`` and ``AI_MODEL_RETIRED`` pause the forecasts.
     """
 
     MODE_CHANGE = "mode change"
@@ -77,6 +78,9 @@ class AlertType(enum.Enum):
     GATE_COMPUTATION_MISMATCH = "gate computation mismatch"
     DISK_LOW = "disk nearly full"
     KEY_ENDING = "key about to stop working"
+    KEY_REFUSED = "key refused"
+    AI_MODEL_ENDING = "ai model being retired"
+    AI_MODEL_RETIRED = "ai model retired"
     PAYDAY_REMINDER = "payday reminder"
     MONTHLY_STATEMENT = "monthly statement"
     OUTAGE = "outage"
@@ -107,6 +111,11 @@ _START_AGAIN: Final = (
     "If the kill switch is on, lift it with `windbreak rearm`. Then start the bot again"
 )
 
+#: How the owner moves the bot to another AI model. It never does so by itself.
+_CHANGE_MODEL: Final = (
+    "Pick another model, write its name and prices in the settings and start the bot "
+    "again. The runbook's section on changing an AI model says where."
+)
 
 #: The catalog of every alert type, how urgent it is and what to do about it.
 ALERT_REGISTRY: Final[Mapping[AlertType, AlertRegistration]] = MappingProxyType(
@@ -201,6 +210,22 @@ ALERT_REGISTRY: Final[Mapping[AlertType, AlertRegistration]] = MappingProxyType(
             "The SQL and Python dual-path gate computations disagreed on at "
             "least one metric (SPEC T12).",
             "Report this as a bug, and don't raise any limit until it's fixed.",
+        ),
+        AlertType.KEY_REFUSED: AlertRegistration(
+            AlertSeverity.CRITICAL,
+            "An AI company refused the bot's key, and forecasts are paused.",
+            "Make a new key on that company's site, put it where the old one was and "
+            "start the bot again.",
+        ),
+        AlertType.AI_MODEL_ENDING: AlertRegistration(
+            AlertSeverity.WARNING,
+            "An AI model the forecasts use has a retirement date.",
+            _CHANGE_MODEL,
+        ),
+        AlertType.AI_MODEL_RETIRED: AlertRegistration(
+            AlertSeverity.CRITICAL,
+            "An AI model the forecasts use is gone, and forecasts are paused.",
+            _CHANGE_MODEL,
         ),
         AlertType.PAYDAY_REMINDER: AlertRegistration(
             AlertSeverity.INFO, "A payday has come.", ""

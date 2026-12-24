@@ -326,7 +326,21 @@ forecast:
 - If you list your own `token_prices`, include this model. A model with no price
   is booked at two cents a look.
 
-Then export the keys the config *names* and start the loop as usual:
+#### Changing an AI model (issue #693)
+
+A model's name can stand in four places under `forecast`. Change it in each one that
+has the old name, then start the bot again:
+
+- `vote_ensemble`, as `model_version`.
+- `triage_model` and `research.model`, as `model`.
+- `provider_transport.token_prices`, with the new model's own prices. A model with
+  no price is booked at a high one, which uses up the month's budget early.
+
+Forecasts made with the old model stay in the record under its name.
+
+#### Starting
+
+Export the keys the config *names* and start the loop as usual:
 
 ```bash
 export ANTHROPIC_API_KEY=replace-with-a-real-key
@@ -792,6 +806,10 @@ resumes on the first beat after it ends:
 | The exchange has paused or closed | Every bet is refused as "exchange not open for trading" |
 | The AI doesn't answer | The market is asked about again an hour later |
 | The disk is nearly full | The beat does nothing (`mode=DISK_FULL`), and one `disk halt` alert says how much room it needs |
+
+One thing pauses forecasts and new bets until you act, without stopping the bot: an
+AI model that was retired, or an AI key that is refused. The message says which. See
+"Changing an AI model".
 
 **Stopping the PAPER loop with the kill switch (issue #441).**
 `windbreak kill --state-dir <dir>` writes a `KILL` file, and the PAPER loop
@@ -1603,6 +1621,13 @@ it.
       - {key: OPENAI_API_KEY, last_day: 2027-03-15}
   ```
 
+- **AI models.** Once an hour the bot asks each AI company about the models it uses,
+  which is free. You are told as soon as the company sets a date for retiring one,
+  with its newest model of the same kind as a proposal. Once a model is gone, or a
+  key is refused, no forecasts are made; open bets are still looked after. The bot
+  never changes models by itself: see "Changing an AI model".
+- **What it can't see coming:** a key that is cancelled early, and an AI account
+  that runs out of money.
 - **Power cuts.** Both shipped setups start again with the machine: the systemd
   units once enabled, and the containers as long as Docker itself starts at boot.
   Containers you stopped yourself stay stopped.
