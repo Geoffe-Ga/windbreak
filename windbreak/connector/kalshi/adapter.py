@@ -55,6 +55,7 @@ from windbreak.connector.kalshi.normalize import (
     normalize_order_book,
     payload_hash,
 )
+from windbreak.connector.kalshi.results import normalize_result
 from windbreak.connector.resilience import CONNECTOR_HALT_EVENT, MaintenanceHaltError
 from windbreak.connector.semantics import (
     BalanceSemantics,
@@ -70,10 +71,11 @@ from windbreak.connector.semantics import (
 from windbreak.connector.snapshot import ConnectorEvent
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Iterator, Mapping, Sequence
     from typing import Any
 
     from windbreak.connector.kalshi.client import KalshiClient
+    from windbreak.connector.kalshi.results import MarketResult
     from windbreak.connector.models import (
         BalanceSnapshot,
         ExchangeStatus,
@@ -131,6 +133,14 @@ DEFAULT_STATUS_TTL: Final = timedelta(seconds=5)
 
 #: The query parameter that narrows ``/markets`` and ``/events`` to named rows.
 _NAMED_FILTER: Final = "tickers"
+
+#: How many markets one request for results names. The names travel in the
+#: address, and Kalshi doesn't say how many it takes.
+_RESULTS_PER_REQUEST: Final = 50
+
+#: Where Kalshi lists a market: the current listing, then the archive that
+#: settled markets move to after a while.
+_RESULT_ENDPOINTS: Final = ("markets", "historical/markets")
 
 #: What :meth:`KalshiConnector.list_markets` asks ``/markets`` for: single
 #: markets open now, in the largest pages Kalshi serves. Unfiltered, the listing
@@ -390,8 +400,8 @@ class KalshiConnector:
         :class:`KalshiPaginationError` rather than looping forever.
 
         Args:
-            endpoint: The single path segment to fetch (``"markets"`` /
-                ``"events"``).
+            endpoint: The path to fetch, such as ``"markets"`` or
+                ``"historical/markets"``.
             item_key: The response key whose list is aggregated across pages.
             filters: Query parameters sent with every page, or None for the
                 whole listing.
@@ -409,7 +419,8 @@ class KalshiConnector:
             query = {**(filters or {}), **({"cursor": cursor} if cursor else {})}
             params = query or None
             payload = cast(
-                "Mapping[str, Any]", self._client.get(endpoint, params=params).payload
+                "Mapping[str, Any]",
+                self._client.get(*endpoint.split("/"), params=params).payload,
             )
             items.extend(payload.get(item_key, []))
             cursor = payload.get("cursor") or ""
@@ -672,6 +683,54 @@ class KalshiConnector:
         except _MALFORMED_MARKET_ERRORS as exc:
             self._record_malformed(raw, exc)
             raise UnknownMarketError(ticker) from exc
+
+    def get_market_results(self, tickers: Sequence[str]) -> tuple[MarketResult, ...]:
+        """Return how each named market ended, or that it hasn't (issue #659).
+
+        A market whose result can't be read is ledgered as ``MARKET_MALFORMED``
+        and left out, so one bad listing never hides the rest.
+
+        Args:
+            tickers: The markets to ask about.
+
+        Returns:
+            One result for each market that Kalshi still lists or has archived.
+
+        Raises:
+            MaintenanceHaltError: If the exchange is not open for trading.
+        """
+        if not tickers:
+            return ()
+        self._ensure_operational()
+        results: list[MarketResult] = []
+        for start in range(0, len(tickers), _RESULTS_PER_REQUEST):
+            for raw in self._named_markets(
+                tickers[start : start + _RESULTS_PER_REQUEST]
+            ):
+                try:
+                    results.append(normalize_result(raw))
+                except _MALFORMED_MARKET_ERRORS as exc:
+                    self._record_malformed(raw, exc)
+        return tuple(results)
+
+    def _named_markets(self, tickers: Sequence[str]) -> Iterator[Mapping[str, Any]]:
+        """Yield each named raw market once, from the first listing that has it.
+
+        Args:
+            tickers: The markets to find.
+
+        Yields:
+            The raw markets found, whatever state they are in.
+        """
+        missing = set(tickers)
+        for endpoint in _RESULT_ENDPOINTS:
+            if not missing:
+                return
+            named = {_NAMED_FILTER: ",".join(sorted(missing))}
+            for raw in self._paginate(endpoint, "markets", filters=named):
+                if raw.get("ticker") in missing:
+                    missing.remove(raw["ticker"])
+                    yield raw
 
     def get_order_book(self, ticker: str) -> OrderBookSnapshot:
         """Return the current YES order book for ``ticker``.

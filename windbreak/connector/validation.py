@@ -348,7 +348,7 @@ class SchemaValidator:
 
 
 def kalshi_default_schema_registry() -> SchemaRegistry:
-    """Build the default schema registry covering Kalshi's five read endpoints.
+    """Build the default schema registry covering Kalshi's six read endpoints.
 
     Each field set below covers two generations of the same endpoint: the fields
     Kalshi's published API reference documents today, and the whole-cent fields
@@ -359,13 +359,14 @@ def kalshi_default_schema_registry() -> SchemaRegistry:
     only warns.
 
     Returns:
-        A registry serving ``/markets``, ``/events``,
+        A registry serving ``/markets``, ``/historical/markets``, ``/events``,
         ``/markets/{ticker}/orderbook``, ``/exchange/status``, and
         ``/series/{ticker}``.
     """
     return SchemaRegistry(
         {
             ("markets",): _MARKETS_SCHEMA,
+            ("historical", "markets"): _MARKETS_SCHEMA,
             ("events",): _EVENTS_SCHEMA,
             ("markets", _WILDCARD, "orderbook"): _ORDERBOOK_SCHEMA,
             ("exchange", "status"): _EXCHANGE_STATUS_SCHEMA,
