@@ -865,7 +865,8 @@ def test_an_induced_report_volume_fault_is_survived_and_stays_loud(
     points at in one step, so no tick can find the path missing. Deleting the
     directory and then writing a file in its place left a gap in which a tick
     failed with ``FileNotFoundError``, a different fault. ``run_single_tick``
-    writes this ISO week's report on every tick, and that write over a non-directory raises
+    writes this ISO week's report on every tick, and that write over a
+    non-directory raises
     :class:`~windbreak.reports.WeeklyReportDirectoryError` -- one diagnosis for
     the one fault, whichever of its two syscalls notices (#551), which is what
     makes the derived expectation below a fact rather than a coin flip (#550).
