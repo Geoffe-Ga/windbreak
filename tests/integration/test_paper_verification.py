@@ -21,7 +21,7 @@ remainder from being misread as a fill:
 2. `test_paper_verification_mismatch_halts_the_kernel_and_ledgers_the_breach`
    -- a venue that has moved away from the baseline the kernel reconciles
    against must HALT the kernel per issue #32 (a `VerificationMismatch` plus a
-   `VerificationMismatchHalt` row, and `Mode.HALT`), never merely veto.
+   `KillEngaged` row, and `Mode.KILLED`), never merely veto.
 3. `test_paper_verification_holds_no_trade_scope_write_surface` -- the object
    the verification path holds must expose no `place_order`/`cancel_order`
    (SPEC S1.1 invariant 3). `PaperExchange` itself exposes both, so handing the
@@ -461,7 +461,7 @@ def test_loop_supplies_its_own_ledgered_equity_baseline_and_book_depth(
     )
 
 
-def test_paper_verification_mismatch_halts_the_kernel_and_ledgers_the_breach(
+def test_paper_verification_mismatch_stops_the_kernel_and_ledgers_the_breach(
     books_dir: Path,
     cassette_path: Path,
     report_dir: Path,
@@ -469,7 +469,7 @@ def test_paper_verification_mismatch_halts_the_kernel_and_ledgers_the_breach(
     research_tools_factory,
     tmp_path: Path,
 ) -> None:
-    """A venue that moved off the reconciled baseline HALTs the kernel (#32).
+    """A venue that moved off the reconciled baseline stops the kernel (#32, #673).
 
     The divergence is cash leaving the account with no execution behind it --
     exactly the unattributed venue movement reconciliation exists to catch.
@@ -510,13 +510,12 @@ def test_paper_verification_mismatch_halts_the_kernel_and_ledgers_the_breach(
         available=MoneyMicros(opening.available.value - 7_000_000),
         fetched_at=opening.fetched_at,
     )
-    outcome = run_single_tick(deps, beat=2)
+    run_single_tick(deps, beat=2)
 
     event_types = [record.event_type for record in deps.store.read_all()]
     assert "VerificationMismatch" in event_types
-    assert "VerificationMismatchHalt" in event_types
-    assert deps.kernel.mode is Mode.HALT
-    assert outcome.kernel_halted is True
+    assert "KillEngaged" in event_types
+    assert deps.kernel.mode is Mode.KILLED
     deps.store.verify_chain()
 
 
@@ -595,7 +594,7 @@ def test_a_halted_kernel_buys_no_research_on_the_tick_that_halted_it(
         _research_micros(deps) - trading_beat_micros - halting_beat_micros
     )
 
-    assert deps.kernel.mode is Mode.HALT
+    assert deps.kernel.mode is Mode.KILLED
     assert trading_beat_micros == RECORDED_RESEARCH_COST_MICROS
     assert halting_beat_micros == 0
     assert after_the_halt_micros == 0

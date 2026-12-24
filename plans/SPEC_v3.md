@@ -601,7 +601,7 @@ Floor-check failure or computation error; schema anomaly; jurisdiction unknown; 
 
 ### 10.11 Kill switch
 
-Triggers: dashboard button (double-confirm), CLI `windbreak kill`, `KILL` file in the state dir (works with HTTP down), automatic on repeated reconciliation mismatch. Effect: cancel all open orders, disable approvals, alert. Positions are **held**, not dumped — bounded loss means holding is safe and panic-selling into thin books is not. Re-arm is manual.
+Triggers: dashboard button (double-confirm), CLI `windbreak kill`, `KILL` file in the state dir (works with HTTP down), automatic when money or an order moves and nothing in the books explains it, and when the pocket reaches its loss limit. These three (the owner, the pocket's limit, unexplained money) stay until the owner lifts them, restart or not. An outage at the exchange, the network or the AI refuses bets while it lasts and clears by itself. Effect: cancel all open orders, disable approvals, alert. Positions are **held**, not dumped — bounded loss means holding is safe and panic-selling into thin books is not. Re-arm is manual.
 
 ### 10.12 Acceptance criteria
 

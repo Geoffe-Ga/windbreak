@@ -555,7 +555,8 @@ class OrderGateway:
 
         Returns:
             ``True`` once a reduce-only net-short breach or a reconciliation
-            mismatch has latched the Gateway halted; there is no un-halt.
+            mismatch has latched the Gateway halted. Only a new Gateway, after the
+            owner lifts the kill switch, starts unhalted (issue #673).
         """
         return self._halted
 
@@ -1048,8 +1049,8 @@ class OrderGateway:
 
         Runs the SPEC S11.4 recovery sequence in order: load the ledger, fold its
         durable halt latch (a prior ``ReduceOnlyViolation`` or
-        ``ReconciliationHalted`` keeps the Gateway halted -- there is no un-halt
-        event), rehydrate the ack cache / tracked orders / in-flight-closing
+        ``ReconciliationHalted`` keeps the Gateway halted until the owner lifts
+        the stop), rehydrate the ack cache / tracked orders / in-flight-closing
         tally from the write-ahead log, then diff the venue's resting orders. A
         resting order with no durable ack halts recovery (``foreign_open_order``
         or ``ambiguous_match``) rather than guess. Only a clean reconciliation
@@ -1232,7 +1233,7 @@ class OrderGateway:
     def mark_halted(self) -> None:
         """Latch the Gateway fail-closed (Reconciler/recovery seam, issue #40).
 
-        Sets the halt latch and stops accepting approvals; there is no un-halt.
+        Sets the halt latch and stops accepting approvals for this Gateway's life.
         """
         self._halted = True
         self._accepting_approvals = False

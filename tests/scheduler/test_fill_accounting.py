@@ -122,6 +122,11 @@ class _StubVenue:
     collateral_by_order_id: dict[str, int] = field(default_factory=dict)
     movements: list[CashMovement] = field(default_factory=list)
     settlements: list[Settlement] = field(default_factory=list)
+    cancelled: list[str] = field(default_factory=list)
+
+    def get_cancelled_order_ids(self) -> tuple[str, ...]:
+        """Return every waiting order that was cancelled."""
+        return tuple(self.cancelled)
 
     def get_cash_movements(self) -> tuple[CashMovement, ...]:
         """Return every payday the venue has reported."""

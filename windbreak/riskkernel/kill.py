@@ -161,11 +161,17 @@ _RELEASE_REASON = "kill_switch_engaged"
 #: The ``HALT_KILL`` alert body. Also hold-only wording (no action token).
 _HALT_KILL_MESSAGE = "kill switch engaged; trading halted, positions held"
 
-#: Appended when the pocket's own limit engaged the switch (issue #666), which
-#: is the one stop the owner neither asked for nor can see the reason for.
+#: Appended when the pocket's own limit engaged the switch (issue #666). The owner
+#: didn't ask for this stop, so it says why.
 _POCKET_STOP_NOTICE = (
     "the pocket has lost as much of the money moved into it as you allow, "
     "so there are no new bets until you re-arm and restart the bot"
+)
+
+#: Appended when the books and the account disagree (issue #673).
+_UNEXPLAINED_NOTICE = (
+    "money or an order moved and nothing in the books explains it, so there are "
+    "no new bets until you have looked, re-armed and restarted the bot"
 )
 
 #: Appended to the ``HALT_KILL`` body when a wired directive sink did *not*
@@ -241,12 +247,15 @@ def _halt_kill_message(trigger: KillTrigger, delivery: DirectiveDelivery | None)
         delivery: What the wired sink reported, or ``None`` when none is wired.
 
     Returns:
-        The base body, plus why the pocket stopped the bot when it did, plus the
-        undelivered notice when a wired sink did not take the whole instruction.
+        The base body, plus why the bot stopped when the owner didn't ask it to,
+        plus the undelivered notice when a wired sink did not take the whole
+        instruction.
     """
     parts = [_HALT_KILL_MESSAGE]
     if trigger is KillTrigger.POCKET_STOP:
         parts.append(_POCKET_STOP_NOTICE)
+    if trigger is KillTrigger.AUTO_RECONCILIATION:
+        parts.append(_UNEXPLAINED_NOTICE)
     if delivery is not None and not delivery.fully_delivered:
         parts.append(
             _CANCEL_ALL_UNDELIVERED_NOTICE.format(
@@ -782,9 +791,13 @@ class KillFileWatcher:
 class ReconciliationMismatchMonitor:
     """Auto-kills on consecutive reconciliation breaches (issue #35).
 
-    Counts *consecutive* ``BREACH`` verification outcomes; any non-``BREACH``
-    outcome resets the count, so only a sustained run of breaches -- not an
-    isolated blip -- engages the kill switch.
+    Counts *consecutive* ``BREACH`` verification outcomes. A cycle that read the
+    venue and found no breach resets the count. One that couldn't read it says
+    nothing either way, so it leaves the count alone (issue #673).
+
+    One run of breaches kills once. The mismatch is still there when the owner
+    lifts the stop, until the restart that follows, and killing again for it
+    would leave them no way out.
     """
 
     def __init__(self, switch: KillSwitch, threshold: int) -> None:
@@ -804,13 +817,16 @@ class ReconciliationMismatchMonitor:
 
         Args:
             outcome: The latest verification outcome. A ``BREACH`` increments
-                the run and may trip the threshold; anything else resets it.
+                the run and may trip the threshold, ``UNREADABLE`` leaves it, and
+                anything else resets it.
         """
+        if outcome is VerificationOutcome.UNREADABLE:
+            return
         if outcome is not VerificationOutcome.BREACH:
             self._consecutive_breaches = 0
             return
         self._consecutive_breaches += 1
-        if self._consecutive_breaches >= self._threshold:
+        if self._consecutive_breaches == self._threshold:
             self._switch.kill(KillTrigger.AUTO_RECONCILIATION)
 
 

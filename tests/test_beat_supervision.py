@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+import requests
 
 from tests.alert_words import as_sent
 from windbreak.alerts import (
@@ -52,6 +53,8 @@ from windbreak.alerts import (
 )
 from windbreak.alerts.factory import AlertSinkConfigError
 from windbreak.config.schema import WindbreakConfig
+from windbreak.connector.kalshi.client import KalshiApiError
+from windbreak.connector.resilience import ConnectorHaltError, MaintenanceHaltError
 from windbreak.ledger import ModeHeartbeat, SqliteLedgerStore
 from windbreak.logging_setup import configure_logging, redact_text
 from windbreak.main import (
@@ -1374,6 +1377,40 @@ def test_the_composed_supervisor_dispatches_through_the_configured_sinks(
             "beat seq=1 failed: RuntimeError: database or disk is full",
         )
     ]
+
+
+@pytest.mark.parametrize(
+    ("error", "alert_type"),
+    [
+        (requests.ConnectionError("reset"), AlertType.OUTAGE),
+        (requests.Timeout("too slow"), AlertType.OUTAGE),
+        (ConnectorHaltError("breaker open"), AlertType.OUTAGE),
+        (MaintenanceHaltError("closed for repairs"), AlertType.OUTAGE),
+        (KalshiApiError(429), AlertType.OUTAGE),
+        (KalshiApiError(500), AlertType.OUTAGE),
+        (KalshiApiError(499), AlertType.HALT_KILL),
+        (KalshiApiError(401), AlertType.HALT_KILL),
+        (OSError("database or disk is full"), AlertType.HALT_KILL),
+    ],
+)
+def test_only_an_outage_is_told_as_one(error: Exception, alert_type: AlertType) -> None:
+    """The rest need the owner, even in the middle of an outage (issue #673)."""
+    sink = _RecordingSink()
+    supervisor = BeatSupervisor(
+        component="pipeline",
+        dispatcher=AlertDispatcher([sink], ledger_writer=LoggingLedgerWriter()),
+    )
+
+    def _fail(seq: int) -> BeatReport | None:
+        """Fail with the error under test, then with a full disk."""
+        raise error if seq < 3 else RuntimeError("database or disk is full")
+
+    for seq in (1, 2, 3):
+        assert supervisor.observe(seq, _fail) == MODE_TICK_FAILED
+
+    told = [delivered[0] for delivered in sink.delivered]
+    later = [AlertType.HALT_KILL] if alert_type is AlertType.OUTAGE else []
+    assert told == [alert_type, *later]
 
 
 def test_the_composed_supervisor_ledgers_to_the_configured_ledger_path(

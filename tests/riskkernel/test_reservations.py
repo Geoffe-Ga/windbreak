@@ -97,6 +97,22 @@ def test_reserve_duplicate_idempotency_key_raises_even_after_release() -> None:
         ledger.reserve("intent-2", MoneyMicros(50), "idem-1", expires_at=2_000)
 
 
+def test_an_order_placed_before_a_restart_is_never_placed_again() -> None:
+    """A forecast can outlive a restart, and its orders keep their names (#673)."""
+    writer = InMemoryKernelLedgerWriter()
+    before = ReservationLedger(writer)
+    before.reserve("intent-1", MoneyMicros(100), "idem-1", expires_at=1_000)
+
+    after = ReservationLedger(InMemoryKernelLedgerWriter(), history=writer.events)
+
+    assert after.total_reserved() == MoneyMicros(0)
+    with pytest.raises(DuplicateReservationError):
+        after.reserve("intent-1", MoneyMicros(100), "idem-2", expires_at=2_000)
+    with pytest.raises(DuplicateReservationError):
+        after.reserve("intent-2", MoneyMicros(100), "idem-1", expires_at=2_000)
+    after.reserve("intent-2", MoneyMicros(100), "idem-2", expires_at=2_000)
+
+
 def test_reserve_distinct_ids_and_keys_never_collide() -> None:
     """Reservations with distinct intent ids and idempotency keys never
     raise, and both accumulate in `total_reserved()`."""

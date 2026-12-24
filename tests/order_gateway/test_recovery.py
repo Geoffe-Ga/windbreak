@@ -74,7 +74,7 @@ from tests.order_gateway.test_reduce_only import (
     _StubPositionSource,
 )
 from windbreak.connector.paper import PaperOrderIntent
-from windbreak.ledger.events import canonical_json
+from windbreak.ledger.events import Event, canonical_json
 from windbreak.ledger.store import SqliteLedgerStore
 from windbreak.numeric.types import ContractCentis, PricePips
 from windbreak.order_gateway.client_order_id import client_order_id
@@ -85,7 +85,7 @@ from windbreak.order_gateway.gateway import (
     SubmitOutcome,
 )
 from windbreak.order_gateway.ledger_writer import SqliteGatewayLedgerWriter
-from windbreak.order_gateway.recovery import RecoveryReport
+from windbreak.order_gateway.recovery import RecoveryReport, ledger_shows_halt
 from windbreak.order_gateway.state_machine import OrderEvent, OrderState, transition
 from windbreak.order_gateway.wal import WriteAheadLog
 
@@ -94,7 +94,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from windbreak.connector.paper import PaperExchange
-    from windbreak.ledger.events import Event
     from windbreak.ledger.store import LedgerRecord
     from windbreak.order_gateway.gateway import (
         GatewayPositionSource,
@@ -610,8 +609,8 @@ def test_reduce_only_violation_halt_latches_durably_across_restart(
     Drives a post-fill net-short breach (reusing `test_reduce_only.py`'s
     overshooting-fill stub submitter and stub position source) through a
     recovery-wired Gateway, then restarts: a fresh Gateway's `.recover()`
-    folds the persisted `ReduceOnlyViolation` and stays halted -- there is no
-    un-halt event.
+    folds the persisted `ReduceOnlyViolation` and stays halted, until the owner
+    lifts the kill switch it engaged (the next test).
     """
     db_path = tmp_path / "ledger.db"
     wal_path = tmp_path / "wal.jsonl"
@@ -659,6 +658,31 @@ def test_reduce_only_violation_halt_latches_durably_across_restart(
     with pytest.raises(GatewayHaltedError):
         fresh_gateway.process_intent(later_intent, later_token)
     fresh_store.close()
+
+
+@pytest.mark.parametrize(
+    ("event_types", "halted"),
+    [
+        ((), False),
+        (("KillReArmed",), False),
+        (("ReconciliationHalted",), True),
+        (("ReduceOnlyViolation", "KillEngaged"), True),
+        (("ReconciliationHalted", "KillEngaged", "KillReArmed"), False),
+        (("ReconciliationHalted", "KillReArmed", "ReduceOnlyViolation"), True),
+    ],
+)
+def test_only_the_owner_lifts_a_halt_on_the_ledger(
+    tmp_path: Path, event_types: tuple[str, ...], halted: bool
+) -> None:
+    """A re-arm lifts the halts before it and none after it (issue #673)."""
+    store = SqliteLedgerStore(tmp_path / "ledger.db")
+    for event_type in event_types:
+        store.append(
+            Event(event_type, component="test", payload_schema_version=1, payload={})
+        )
+
+    assert ledger_shows_halt(store.read_all()) is halted
+    store.close()
 
 
 # --- 5. Durable in-flight-closes tally (#39 handoff) ---------------------------

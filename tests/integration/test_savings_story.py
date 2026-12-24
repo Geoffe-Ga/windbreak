@@ -7,7 +7,6 @@ loop bets, the bet wins and pays, and the next bet is bigger because of it.
 
 from __future__ import annotations
 
-import dataclasses
 import json
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
@@ -20,7 +19,6 @@ from tests.savings_story import (
     build_story,
 )
 from windbreak.main import main
-from windbreak.numeric import MoneyMicros
 from windbreak.reports.statement import build_statement, render_statement
 from windbreak.riskkernel.modes import Mode
 from windbreak.scheduler.loop import run_single_tick
@@ -119,20 +117,24 @@ def test_money_set_aside_for_a_bet_is_let_go_once_the_account_shows_it(
     assert released["reason"] == "the verified balance shows it"
 
 
-def test_money_stays_set_aside_while_the_books_don_t_match(tmp_path: Path) -> None:
-    """Nothing is let go on a reading that can't be trusted."""
+def test_money_stays_set_aside_while_the_account_can_t_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing is let go until a reading shows where it went."""
     clock = StoryClock()
     deps = build_story(tmp_path, clock)
     run_single_tick(deps, beat=1)
     held = deps.reservations.total_reserved()
-    opening = deps.exchange.balances
-    deps.exchange.balances = dataclasses.replace(
-        opening, available=MoneyMicros(opening.available.value + 1)
-    )
 
-    outcome = run_single_tick(deps, beat=2)
+    def refuse() -> None:
+        """Fail the way a dropped connection does."""
+        raise OSError("the connection was reset")
 
-    assert outcome.kernel_halted
+    monkeypatch.setattr(deps.exchange, "get_balance_semantics", refuse)
+
+    run_single_tick(deps, beat=2)
+
+    assert deps.kernel.mode is Mode.PAPER
     assert held.value > 0
     assert deps.reservations.total_reserved() == held
 

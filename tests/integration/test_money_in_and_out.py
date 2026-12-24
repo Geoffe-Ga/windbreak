@@ -186,9 +186,9 @@ def test_money_nothing_explains_stops_new_bets_and_says_so(tmp_path: Path) -> No
     )
 
     halted = run_single_tick(deps, beat=2)
+    assert deps.kernel.mode is Mode.KILLED
     after = run_single_tick(deps, beat=3)
 
-    assert halted.kernel_halted
-    assert after.kernel_halted
+    assert deps.kernel.mode is Mode.KILLED
     assert (halted.filled_centis, after.filled_centis) == (0, 0)
     assert len(_payloads(deps, "FillAccounted")) == 1

@@ -680,6 +680,28 @@ class RestingOrderAccounted(Event):
 
 
 @dataclass(frozen=True)
+class RestingOrderCancelled(Event):
+    """Books the cancelling of an order that was still waiting (issue #673).
+
+    The off switch cancels every waiting order, and so does stopping the
+    program. The money each one held back is free again, and this is what
+    explains it. An order that a settlement cancelled is named there instead.
+
+    Attributes:
+        venue_order_id: The order that was cancelled.
+    """
+
+    venue_order_id: str
+    event_type: str = field(init=False)
+    payload_schema_version: int = field(init=False)
+    payload: dict[str, object] = field(init=False)
+
+    def __post_init__(self) -> None:
+        """Assemble the payload and derive the base ``Event`` fields."""
+        _derive_typed_event(self, {"venue_order_id": self.venue_order_id})
+
+
+@dataclass(frozen=True)
 class CashMovementAccounted(Event):
     """Books money that came or went without a trade (issues #662, #663).
 
@@ -915,8 +937,8 @@ class ReduceOnlyViolation(Event):
     Emitted when a close filled more than was held, leaving the position
     net-short (``net_centis < 0``). This is the fail-closed halt trigger (SPEC
     S11.5): the Gateway records this event and then refuses all further work.
-    Crash recovery (issue #40) folds this durable fact and stays halted -- there
-    is no un-halt event.
+    Crash recovery (issue #40) folds this durable fact and stays halted until a
+    ``KillReArmed`` follows it (issue #673).
 
     Attributes:
         client_order_id: The content-addressed id of the offending close (see
@@ -2128,6 +2150,7 @@ EVENT_TYPES: dict[str, type[Event]] = {
     "OrderTransitionLedgered": OrderTransitionLedgered,
     "FillAccounted": FillAccounted,
     "RestingOrderAccounted": RestingOrderAccounted,
+    "RestingOrderCancelled": RestingOrderCancelled,
     "CashMovementAccounted": CashMovementAccounted,
     "SettlementAccounted": SettlementAccounted,
     "WarChestAccounted": WarChestAccounted,

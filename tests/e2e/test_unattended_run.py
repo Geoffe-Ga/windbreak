@@ -236,6 +236,10 @@ HALT_KILL_SEVERITY = "critical"
 #: discriminator this module uses.
 FRESH_LEDGER_VETO_REASONS = ["daily loss limit reached"]
 
+#: Why an order that was already placed is refused, by the run that placed it and by
+#: every run after a restart (issue #673).
+ALREADY_PLACED_VETO_REASONS = ["approval token already issued for intent id"]
+
 #: How many of the seven beats
 #: :func:`test_a_kill_survives_a_restart_that_lost_its_state_directory` runs are
 #: in a mode that may research: two before the kill and one after the restart. The
@@ -253,6 +257,7 @@ MODE_HEARTBEAT_EVENT = "ModeHeartbeat"
 EQUITY_SAMPLED_EVENT = "EquitySampled"
 INTENT_APPROVED_EVENT = "IntentApproved"
 INTENT_VETOED_EVENT = "IntentVetoed"
+FILL_ACCOUNTED_EVENT = "FillAccounted"
 FORECAST_CREATED_EVENT = "ForecastCreated"
 RESEARCH_SPEND_EVENT = "ResearchSpendRecorded"
 RESEARCH_HALTED_EVENT = "ResearchBudgetHalted"
@@ -333,9 +338,9 @@ def _run_environment() -> dict[str, str]:
 def _prepared_run(run_root: RunRoot, *, alerts: bool = True) -> Path:
     """Lay out one run root's configuration, state and report directories.
 
-    The daily loss limit is switched on, which keeps the first beat from
-    betting. A restarted pretend account forgets the bets it made, so a run that
-    had already bet would stop on books that don't match (issue #673).
+    The daily loss limit is switched on because it refuses the first bet of a
+    fresh ledger and allows it once an earlier beat is on record. That is how
+    these runs show whether a restart remembered the one before.
 
     Args:
         run_root: The run root to prepare.
@@ -675,11 +680,10 @@ def test_a_restart_on_the_same_ledger_resumes_instead_of_starting_over(
     ``daily_loss_limit`` fails closed and that tick's one intent is vetoed for
     exactly that reason. It is folded back out of the ledger's own
     ``EquitySampled`` rows, so a run restarting onto a populated ledger has it on
-    its *first* tick and approves. The control run is what makes that comparison
-    honest: the same command line, the same committed fixtures, one beat, a
-    ledger of its own --
-    and it vetoes. Without it, "the restart approved" would be
-    indistinguishable from "any first beat approves".
+    its *first* tick. That tick finds nothing wrong but one thing: it remembers
+    that the order was already placed (issue #673). The control run is what makes
+    that comparison honest: the same command line, the same committed fixtures, one
+    beat, a ledger of its own -- and it is refused for the daily loss limit.
 
     That veto reason is the check #513 repaired, so the comparison is a statement
     about its baseline, made through the kernel's own decision rather than
@@ -714,11 +718,14 @@ def test_a_restart_on_the_same_ledger_resumes_instead_of_starting_over(
     phase_one = _spawn_phase(
         launcher, run_root, config, name="phase-one", per_day_micros=ample
     )
+    # Once the bet is booked, the restart always sizes the order from the same money.
+    # Cut off any earlier, it may or may not have been, and a second reason for the
+    # refusal comes and goes with it.
     _await_rows(
         run_root.ledger_path,
-        INTENT_APPROVED_EVENT,
+        FILL_ACCOUNTED_EVENT,
         1,
-        "phase one to approve an intent",
+        "phase one to book its bet",
         spawned=phase_one,
     )
     _kill_group(phase_one)
@@ -734,9 +741,7 @@ def test_a_restart_on_the_same_ledger_resumes_instead_of_starting_over(
     phase_one_hashes = _chain_hashes(run_root.ledger_path)
     phase_one_samples = _equity_samples(run_root.ledger_path)
     phase_one_vetoes = _veto_reasons(run_root.ledger_path)
-    phase_one_approvals = len(
-        ledger_payloads(run_root.ledger_path, INTENT_APPROVED_EVENT)
-    )
+    phase_one_approvals = ledger_payloads(run_root.ledger_path, INTENT_APPROVED_EVENT)
     _phase(run_root, config, beats=ONE_BEAT, per_day_micros=ample)
     control_ledger = tmp_path / "control-ledger.db"
     _phase(
@@ -755,10 +760,13 @@ def test_a_restart_on_the_same_ledger_resumes_instead_of_starting_over(
     # Beats a fifth of a second apart can strike the same order twice, so there
     # may be refusals for that after the first one.
     assert phase_one_vetoes[0] == FRESH_LEDGER_VETO_REASONS
+    assert len(phase_one_approvals) == 1
     approvals = ledger_payloads(run_root.ledger_path, INTENT_APPROVED_EVENT)
-    assert len(approvals) == phase_one_approvals + 1
-    assert approvals[-1]["reasons"] == []
-    assert _veto_reasons(run_root.ledger_path) == phase_one_vetoes
+    assert approvals == phase_one_approvals
+    assert _veto_reasons(run_root.ledger_path) == [
+        *phase_one_vetoes,
+        ALREADY_PLACED_VETO_REASONS,
+    ]
     assert _modes(run_root.ledger_path)[-1] == (1, MODE_PAPER)
     assert ledger_payloads(control_ledger, INTENT_APPROVED_EVENT) == []
     assert _veto_reasons(control_ledger) == [FRESH_LEDGER_VETO_REASONS]
@@ -1046,7 +1054,7 @@ def test_a_kill_survives_a_restart_that_lost_its_state_directory(
     The sequence then runs to the end of #455's DoD item 7. Re-arming in place
     exits ``KILLED`` into ``PAUSED`` -- never back into ``PAPER`` -- so the very
     next beat still refuses to trade, and it takes a further restart before
-    approvals resume. That half is deliberate and is pinned here.
+    orders are considered at all. That half is deliberate and is pinned here.
 
     What changed with issue #526 is what that paused beat *costs*. It used to forecast,
     book a charge against the durable per-UTC-day ceiling, and only then veto the intent
@@ -1060,10 +1068,9 @@ def test_a_kill_survives_a_restart_that_lost_its_state_directory(
 
     Both directions are load-bearing. A paused beat that bought nothing would
     also be produced by a loop that had stopped beating altogether, so the mode
-    heartbeats, the surviving ``KillReArmed`` row, and the approval the
-    restarted run goes on to get are all still asserted here. It gets one beat:
-    two in the same second would strike the same order twice, and the second
-    is refused (issue #672).
+    heartbeats, the surviving ``KillReArmed`` row, and the order the restarted
+    run goes on to try are all still asserted here. That order is refused for one
+    reason only: it was placed before the kill (issue #673).
 
     Args:
         run_root: This test's isolated run root.
@@ -1089,9 +1096,6 @@ def test_a_kill_survives_a_restart_that_lost_its_state_directory(
     )
     _phase(run_root, config, beats=ONE_BEAT)
     rearmed_modes = _modes(run_root.ledger_path)
-    approvals_before_the_restart = len(
-        ledger_payloads(run_root.ledger_path, INTENT_APPROVED_EVENT)
-    )
     _phase(run_root, config, beats=ONE_BEAT)
 
     assert killed_modes == [(1, MODE_PAPER), (2, MODE_PAPER), (1, MODE_KILLED)]
@@ -1104,9 +1108,11 @@ def test_a_kill_survives_a_restart_that_lost_its_state_directory(
         for rearm in ledger_payloads(run_root.ledger_path, KILL_REARMED_EVENT)
     ] == [int(engagements[0]["kill_sequence"])]
     assert _modes(run_root.ledger_path)[5:] == [(1, MODE_PAPER)]
-    assert _veto_reasons(run_root.ledger_path) == [FRESH_LEDGER_VETO_REASONS]
-    approvals = ledger_payloads(run_root.ledger_path, INTENT_APPROVED_EVENT)
-    assert len(approvals) == approvals_before_the_restart + 1
+    assert _veto_reasons(run_root.ledger_path) == [
+        FRESH_LEDGER_VETO_REASONS,
+        ALREADY_PLACED_VETO_REASONS,
+    ]
+    assert len(ledger_payloads(run_root.ledger_path, INTENT_APPROVED_EVENT)) == 1
     paper_beats = [mode for _, mode in _modes(run_root.ledger_path)].count(MODE_PAPER)
     spends = ledger_payloads(run_root.ledger_path, RESEARCH_SPEND_EVENT)
     assert paper_beats == PAPER_BEATS_IN_THIS_RUN

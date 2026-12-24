@@ -738,6 +738,10 @@ class RiskKernel:
         the injected clock's current epoch second, retains the resulting
         snapshot for the next :meth:`evaluate_intent`, and -- on a ``BREACH``
         outcome -- halts the kernel (see :meth:`_halt_on_breach`).
+
+        A venue that couldn't be read is not a breach. Its snapshot refuses every
+        order until a later cycle reads the venue, and nothing else changes, so
+        an outage ends when the connection comes back (issue #673).
         """
         if self._verifier is None:
             return

@@ -256,6 +256,9 @@ class RiskConfig:
             human acknowledgement, or ``None`` to require none (paper mode).
         kill_after_consecutive_mismatches: Number of consecutive reconciliation
             ``BREACH`` outcomes that auto-engages the kill switch (issue #35).
+            Money that moved with nothing to explain it waits for the owner from
+            the first one (issue #673). A beat that couldn't read the venue isn't
+            a breach and doesn't count.
         verification_balance_tolerance_micros: The admissible available-cash
             drift, in micros, before the live verifier grades a reconciliation
             ``BREACH`` (issue #236). Defaults to ``0`` -- a fail-closed
@@ -301,7 +304,7 @@ class RiskConfig:
     cancel_on_move_ticks: int = 2
     clock_skew_max_seconds: int = 2
     require_human_ack_above_micros: int | None = None
-    kill_after_consecutive_mismatches: int = 3
+    kill_after_consecutive_mismatches: int = 1
     verification_balance_tolerance_micros: int = 0
     verification_position_tolerance_centis: int = 0
     max_pos_total_pct_ppm: int = 1000000

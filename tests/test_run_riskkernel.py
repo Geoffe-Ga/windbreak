@@ -975,7 +975,7 @@ def test_verification_balance_tolerance_breaches_one_micro_past_the_boundary(
     tmp_path: Path,
 ) -> None:
     """One micro past `verification_balance_tolerance_micros` is a `BREACH`
-    that halts the kernel -- proving the configured tolerance, not some
+    that stops the kernel -- proving the configured tolerance, not some
     hard-coded default, is what the composed `VerificationTolerances` carries.
     """
     tolerance_micros = 500
@@ -992,7 +992,7 @@ def test_verification_balance_tolerance_breaches_one_micro_past_the_boundary(
     kernel, _integration = _build_risk_kernel(config, verification_connector=stub)
     kernel.run(max_beats=1, heartbeat_interval=0)
 
-    assert kernel.mode is Mode.HALT
+    assert kernel.mode is Mode.KILLED
 
 
 def test_verification_default_zero_tolerance_breaches_on_any_drift(
@@ -1000,7 +1000,7 @@ def test_verification_default_zero_tolerance_breaches_on_any_drift(
 ) -> None:
     """With no `verification_balance_tolerance_micros` configured (the
     fail-closed exact-match default of `0`), even a 1-micro cash drift is a
-    `BREACH` that halts the kernel.
+    `BREACH` that stops the kernel.
     """
     baseline = MoneyMicros(10_000_000)
     drifted = MoneyMicros(baseline.value - 1)
@@ -1012,7 +1012,7 @@ def test_verification_default_zero_tolerance_breaches_on_any_drift(
     kernel, _integration = _build_risk_kernel(config, verification_connector=stub)
     kernel.run(max_beats=1, heartbeat_interval=0)
 
-    assert kernel.mode is Mode.HALT
+    assert kernel.mode is Mode.KILLED
 
 
 def test_build_risk_kernel_accepts_an_explicit_none_verification_connector(

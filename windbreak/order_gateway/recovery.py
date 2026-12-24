@@ -52,10 +52,13 @@ _COMPONENT = "order_gateway"
 #: single source of truth the Gateway and Reconciler both import.
 _CLOSING_ACTIONS: frozenset[str] = frozenset({"sell_to_close"})
 
-#: Ledger event types whose mere presence latches a durable, fail-safe halt.
+#: Ledger event types that latch a durable, fail-safe halt.
 _HALT_EVENT_TYPES: frozenset[str] = frozenset(
     {"ReduceOnlyViolation", "ReconciliationHalted"}
 )
+
+#: The row the owner's typed phrase leaves when it lifts a stop.
+_KILL_REARMED = "KillReArmed"
 
 _ORDER_TRANSITION = "OrderTransitionLedgered"
 
@@ -186,17 +189,25 @@ def fold_ledger_states(records: Iterable[LedgerRecord]) -> dict[str, OrderState]
 
 
 def ledger_shows_halt(records: Iterable[LedgerRecord]) -> bool:
-    """Return whether the ledger already records a durable, fail-safe halt.
+    """Return whether the ledger records a halt the owner hasn't lifted.
+
+    A halt also engages the kill switch, so lifting that lifts this too. Nothing
+    else does (issue #673).
 
     Args:
-        records: The ledger records to scan.
+        records: The ledger records to scan, oldest first.
 
     Returns:
-        ``True`` iff any record is a ``ReduceOnlyViolation`` or
-        ``ReconciliationHalted`` -- either latches the Gateway halted forever
-        (there is no un-halt event).
+        ``True`` iff a ``ReduceOnlyViolation`` or ``ReconciliationHalted`` is on
+        record with no ``KillReArmed`` after it.
     """
-    return any(record.event_type in _HALT_EVENT_TYPES for record in records)
+    halted = False
+    for record in records:
+        if record.event_type in _HALT_EVENT_TYPES:
+            halted = True
+        elif record.event_type == _KILL_REARMED:
+            halted = False
+    return halted
 
 
 def pending_intents(wal_records: Iterable[WalRecord]) -> list[OrderIntent]:

@@ -1352,9 +1352,14 @@ def test_consecutive_reconciliation_mismatches_auto_kill_at_the_configured_bar(
     assert [alert_type for alert_type, _, _ in sink.delivered] == [
         AlertType.RECONCILIATION_MISMATCH
     ]
-    assert ("riskkernel", AlertSeverity.CRITICAL.value, _KILL_MESSAGE) in (
-        _alert_rows(deps)
-    )
+    kills = [
+        (severity, message)
+        for component, severity, message in _alert_rows(deps)
+        if component == "riskkernel"
+    ]
+    assert len(kills) == 1
+    assert kills[0][0] == AlertSeverity.CRITICAL.value
+    assert kills[0][1].startswith(f"{_KILL_MESSAGE}; money or an order moved")
 
 
 def test_a_kill_releases_the_paper_loops_active_capital_reservations(

@@ -33,8 +33,9 @@ if TYPE_CHECKING:
     from windbreak.ledger.store import LedgerRecord
 
 #: The two kinds of entry: a paycheck arriving, and money leaving for the pocket.
+#: The second is public, because a restart looks for moves the pocket never got.
 _PAYDAY: Final = "payday"
-_TO_POCKET: Final = "to_pocket"
+TO_POCKET: Final = "to_pocket"
 
 #: The ledger ``event_type`` the war chest's entries carry.
 _WAR_CHEST_EVENT_TYPE: Final = "WarChestAccounted"
@@ -126,7 +127,7 @@ class SavingsPlan:
         room = self._settings.pretend_pocket_micros - self._moved_in
         amount = min(room, self._waiting)
         if amount > 0:
-            entry_id = self._book(_TO_POCKET, -amount, now.date())
+            entry_id = self._book(TO_POCKET, -amount, now.date())
             self._pocket.receive(
                 CashMovement(
                     id=entry_id, kind="transfer", amount=MoneyMicros(amount), ts=now

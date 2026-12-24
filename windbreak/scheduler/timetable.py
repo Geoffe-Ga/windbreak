@@ -13,8 +13,9 @@ moved a lot. A forecast made before a large move backs no bet, even while there 
 money for a new one: whatever moved the price, the AI hasn't seen it.
 
 A look that came to nothing counts too: the first look may have ruled the research
-out, or the AI may not have answered. Asking again every beat would pay for the
-same "no" all day.
+out. Asking again every beat would pay for the same "no" all day. When the AI didn't
+answer at all there is no "no" to go by, so that market is tried again after
+:data:`RETRY_AFTER`, and an outage ends by itself (issue #673).
 
 A forecast that is due can still be put off, because today's share of the month's
 AI money is spent (:meth:`~windbreak.forecast.budget.ResearchBudget.share_of_today`).
@@ -32,6 +33,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Final
 
+from windbreak.forecast.pipeline import ABSTENTION_PROVIDER_UNAVAILABLE
 from windbreak.forecast.records import (
     forecast_record_from_payload,
     forecast_record_to_payload,
@@ -39,7 +41,7 @@ from windbreak.forecast.records import (
 from windbreak.ledger.events import Event
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Mapping
 
     from windbreak.config.schema import RefreshConfig
     from windbreak.forecast.records import ForecastRecord
@@ -49,6 +51,14 @@ if TYPE_CHECKING:
 DUE_FIRST: Final = "first"
 DUE_SCHEDULE: Final = "schedule"
 DUE_PRICE_MOVE: Final = "price_move"
+DUE_RETRY: Final = "retry"
+
+#: How long to wait before asking an AI that didn't answer again. A failed call can
+#: still be billed, so this isn't every beat.
+RETRY_AFTER: Final = timedelta(hours=1)
+
+#: What a ledgered first look says when the AI gave no usable answer.
+_FIRST_LOOK_FAILED: Final = "failed"
 
 #: The payload version stamped on this module's event.
 _SCHEMA_VERSION: Final = 1
@@ -120,10 +130,27 @@ class _Look:
     Attributes:
         at: When.
         price_pips: What the market cost then, in pips.
+        answered: Whether the AI answered.
     """
 
     at: datetime
     price_pips: int
+    answered: bool = True
+
+
+def _was_answered(row: Mapping[str, object]) -> bool:
+    """Say whether the AI answered, going by a ledgered look.
+
+    Args:
+        row: A ``ForecastCreated`` or ``FirstLookRecorded`` row's own fields.
+
+    Returns:
+        ``False`` when no provider could be reached or the first look failed.
+    """
+    return (
+        row.get("abstention_reason") != ABSTENTION_PROVIDER_UNAVAILABLE
+        and row.get("outcome") != _FIRST_LOOK_FAILED
+    )
 
 
 class Timetable:
@@ -143,6 +170,7 @@ class Timetable:
         self._looks: dict[str, _Look] = {}
         self._forecasts: dict[str, ForecastRecord] = {}
         self._put_off: dict[str, date] = {}
+        self._unanswered: set[str] = set()
         self._new: set[str] = set()
 
     @classmethod
@@ -175,7 +203,7 @@ class Timetable:
                 if looked_at <= at - timetable._every:
                     break
                 row = json.loads(record.payload_json)["data"]
-                look = _Look(looked_at, row[price_key] // per_pip)
+                look = _Look(looked_at, row[price_key] // per_pip, _was_answered(row))
                 newest = timetable._looks.get(row["market_ticker"])
                 if newest is None or newest.at < looked_at:
                     timetable._looks[row["market_ticker"]] = look
@@ -204,6 +232,8 @@ class Timetable:
             return DUE_FIRST
         if at - look.at >= self._every:
             return DUE_SCHEDULE
+        if not look.answered and at - look.at >= RETRY_AFTER:
+            return DUE_RETRY
         return DUE_PRICE_MOVE if self._moved(look, price_pips) else None
 
     def _moved(self, look: _Look, price_pips: int) -> bool:
@@ -226,7 +256,12 @@ class Timetable:
             forecast: What came of it, or ``None`` if there is no forecast.
             at: The current instant.
         """
-        self._looks[ticker] = _Look(at, price_pips)
+        reached = forecast is None or (
+            forecast.abstention_reason != ABSTENTION_PROVIDER_UNAVAILABLE
+        )
+        answered = reached and ticker not in self._unanswered
+        self._unanswered.discard(ticker)
+        self._looks[ticker] = _Look(at, price_pips, answered)
         self._forecasts.pop(ticker, None)
         if forecast is not None:
             self._forecasts[ticker] = forecast
@@ -243,6 +278,17 @@ class Timetable:
             tickers: The markets.
         """
         self._new.difference_update(tickers)
+
+    def no_answer(self, ticker: str) -> None:
+        """Note that the first look at a market failed.
+
+        It's told before :meth:`looked`, which can't tell a first look that said
+        no from one that never answered.
+
+        Args:
+            ticker: The market.
+        """
+        self._unanswered.add(ticker)
 
     def keep(self, forecast: ForecastRecord) -> None:
         """Replace a market's forecast with the same one, marked by a later check.
