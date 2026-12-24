@@ -61,10 +61,27 @@ def _records() -> _Records:
     return _Records()
 
 
+@dataclass
+class _Clock:
+    """A clock a test moves by hand."""
+
+    now: int = 1_800_000_000
+
+    def __call__(self) -> int:
+        """Return the current reading."""
+        return self.now
+
+
+@pytest.fixture(name="clock")
+def _clock() -> _Clock:
+    """The time."""
+    return _Clock()
+
+
 @pytest.fixture(name="alerts")
-def _alerts(phone: _Phone, records: _Records) -> QuietDispatcher:
-    """The dispatcher under test, with a phone and a record."""
-    return QuietDispatcher([phone], ledger_writer=records)
+def _alerts(phone: _Phone, records: _Records, clock: _Clock) -> QuietDispatcher:
+    """The dispatcher under test, with a phone, a record and a clock."""
+    return QuietDispatcher([phone], ledger_writer=records, clock=clock)
 
 
 def test_nothing_to_do_means_nothing_sent(
@@ -135,6 +152,33 @@ def test_the_same_words_are_sent_once(alerts: QuietDispatcher, phone: _Phone) ->
     assert phone.received == [
         as_sent(AlertType.JURISDICTION_UNKNOWN, f"may you trade {ticker}?")
         for ticker in ("A", "B")
+    ]
+
+
+def test_trouble_that_lasts_is_said_again_after_a_week(
+    alerts: QuietDispatcher, phone: _Phone, clock: _Clock
+) -> None:
+    """A backup that fails every night is a message a week, not one for ever."""
+    for _ in range(15):
+        alerts.dispatch(AlertType.BACKUP_FAILURE, "no backup last night")
+        clock.now += 86_400
+
+    assert len(phone.received) == 3
+
+
+def test_trouble_that_was_put_right_is_news_when_it_comes_back(
+    alerts: QuietDispatcher, phone: _Phone
+) -> None:
+    """And only for the kind that was put right."""
+    for _ in range(2):
+        alerts.dispatch(AlertType.BACKUP_FAILURE, "no backup last night")
+        alerts.dispatch(AlertType.JURISDICTION_UNKNOWN, "may you trade A?")
+        alerts.put_right(AlertType.BACKUP_FAILURE)
+
+    assert phone.received == [
+        as_sent(AlertType.BACKUP_FAILURE, "no backup last night"),
+        as_sent(AlertType.JURISDICTION_UNKNOWN, "may you trade A?"),
+        as_sent(AlertType.BACKUP_FAILURE, "no backup last night"),
     ]
 
 

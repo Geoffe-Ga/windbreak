@@ -542,3 +542,29 @@ def test_a_parked_check_that_does_not_exist_is_refused(
 
     with pytest.raises(ConfigError, match=re.escape(message)):
         load_config(path)
+
+
+def test_a_key_s_last_day_is_read(tmp_path: Path) -> None:
+    """With or without quotes, as the first payday is."""
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "ops:\n  key_last_days: [{key: OPENAI_API_KEY, last_day: 2027-03-15}]\n",
+        encoding="utf-8",
+    )
+
+    [entry] = load_config(path).ops.key_last_days
+
+    assert (entry.key, entry.last_day) == ("OPENAI_API_KEY", "2027-03-15")
+
+
+@pytest.mark.parametrize("written", ["null", "soon"])
+def test_a_key_s_last_day_has_to_be_a_date(tmp_path: Path, written: str) -> None:
+    """A reminder that could never come is refused at the start."""
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        f"ops:\n  key_last_days: [{{key: A, last_day: {written}}}]\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ConfigError, match=r"last_day: .*2027-01-08"):
+        load_config(path)

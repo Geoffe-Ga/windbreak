@@ -2,7 +2,8 @@
 
 Defines :class:`AlertType` (the 14 verbatim SPEC S14 alert strings, one internal
 SPEC T12 crosscheck addition, ``GATE_COMPUTATION_MISMATCH``, the two messages an
-ordinary month brings the owner, and an outage), :class:`AlertSeverity`, the
+ordinary month brings the owner, an outage, and two warnings),
+:class:`AlertSeverity`, the
 :data:`ALERT_REGISTRY` mapping each type to a severity, a human-readable
 description and what the owner should do, and :func:`cli_token`, which derives a
 shell-safe identifier used by the hidden ``alert-test`` CLI subcommand.
@@ -47,13 +48,14 @@ _SEVERITY_LOG_LEVELS: Final[Mapping[AlertSeverity, int]] = MappingProxyType(
 
 
 class AlertType(enum.Enum):
-    """Operator alert types: the 14 verbatim SPEC S14 members plus four more.
+    """Operator alert types: the 14 verbatim SPEC S14 members plus six more.
 
     The first 14 members are the alert strings defined verbatim in SPEC
     Section 14. ``GATE_COMPUTATION_MISMATCH`` is an internal SPEC T12 crosscheck
     addition (issue #186), not part of the closed S14 set. ``PAYDAY_REMINDER``
     and ``MONTHLY_STATEMENT`` aren't about anything wrong (issue #690).
-    ``OUTAGE`` is something wrong that clears by itself (issue #673).
+    ``OUTAGE`` is something wrong that clears by itself (issue #673), and
+    ``DISK_LOW`` and ``KEY_ENDING`` something that is about to be (issue #693).
     """
 
     MODE_CHANGE = "mode change"
@@ -73,6 +75,8 @@ class AlertType(enum.Enum):
     # Internal SPEC T12 crosscheck addition (issue #186), NOT one of the 14
     # verbatim SPEC S14 members.
     GATE_COMPUTATION_MISMATCH = "gate computation mismatch"
+    DISK_LOW = "disk nearly full"
+    KEY_ENDING = "key about to stop working"
     PAYDAY_REMINDER = "payday reminder"
     MONTHLY_STATEMENT = "monthly statement"
     OUTAGE = "outage"
@@ -178,8 +182,19 @@ ALERT_REGISTRY: Final[Mapping[AlertType, AlertRegistration]] = MappingProxyType(
         AlertType.DISK_HALT: AlertRegistration(
             AlertSeverity.CRITICAL,
             "Free disk space fell below the safe threshold; trading halted.",
-            f"Make room on the disk. {_START_AGAIN}.",
+            "Make room on the disk.",
             stops_the_bot=True,
+        ),
+        AlertType.DISK_LOW: AlertRegistration(
+            AlertSeverity.WARNING,
+            "Free disk space is close to the level where trading halts.",
+            "Make room on the disk.",
+        ),
+        AlertType.KEY_ENDING: AlertRegistration(
+            AlertSeverity.WARNING,
+            "A key the bot uses is about to stop working.",
+            "Make a new key on that company's site and put it where the old one was. "
+            "Then write its last day in the setting ops.key_last_days.",
         ),
         AlertType.GATE_COMPUTATION_MISMATCH: AlertRegistration(
             AlertSeverity.CRITICAL,

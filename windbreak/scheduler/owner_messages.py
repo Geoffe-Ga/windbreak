@@ -1,8 +1,8 @@
-"""The two messages an ordinary month brings the owner (issue #690).
+"""The messages that fall due by the calendar (issues #690 and #693).
 
-A payday reminder on each payday, and the statement once a month has ended. The
-ledger records each one that was sent, so a restart repeats nothing. One that
-reached nobody is tried again later.
+A payday reminder on each payday, the statement once a month has ended, and a
+reminder two weeks before a key stops working. The ledger records each one that was
+sent, so a restart repeats nothing. One that reached nobody is tried again later.
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Final, Protocol
 
 from windbreak.alerts import AlertType
@@ -32,6 +32,9 @@ _SCHEMA_VERSION: Final = 1
 #: How long to wait before trying a message that didn't get through again.
 _RETRY_AFTER_S: Final = 3_600
 
+#: How long before a key's last day the owner is reminded to make a new one.
+_KEY_REMINDER: Final = timedelta(days=14)
+
 #: The ledger ``event_type`` of a payday's entry.
 _WAR_CHEST_EVENT_TYPE: Final = "WarChestAccounted"
 
@@ -41,8 +44,9 @@ class OwnerMessageSent(Event):
     """Records that the owner was sent one message, so it's sent once.
 
     Attributes:
-        kind: ``payday`` or ``statement``.
-        about: The payday's date, or the first day of the statement's month.
+        kind: ``payday``, ``statement`` or ``key``.
+        about: The payday's date, the first day of the statement's month, or the
+            key's name and last day.
     """
 
     kind: str
@@ -77,7 +81,7 @@ def _payday_words(payday: date, micros: int) -> str:
 
 
 class OwnerMessages:
-    """Sends each payday reminder and each monthly statement once."""
+    """Sends each payday reminder, monthly statement and key reminder once."""
 
     def __init__(
         self,
@@ -113,6 +117,7 @@ class OwnerMessages:
         today = datetime.fromtimestamp(now_epoch_s, UTC).date()
         self._remind_of_payday(now_epoch_s)
         self._send_statement(today, now_epoch_s)
+        self._remind_of_keys(today, now_epoch_s)
 
     def _rows(self, event_type: str) -> list[dict[str, str]]:
         """Return this account's rows of one kind, newest first."""
@@ -162,6 +167,22 @@ class OwnerMessages:
         words = render_monthly_statement(statement)
         self._send("statement", about, AlertType.MONTHLY_STATEMENT, words, now_epoch_s)
 
+    def _remind_of_keys(self, today: date, now_epoch_s: int) -> None:
+        """Remind the owner of each key that is about to stop working."""
+        for entry in self._config.ops.key_last_days:
+            last_day = date.fromisoformat(entry.last_day)
+            if today < last_day - _KEY_REMINDER:
+                continue
+            verb = "stops" if today <= last_day else "stopped"
+            self._send(
+                "key",
+                f"{entry.key} {entry.last_day}",
+                AlertType.KEY_ENDING,
+                f"The key {entry.key} {verb} working after {last_day:%B} "
+                f"{last_day.day}, {last_day.year}.",
+                now_epoch_s,
+            )
+
     def _is_waiting(self, kind: str, now_epoch_s: int) -> bool:
         """Say whether the last try failed too recently for another."""
         return now_epoch_s < self._try_again_at.get(kind, now_epoch_s)
@@ -177,6 +198,8 @@ class OwnerMessages:
         """Send one message and record it, unless it has been sent already."""
         if (kind, about) in self._sent or self._is_waiting(kind, now_epoch_s):
             return
+        # With no channel set up, the log is where the owner has asked for messages, so
+        # one that went there counts as sent.
         event = self._dispatcher.dispatch(alert_type, words)
         if event.was_dropped:
             self._try_again_at[kind] = now_epoch_s + _RETRY_AFTER_S

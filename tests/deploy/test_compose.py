@@ -4,7 +4,7 @@
 fails at test-body time with `FileNotFoundError` when `_load_compose` tries
 to open it. Once the deploy skeleton lands, these tests pin its structural
 contract: exactly four services (one per SPEC process), each launching
-`windbreak run --process <token>` with `restart: on-failure`, a shared named
+`windbreak run --process <token>` with `restart: unless-stopped`, a shared named
 `ledger` volume mounted read-write on `pipeline` and read-only on
 `dashboard`, no top-level `networks` override, and every published port
 bound to `127.0.0.1` only (never the implicit `0.0.0.0`).
@@ -107,12 +107,12 @@ def test_service_command_runs_windbreak_with_matching_process_token(
 
 
 @pytest.mark.parametrize("service_name", sorted(_SERVICE_TO_CLI_TOKEN))
-def test_service_restarts_on_failure(service_name: str) -> None:
-    """Every service restarts `on-failure`, never `always` or unset."""
+def test_service_comes_back_after_a_failure_or_a_power_cut(service_name: str) -> None:
+    """`on-failure` stays down when the machine restarts (issue #693)."""
     data = _load_compose()
 
     service = data["services"][service_name]
-    assert service["restart"] == "on-failure"
+    assert service["restart"] == "unless-stopped"
 
 
 def test_top_level_volumes_declares_ledger() -> None:

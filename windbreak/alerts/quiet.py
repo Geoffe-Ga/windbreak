@@ -6,24 +6,35 @@ owner's phone:
 * one with nothing for the owner to do is only logged;
 * once the bot has stopped and the owner has been told, the alerts that follow from
   the same stop are only logged, until the bot is running again;
-* the same words are never sent twice.
+* the same words aren't sent again within a week, unless what they were about was put
+  right in between.
 
 A message that says something is wrong always ends with what to do about it.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import time
+from typing import TYPE_CHECKING, Final
 
 from windbreak.alerts.dispatch import AlertDispatcher
 from windbreak.alerts.registry import get_registration
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from windbreak.alerts.dispatch import AlertEmitted, LedgerWriter
     from windbreak.alerts.registry import AlertRegistration, AlertType
     from windbreak.alerts.sinks import AlertSink
+
+
+#: How long the same words stay old news. Trouble that lasts is worth a reminder.
+_SAY_AGAIN_AFTER_S: Final = 7 * 86_400
+
+
+def _now() -> int:
+    """Return the current time, in whole epoch seconds."""
+    return int(time.time())
 
 
 class QuietDispatcher(AlertDispatcher):
@@ -35,6 +46,7 @@ class QuietDispatcher(AlertDispatcher):
         *,
         ledger_writer: LedgerWriter,
         fallback: AlertSink | None = None,
+        clock: Callable[[], int] = _now,
     ) -> None:
         """Start with nothing said.
 
@@ -43,10 +55,12 @@ class QuietDispatcher(AlertDispatcher):
             ledger_writer: Where every alert is recorded, sent or not.
             fallback: Where an alert goes when it isn't sent, or can't be. The log
                 by default.
+            clock: Tells the time, in whole epoch seconds.
         """
         super().__init__(sinks, ledger_writer=ledger_writer, fallback=fallback)
         self._told_of_stop = False
-        self._said: set[tuple[AlertType, str]] = set()
+        self._clock = clock
+        self._said: dict[tuple[AlertType, str], int] = {}
 
     def dispatch(self, alert_type: AlertType, message: str) -> AlertEmitted:
         """Send an alert to the owner if it's news they can act on, else log it.
@@ -70,7 +84,7 @@ class QuietDispatcher(AlertDispatcher):
             advice=f"\n\nWhat to do: {advice}" if advice else "",
         )
         if not event.was_dropped:
-            self._said.add((alert_type, message))
+            self._said[alert_type, message] = self._clock()
             self._told_of_stop = self._told_of_stop or registration.stops_the_bot
         return event
 
@@ -80,10 +94,22 @@ class QuietDispatcher(AlertDispatcher):
             self._told_of_stop = False
             self._said.clear()
 
+    def put_right(self, alert_type: AlertType) -> None:
+        """Note that what a kind of alert was about is over, so the next is news.
+
+        Args:
+            alert_type: The kind of alert.
+        """
+        self._said = {
+            said: at for said, at in self._said.items() if said[0] != alert_type
+        }
+
     def _is_news(
         self, registration: AlertRegistration, alert_type: AlertType, message: str
     ) -> bool:
         """Say whether the owner should be told."""
+        old = self._clock() - _SAY_AGAIN_AFTER_S
+        self._said = {said: at for said, at in self._said.items() if at > old}
         if registration.what_to_do is None or (alert_type, message) in self._said:
             return False
         return not (registration.stops_the_bot and self._told_of_stop)

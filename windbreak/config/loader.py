@@ -148,6 +148,25 @@ def parked_checks(value: object, path: str) -> tuple[str, ...]:
     return tuple(value)
 
 
+def required_iso_date(value: object, path: str) -> str:
+    """Read a date that has to be there, written with or without quotes.
+
+    Args:
+        value: The raw YAML value.
+        path: The dotted config path, for error messages.
+
+    Returns:
+        The date as ISO text.
+
+    Raises:
+        ConfigError: If ``value`` is missing or isn't a date.
+    """
+    day = iso_date(value, path)
+    if day is None:
+        raise ConfigError(f"{path}: expected a date like 2027-01-08, got nothing")
+    return day
+
+
 def share_ppm(value: object, path: str) -> int:
     """Read a share or probability already written in parts-per-million.
 
@@ -194,6 +213,7 @@ _CONVERTERS: dict[str, Callable[[object, str], object]] = {
     "iso_date": iso_date,
     "parked_checks": parked_checks,
     "positive_int": positive_int,
+    "required_iso_date": required_iso_date,
     "share_ppm": share_ppm,
 }
 

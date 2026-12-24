@@ -1,7 +1,8 @@
-"""Payday reminders and monthly statements are each sent once (issue #690)."""
+"""Each message that falls due by the calendar is sent once (issues #690, #693)."""
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING
 
@@ -14,7 +15,7 @@ from windbreak.alerts import (
     SinkSendError,
 )
 from windbreak.alerts.delivery import DeliveryOutcome
-from windbreak.config import WindbreakConfig
+from windbreak.config import KeyLastDay, OpsConfig, WindbreakConfig
 from windbreak.ledger.events import ForecastCreated, WarChestAccounted
 from windbreak.ledger.store import SqliteLedgerStore
 from windbreak.scheduler.owner_messages import OwnerMessages
@@ -68,12 +69,14 @@ def _phone() -> _Phone:
     return _Phone()
 
 
-def _messages(store: SqliteLedgerStore, phone: _Phone) -> OwnerMessages:
+def _messages(
+    store: SqliteLedgerStore, phone: _Phone, *keys: KeyLastDay
+) -> OwnerMessages:
     """Build the sender, as a start of the program does."""
     return OwnerMessages(
         store,
         AlertDispatcher([phone], ledger_writer=LoggingLedgerWriter()),
-        WindbreakConfig(),
+        dataclasses.replace(WindbreakConfig(), ops=OpsConfig(key_last_days=keys)),
         component="scheduler",
     )
 
@@ -185,3 +188,38 @@ def test_a_statement_that_can_t_be_added_up_stops_nothing(
     assert phone.kinds() == [AlertType.PAYDAY_REMINDER]
     assert caplog.text.count("can't be added up") == 1
     assert date(2027, 1, 1).isoformat() in caplog.text
+
+
+def test_a_key_is_said_to_be_ending_two_weeks_ahead(
+    store: SqliteLedgerStore, phone: _Phone
+) -> None:
+    """Once, however often the program starts in those two weeks."""
+    key = KeyLastDay("OPENAI_API_KEY", "2027-03-15")
+    _messages(store, phone, key).run(_noon(2, 28))
+    assert phone.received == []
+
+    for day in (1, 2, 14):
+        _messages(store, phone, key).run(_noon(3, day))
+
+    assert phone.received == [
+        (
+            AlertType.KEY_ENDING,
+            "The key OPENAI_API_KEY stops working after March 15, 2027.",
+        )
+    ]
+
+
+def test_a_new_key_gets_a_reminder_of_its_own(
+    store: SqliteLedgerStore, phone: _Phone
+) -> None:
+    """The old one's reminder doesn't count for it, and neither does another key's."""
+    _messages(store, phone, KeyLastDay("A", "2027-03-15")).run(_noon(3, 5))
+    _messages(
+        store, phone, KeyLastDay("A", "2027-06-15"), KeyLastDay("B", "2027-06-15")
+    ).run(_noon(6, 16))
+
+    assert [words for _, words in phone.received] == [
+        "The key A stops working after March 15, 2027.",
+        "The key A stopped working after June 15, 2027.",
+        "The key B stopped working after June 15, 2027.",
+    ]

@@ -353,7 +353,7 @@ def test_no_path_argument_resolves_under_a_read_only_mount() -> None:
     (`windbreak/main.py`) opens the ledger for *any* process given
     `--ledger-path`. Pointing such a flag at a read-only mount raises
     `sqlite3.OperationalError: unable to open database file` before the
-    process serves anything — under `restart: on-failure`, forever.
+    process serves anything — under its restart policy, forever.
     """
     absolute = _absolute_compose_path_arguments()
     assert absolute, "no compose command passes an absolute path argument"
@@ -491,7 +491,7 @@ def test_docker_compose_config_fails_closed_without_the_dashboard_token() -> Non
 
     Fail-closed at the operator's shell: without this, `up -d` creates a
     dashboard that exits 1 on the missing token and then crash-loops under
-    `restart: on-failure`, which reads as "deployed" in `ps -a`.
+    its restart policy, which reads as "deployed" in `ps -a`.
     """
     variable = windbreak_main.DASHBOARD_AUTH_ENV_VAR
     env = {k: v for k, v in os.environ.items() if k != variable}
