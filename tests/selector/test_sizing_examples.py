@@ -286,7 +286,7 @@ def test_clip_to_caps_per_market_headroom_uniquely_binds() -> None:
         equity_micros=MoneyMicros(1_000_000_000),
         market_exposure=MoneyMicros(15_000_000),
     )
-    risk_config = RiskConfig()
+    risk_config = RiskConfig(max_pos_market_pct_ppm=20_000)
     order_book = _book(((4_500, 1_000_000),))
 
     result = clip_to_caps(
@@ -316,7 +316,7 @@ def test_clip_to_caps_per_event_headroom_uniquely_binds() -> None:
         equity_micros=MoneyMicros(1_000_000_000),
         event_exposure=MoneyMicros(39_000_000),
     )
-    risk_config = RiskConfig()
+    risk_config = RiskConfig(max_pos_event_pct_ppm=40_000)
     order_book = _book(((4_500, 1_000_000),))
 
     result = clip_to_caps(
@@ -340,7 +340,7 @@ def test_clip_to_caps_per_bucket_headroom_uniquely_binds() -> None:
         equity_micros=MoneyMicros(1_000_000_000),
         bucket_exposure=MoneyMicros(99_000_000),
     )
-    risk_config = RiskConfig()
+    risk_config = RiskConfig(max_pos_bucket_pct_ppm=100_000)
     order_book = _book(((4_500, 1_000_000),))
 
     result = clip_to_caps(

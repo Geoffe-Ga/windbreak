@@ -629,7 +629,12 @@ class _SettlementFeeUpperBound:
 
 
 class _ConcentrationLimits:
-    """Veto when any exposure dimension plus cost exceeds its equity share."""
+    """Veto when any exposure dimension plus cost exceeds its share of the pocket.
+
+    SPEC §1.3 sets the shares of the pocket, so an open bet counts at what it
+    cost. A share of the cash left would shrink the limit with every bet placed
+    (issue #671).
+    """
 
     name = "concentration_limits"
 
@@ -651,8 +656,7 @@ class _ConcentrationLimits:
             An approval for a provable de-risking close; otherwise a vetoing
             result if the cost is unprovable (a missing fee bound vetoes as
             ``"unprovable"``) or if any of market/event/bucket/total exposure
-            plus cost exceeds its floored share of worst-case equity, else
-            approval.
+            plus cost exceeds its floored share of the pocket, else approval.
         """
         if _is_derisking_close(intent, context):
             return _approve()
@@ -660,8 +664,8 @@ class _ConcentrationLimits:
             cost = _order_cost(intent, context)
         except _UnprovableCostError:
             return _veto(_UNPROVABLE_REASON)
-        equity = _equity_of(context.account).value
         account = context.account
+        pocket = account.pocket_value.value
         limits = context.limits
         dimensions = (
             (account.market_exposure, limits.max_pos_market_pct_ppm),
@@ -670,7 +674,7 @@ class _ConcentrationLimits:
             (account.total_exposure, limits.max_pos_total_pct_ppm),
         )
         for exposure, cap_ppm in dimensions:
-            if exposure.value + cost.value > _ppm_of(equity, cap_ppm):
+            if exposure.value + cost.value > _ppm_of(pocket, cap_ppm):
                 return _veto("concentration limit exceeded")
         return _approve()
 

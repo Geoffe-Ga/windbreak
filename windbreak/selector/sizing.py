@@ -47,6 +47,8 @@ from typing import TYPE_CHECKING
 from windbreak.numeric import ContractCentis, RoundingDirection, divide
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from windbreak.config.schema import RiskConfig
     from windbreak.connector.models import OrderBookLevel, OrderBookSnapshot
     from windbreak.numeric import MoneyMicros
@@ -208,26 +210,60 @@ def _pct_ceiling_micros(equity_micros: int, pct_ppm: int) -> int:
     return divide(equity_micros * pct_ppm, _PPM_ONE, rounding=_SIZE_ROUNDING)
 
 
+def _no_fee(size_centis: int) -> int:
+    """Charge nothing, whatever the size."""
+    del size_centis
+    return 0
+
+
 def _headroom_cap_centis(
-    ceiling_micros: int, used_micros: int, executable_price_ppm: int
+    ceiling_micros: int,
+    used_micros: int,
+    executable_price_ppm: int,
+    fee_micros: Callable[[int], int],
 ) -> int:
     """Convert a money ceiling and its used amount into a cap size, in centis.
+
+    The fee comes out of the same money, so it has to fit under the ceiling too
+    (issue #671). It is rounded up to a whole cent on the whole order and so
+    can't be divided out; when the size that ignores it doesn't fit, the largest
+    number of whole contracts that does is found by halving the range.
 
     Args:
         ceiling_micros: The cap's money ceiling, in micros.
         used_micros: The amount already used against the ceiling, in micros.
         executable_price_ppm: The executable fill price, in ppm-of-$1 (positive).
+        fee_micros: The most the fee can be on a size in contract-centis.
 
     Returns:
-        The headroom ``max(0, ceiling - used)`` re-expressed as a size in
-        contract-centis, floored (``UNDERSTATE_EQUITY``).
+        The largest size whose cost and fee fit in the headroom
+        ``max(0, ceiling - used)``, in contract-centis, floored
+        (``UNDERSTATE_EQUITY``).
     """
     headroom_micros = max(0, ceiling_micros - used_micros)
-    return divide(
+    size = divide(
         headroom_micros * _CENTIS_PER_CONTRACT,
         executable_price_ppm,
         rounding=_SIZE_ROUNDING,
     )
+
+    def fits(size_centis: int) -> bool:
+        cost = executable_price_ppm * size_centis
+        spare = headroom_micros * _CENTIS_PER_CONTRACT - cost
+        return fee_micros(size_centis) * _CENTIS_PER_CONTRACT <= spare
+
+    if size <= 0 or fits(size):
+        return size
+    fitting, too_many = 0, _floor_lot(size) + _EXCHANGE_MIN_ORDER_CENTIS
+    while too_many - fitting > _EXCHANGE_MIN_ORDER_CENTIS:
+        middle = _floor_lot(
+            fitting + divide(too_many - fitting, 2, rounding=_SIZE_ROUNDING)
+        )
+        if fits(middle):
+            fitting = middle
+        else:
+            too_many = middle
+    return fitting
 
 
 def _notional_cap_limits(
@@ -236,6 +272,7 @@ def _notional_cap_limits(
     executable_price_ppm: int,
     *,
     bucket_cap_name: str,
+    fee_micros: Callable[[int], int],
 ) -> list[tuple[str, int]]:
     """Return the five SPEC S9.6 notional-cap ``(name, limit)`` pairs, in order.
 
@@ -247,6 +284,7 @@ def _notional_cap_limits(
             to the bare ``"per_bucket"`` at the public boundary; ``select()``
             passes ``"per_bucket:<bucket-id>"`` so the pinned sizing reason names
             the specific correlation bucket that bound (SPEC S9.9).
+        fee_micros: The most the fee can be on a size in contract-centis.
 
     Returns:
         The five caps in the pinned order ``per_market``, ``per_event``,
@@ -257,10 +295,12 @@ def _notional_cap_limits(
 
     def _pct(pct_ppm: int, exposure_micros: int) -> int:
         ceiling = _pct_ceiling_micros(equity, pct_ppm)
-        return _headroom_cap_centis(ceiling, exposure_micros, executable_price_ppm)
+        return _absolute(ceiling, exposure_micros)
 
     def _absolute(ceiling_micros: int, used_micros: int) -> int:
-        return _headroom_cap_centis(ceiling_micros, used_micros, executable_price_ppm)
+        return _headroom_cap_centis(
+            ceiling_micros, used_micros, executable_price_ppm, fee_micros
+        )
 
     market = _pct(risk.max_pos_market_pct_ppm, positions.market_exposure.value)
     event = _pct(risk.max_pos_event_pct_ppm, positions.event_exposure.value)
@@ -407,6 +447,7 @@ def clip_to_caps(
     risk_config: RiskConfig,
     positions: PositionReadModelInput,
     bucket_cap_name: str = "per_bucket",
+    fee_micros: Callable[[int], int] = _no_fee,
 ) -> CapClipResult:
     """Clip a raw stake through the SPEC S9.6 caps and quantization.
 
@@ -437,6 +478,8 @@ def clip_to_caps(
             to the bare ``"per_bucket"`` so every pre-#47 call site and golden is
             unchanged. ``select()`` passes ``"per_bucket:<bucket-id>"`` (SPEC
             S9.9).
+        fee_micros: The most the fee can be on a size in contract-centis. The
+            notional caps leave room for it. Nothing by default.
 
     Returns:
         A :class:`CapClipResult` carrying the final size and the binding cap's
@@ -447,7 +490,11 @@ def clip_to_caps(
     part_ppm = risk_config.max_participation_ppm
 
     notional_limits = _notional_cap_limits(
-        positions, risk_config, executable_price_ppm, bucket_cap_name=bucket_cap_name
+        positions,
+        risk_config,
+        executable_price_ppm,
+        bucket_cap_name=bucket_cap_name,
+        fee_micros=fee_micros,
     )
     after_notional = min(raw_centis, *(limit for _, limit in notional_limits))
 

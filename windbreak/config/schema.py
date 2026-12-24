@@ -268,12 +268,12 @@ class RiskConfig:
     idle_cash_apr_ppm: int = 40000
     kelly_fraction_ppm: int = 100000
     dispersion_zero_ceiling_ppm: int = 200000
-    min_open_price_pips: int = 500
+    min_open_price_pips: int = 1000
     max_open_price_pips: int = 9500
     max_participation_ppm: int = 250000
-    max_pos_market_pct_ppm: int = 20000
-    max_pos_event_pct_ppm: int = 40000
-    max_pos_bucket_pct_ppm: int = 100000
+    max_pos_market_pct_ppm: int = 50000
+    max_pos_event_pct_ppm: int = 150000
+    max_pos_bucket_pct_ppm: int = 150000
     daily_loss_limit_pct_ppm: int = 20000
     max_drawdown_pct_ppm: int = 500000
     max_orders_per_hour: int = 20

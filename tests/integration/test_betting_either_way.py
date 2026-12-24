@@ -93,8 +93,8 @@ def test_a_no_bet_is_the_mirror_image_of_a_yes_bet(
     """The same money is spent and paid at every beat, win or lose."""
     runs = []
     for side, chance, bid, ask in (
-        ("yes", 990_000, 490, 500),
-        ("no", 10_000, 9_500, 9_510),
+        ("yes", 990_000, 990, 1_000),
+        ("no", 10_000, 9_000, 9_010),
     ):
         folder = tmp_path / side
         folder.mkdir()

@@ -441,7 +441,7 @@ forecast.eligible_for_live (for live modes)
 
 ### 9.4 Price bands & per-bucket behavior (favorite-longshot bias, fee curve)
 
-By default the selector will not open positions at executable prices below `min_open_price_pips` (default 500 = 5¢) or above `max_open_price_pips` (default 9500 = 95¢): tail prices are where crowd miscalibration, percentage-of-stake costs, and resolution-technicality risk are worst, and where LLM overconfidence is most expensive. Calibration and PnL are additionally reported per price bucket (§13.5); bands may be revisited only with bucket-level evidence.
+By default the selector will not open positions at executable prices below `min_open_price_pips` (default 1000 = 10¢) or above `max_open_price_pips` (default 9500 = 95¢): tail prices are where crowd miscalibration, percentage-of-stake costs, and resolution-technicality risk are worst, and where LLM overconfidence is most expensive. Calibration and PnL are additionally reported per price bucket (§13.5); bands may be revisited only with bucket-level evidence.
 
 ### 9.5 Sizing
 
@@ -720,12 +720,12 @@ risk:
   idle_cash_apr_ppm: 40000               # set from actual exchange cash-interest terms
   kelly_fraction_ppm: 100000             # 0.10 Kelly, before dispersion scaling
   dispersion_zero_ceiling_ppm: 200000    # vote IQR at which effective size reaches 0
-  min_open_price_pips: 500               # no opening buys below 5¢ …
+  min_open_price_pips: 1000              # no opening buys below 10¢ …
   max_open_price_pips: 9500              # … or above 95¢
   max_participation_ppm: 250000          # ≤25% of resting depth at-or-better
-  max_pos_market_pct_ppm: 20000
-  max_pos_event_pct_ppm: 40000
-  max_pos_bucket_pct_ppm: 100000
+  max_pos_market_pct_ppm: 50000
+  max_pos_event_pct_ppm: 150000
+  max_pos_bucket_pct_ppm: 150000
   daily_loss_limit_pct_ppm: 20000
   max_drawdown_pct_ppm: 500000
   max_orders_per_hour: 20
@@ -808,8 +808,8 @@ The block above is what the code ships today. M9 to M12 move it to these values,
 | Money the bot can't touch | Everything outside the pocket, or `capital.floor_micros` if that's more | Everything outside the pocket |
 | Pocket limit (`capital.micro_cap_micros`) | $100 | $0 on paper, then the steps in §1.3 |
 | Pretend pocket limit (`savings.pretend_pocket_micros`) | $200 | $200, so paper practises the first real step |
-| One bet (`risk.max_pos_market_pct_ppm`) | 2% | 5% of the pocket |
-| Related bets (`risk.max_pos_bucket_pct_ppm`) | 10% | 15% of the pocket |
+| One bet (`risk.max_pos_market_pct_ppm`) | 5% of the pocket | 5% of the pocket |
+| Related bets (`risk.max_pos_bucket_pct_ppm`, `risk.max_pos_event_pct_ppm`) | 15% of the pocket | 15% of the pocket |
 | Stop for review (`risk.max_drawdown_pct_ppm`) | 50% of the money moved in | 50% of the money moved in |
 | Weight on the price (`forecast.shrink_to_market_lambda_ppm`) | 67% | Fitted to our own results, once 100 markets have settled and the owner accepts the proposal |
 

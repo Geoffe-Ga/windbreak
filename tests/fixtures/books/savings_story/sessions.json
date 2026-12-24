@@ -5,13 +5,13 @@
         "fetched_at": "2025-01-01T00:00:00.000000Z",
         "yes_bids": [
           {
-            "price": 490,
+            "price": 990,
             "quantity": 100000
           }
         ],
         "yes_asks": [
           {
-            "price": 500,
+            "price": 1000,
             "quantity": 100000
           }
         ]
@@ -23,13 +23,13 @@
         "fetched_at": "2025-01-01T00:05:00.000000Z",
         "yes_bids": [
           {
-            "price": 490,
+            "price": 990,
             "quantity": 100000
           }
         ],
         "yes_asks": [
           {
-            "price": 500,
+            "price": 1000,
             "quantity": 100000
           }
         ]
@@ -43,13 +43,13 @@
         "fetched_at": "2025-01-01T00:00:00.000000Z",
         "yes_bids": [
           {
-            "price": 490,
+            "price": 990,
             "quantity": 100000
           }
         ],
         "yes_asks": [
           {
-            "price": 500,
+            "price": 1000,
             "quantity": 100000
           }
         ]
@@ -61,13 +61,13 @@
         "fetched_at": "2025-01-01T00:05:00.000000Z",
         "yes_bids": [
           {
-            "price": 490,
+            "price": 990,
             "quantity": 100000
           }
         ],
         "yes_asks": [
           {
-            "price": 500,
+            "price": 1000,
             "quantity": 100000
           }
         ]

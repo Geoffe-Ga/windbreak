@@ -88,9 +88,6 @@ _SHALLOW_SIDE_CENTIS = 300
 #: What still vetoes `tests.riskkernel.conftest.make_intent` under the loop's
 #: own composed context, reason by reason, in SPEC S10.3 check order:
 #:
-#: * `concentration limit exceeded` -- the intent's 5_000_000-micro cost is over
-#:   the 2% (`max_pos_market_pct_ppm`) share of the fixture's 100_000_000-micro
-#:   verified cash. Real evidence, real limit; unchanged by issue #364.
 #: * `participation cap exceeded` -- the intent's 1000 centis is over the 25%
 #:   (`max_participation_ppm`) share of the fixture book's 300-centi shallower
 #:   side. This *replaces* `visible depth unknown`: the check now measures a
@@ -101,32 +98,20 @@ _SHALLOW_SIDE_CENTIS = 300
 #: start-of-day equity the loop ledgers every tick, and today's zero realized
 #: loss is below its 2% threshold.
 #:
-#: Issue #373 re-examined this tuple reason by reason and left it unchanged, on
-#: purpose rather than by omission: threading the real `open_position` cannot
-#: move either survivor, because `make_intent`'s default action is `buy` -- an
-#: *opening* action, which `reduce_only_provable` approves outright and which
-#: `_is_derisking_close` can never exempt from `concentration_limits`. What
-#: changed is proven directly instead, in
-#: `test_loop_production_context_carries_the_venues_own_open_position` and in
-#: `tests/scheduler/test_loop.py`'s issue-#373 section.
-#:
 #: Compared with exact equality on purpose, mirroring
 #: `tests/scheduler/test_loop.py::_EXPECTED_VETO_REASONS`. Never soften it to a
 #: membership check: it is the repo's designated measurement of what actually
 #: gates a PAPER fill, and a membership assertion would silently tolerate a new
 #: veto -- or a silently loosened check.
-_SURVIVING_VETO_REASONS = (
-    "concentration limit exceeded",
-    "participation cap exceeded",
-)
+_SURVIVING_VETO_REASONS = ("participation cap exceeded",)
 
 #: What `_SURVIVING_VETO_REASONS` becomes once the run's clock has advanced
 #: past `quote_ttl_seconds` while the replay stayed where it was, in SPEC S10.3
 #: check order:
 #:
 #: * `quote is stale or missing` (position 14) -- the point of issue #369. It
-#:   lands *between* the two original survivors (`concentration_limits` at 10,
-#:   `participation_cap_compliance` at 17) rather than after them.
+#:   lands *before* the original survivor (`participation_cap_compliance` at 17)
+#:   rather than after it.
 #: * `clock skew exceeds limit` (position 21) -- issue #377's consequence, and
 #:   a genuine one rather than a nuisance. A replay's venue clock does not
 #:   advance with wall time, so eleven seconds of wall clock against a
@@ -138,7 +123,6 @@ _SURVIVING_VETO_REASONS = (
 #: prove either veto arrived in the right place, nor that nothing *else*
 #: changed when the clock moved.
 _STALE_QUOTE_VETO_REASONS = (
-    "concentration limit exceeded",
     "quote is stale or missing",
     "participation cap exceeded",
     "clock skew exceeds limit",
