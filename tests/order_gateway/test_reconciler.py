@@ -46,6 +46,8 @@ import threading
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import pytest
+
 from tests.order_gateway.conftest import (
     DEFAULT_MARKET_TICKER,
     DEFAULT_NOW_EPOCH_S,
@@ -377,3 +379,43 @@ def test_reconciler_default_interval_is_the_whole_second_int_sixty() -> None:
     assert default == 60
     assert isinstance(default, int)
     assert not isinstance(default, bool)
+
+
+# --- Closed allowlist: an order its market's settlement cancelled (issue #664) --
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_an_order_cancelled_by_a_settlement_expires_only_if_the_venue_names_it(
+    paper_exchange: PaperExchange, tmp_path: Path, named: bool
+) -> None:
+    """A settlement explains the orders it names and no others."""
+    store = SqliteLedgerStore(tmp_path / "ledger.db")
+    gateway = _build_gateway_over(
+        paper_exchange, store, WriteAheadLog(tmp_path / "wal.jsonl")
+    )
+    gateway.recover()
+    intent = make_intent(action="buy", idempotency_key="idem-settled")
+    result = gateway.process_intent(intent, issue_matching_token(intent))
+    assert result.ack is not None
+    order_id = result.ack.order_id
+    assert order_id is not None
+    paper_exchange.cancel_order(order_id)
+
+    outcome = Reconciler(
+        gateway,
+        ledger_reader=store,
+        reconciliation_source=paper_exchange,
+        ledger_writer=SqliteGatewayLedgerWriter(store),
+        settled_order_ids=lambda: frozenset({order_id if named else "another"}),
+    ).run_once()
+
+    assert outcome.halted is not named
+    assert gateway.halted is not named
+    assert (gateway.tracked_orders() == ()) is named
+    healed = [
+        json.loads(r.payload_json)["data"]["action"]
+        for r in store.read_all()
+        if r.event_type == "ReconciliationHealed"
+    ]
+    assert healed == (["market_settled"] if named else [])
+    store.close()

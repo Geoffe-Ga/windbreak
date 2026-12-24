@@ -29,6 +29,7 @@ from windbreak.config import RiskConfig
 from windbreak.connector.fees import FeeModel
 from windbreak.connector.freshness import is_fresh
 from windbreak.connector.interface import UnknownMarketError
+from windbreak.connector.kalshi.results import MarketEnding, MarketResult
 from windbreak.connector.live import MarketDataOnlyView, MarketDataSource
 from windbreak.connector.models import (
     ExchangeStatus,
@@ -153,6 +154,7 @@ class _FakeVenue:
         self.venue_time = _VENUE_CLOCK
         self.fee_model = _VENUE_FEE_MODEL
         self.book_reads = 0
+        self.result = MarketResult(_TICKER, MarketEnding.STILL_OPEN, None)
 
     def list_markets(self) -> tuple[NormalizedMarket, ...]:
         """Return the scripted market as the venue's whole listing."""
@@ -210,6 +212,10 @@ class _FakeVenue:
         """
         del market_or_series
         return self.fee_model
+
+    def get_market_results(self, tickers: Sequence[str]) -> tuple[MarketResult, ...]:
+        """Return the scripted market's result when it's asked about."""
+        return (self.result,) if self.result.ticker in tickers else ()
 
 
 @pytest.fixture
@@ -289,6 +295,8 @@ def test_market_data_view_forwards_each_read_verbatim() -> None:
     assert view.get_exchange_status() == venue.status
     assert view.get_exchange_time() == venue.venue_time
     assert view.get_fee_model(_TICKER) == venue.fee_model
+    assert view.get_market_results([_TICKER]) == (venue.result,)
+    assert view.get_market_results(["ANOTHER"]) == ()
 
 
 def test_market_data_view_reads_through_rather_than_snapshotting() -> None:
@@ -572,3 +580,86 @@ def test_a_live_session_is_never_exhausted_the_way_a_replay_is(
     assert exchange.advance() is False
 
     assert exchange.get_exchange_time() == _VENUE_CLOCK
+
+
+# --- real results pay the paper account (issue #664) ----------------------------
+
+
+def _ended(ending: MarketEnding, *, yes_pays: int | None = None) -> MarketResult:
+    """Build the bound market's result."""
+    split = None if yes_pays is None else PricePips(yes_pays)
+    return MarketResult(_TICKER, ending, _VENUE_CLOCK, split)
+
+
+def _buy_one(exchange: LiveBookPaperExchange) -> int:
+    """Buy one YES contract, and return the cash left afterwards."""
+    exchange.place_order(
+        PaperOrderIntent(
+            ticker=_TICKER,
+            side="yes",
+            price=PricePips(4_500),
+            quantity=ContractCentis(1),
+        ),
+        approval_token=None,
+    )
+    assert len(exchange.get_fills(datetime.min.replace(tzinfo=UTC))) == 1
+    return exchange.get_balances().available.value
+
+
+@pytest.mark.parametrize(
+    ("result", "paid"),
+    [
+        (_ended(MarketEnding.YES), 10_000),
+        (_ended(MarketEnding.NO), 0),
+        (_ended(MarketEnding.VOIDED, yes_pays=4_700), 4_700),
+    ],
+)
+def test_a_real_result_pays_the_paper_bet(
+    venue: _FakeVenue,
+    exchange: LiveBookPaperExchange,
+    result: MarketResult,
+    paid: int,
+) -> None:
+    """The venue says how the market ended, and the pretend bet follows it."""
+    left = _buy_one(exchange)
+    exchange.catch_up()
+    assert exchange.get_settlements() == ()
+
+    venue.result = result
+    exchange.catch_up()
+    exchange.catch_up()
+
+    [settlement] = exchange.get_settlements()
+    assert settlement.payout.value == paid
+    assert exchange.get_balances().available.value == left + paid
+    assert exchange.get_positions() == ()
+    assert exchange.list_markets() == ()
+
+
+def test_a_void_waits_until_the_venue_says_how_it_pays(
+    venue: _FakeVenue, exchange: LiveBookPaperExchange
+) -> None:
+    """The bet stays open rather than being paid a guess."""
+    _buy_one(exchange)
+
+    venue.result = _ended(MarketEnding.VOIDED)
+    exchange.catch_up()
+    assert exchange.get_settlements() == ()
+
+    venue.result = _ended(MarketEnding.VOIDED, yes_pays=5_000)
+    exchange.catch_up()
+    assert [s.payout.value for s in exchange.get_settlements()] == [5_000]
+
+
+def test_a_real_correction_takes_the_payout_back(
+    venue: _FakeVenue, exchange: LiveBookPaperExchange
+) -> None:
+    """A settled market is still asked about, so a change is heard."""
+    left = _buy_one(exchange)
+    venue.result = _ended(MarketEnding.YES)
+    exchange.catch_up()
+    venue.result = _ended(MarketEnding.NO)
+    exchange.catch_up()
+
+    assert [s.payout.value for s in exchange.get_settlements()] == [10_000, -10_000]
+    assert exchange.get_balances().available.value == left

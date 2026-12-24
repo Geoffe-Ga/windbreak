@@ -9,7 +9,10 @@ the same folder, ``account_history.json``::
       "results": [{"ticker": "MKT-FIRST", "result": "yes", "at": "..."}]
     }
 
-Amounts are micros, and a transfer out is negative. Every instant belongs to
+Amounts are micros, and a transfer out is negative. A result can also be
+``void``, and then ``yes_pays`` says how many pips of the dollar each YES
+contract gets, with the rest going to NO. A second result for the same market
+corrects the first. Every instant belongs to
 the recording, so it moves with the books when the replay is anchored to a
 run's clock. A folder without the file has no history, and its account changes
 only by trading.
@@ -22,7 +25,7 @@ from typing import TYPE_CHECKING, Final, Literal, cast
 
 from windbreak.connector.fake import _parse_dt, _read_json
 from windbreak.connector.models import CASH_MOVEMENT_KINDS, CashMovement
-from windbreak.numeric import MoneyMicros
+from windbreak.numeric import PIPS_PER_DOLLAR, MoneyMicros, PricePips
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -36,8 +39,11 @@ ACCOUNT_HISTORY_FILENAME: Final = "account_history.json"
 #: The kinds of movement that can only add money. A transfer can go either way.
 _ONLY_IN: Final = ("deposit", "interest")
 
-#: The answers a recorded market can settle on.
-_RESULTS: Final = ("yes", "no")
+#: What a YES contract pays, in pips, when the market has an answer.
+_YES_PAYS: Final = {"yes": PIPS_PER_DOLLAR, "no": 0}
+
+#: The result of a market that ended with no answer.
+_VOID: Final = "void"
 
 
 def _cash_movement(entry: Mapping[str, Any]) -> CashMovement:
@@ -70,22 +76,65 @@ class RecordedResult:
 
     Attributes:
         ticker: The market.
-        result: The side that won.
+        result: The side that won, or ``void`` when neither did.
         at: When it settled.
+        yes_pays: What each YES contract pays, in pips of the dollar. NO gets
+            the rest.
     """
 
     ticker: str
-    result: Literal["yes", "no"]
+    result: Literal["yes", "no", "void"]
     at: datetime
+    yes_pays: PricePips
 
     def __post_init__(self) -> None:
-        """Refuse a result no market can have.
+        """Refuse a payout outside the dollar.
 
         Raises:
-            ValueError: If ``result`` is neither ``yes`` nor ``no``.
+            ValueError: If a YES contract would pay less than nothing or more
+                than the dollar.
         """
-        if self.result not in _RESULTS:
-            raise ValueError(f"{self.ticker} can't settle as {self.result!r}")
+        if not 0 <= self.yes_pays.value <= PIPS_PER_DOLLAR:
+            raise ValueError(f"{self.ticker} can't pay {self.yes_pays.value} pips")
+
+    def pays(self, side: Literal["yes", "no"]) -> PricePips:
+        """Return what one contract on ``side`` pays, in pips of the dollar."""
+        if side == "yes":
+            return self.yes_pays
+        return PricePips(PIPS_PER_DOLLAR - self.yes_pays.value)
+
+
+def settled_as(
+    ticker: str, result: str, at: datetime, stated: int | None = None
+) -> RecordedResult:
+    """Build one market's result, refusing one no market can have.
+
+    Args:
+        ticker: The market.
+        result: ``yes``, ``no`` or ``void``.
+        at: When it settled.
+        stated: What each YES contract pays, in pips; only for a void.
+
+    Returns:
+        The result.
+
+    Raises:
+        ValueError: If the result isn't one a market can have, a void doesn't
+            say how it pays, or a market with an answer says it anyway.
+    """
+    if result == _VOID and stated is None:
+        raise ValueError(f"{ticker} is void but doesn't say what a YES contract pays")
+    if result != _VOID and stated is not None:
+        raise ValueError(f"{ticker}: only a voided market says what YES pays")
+    pays = stated if result == _VOID else _YES_PAYS.get(result)
+    if pays is None:
+        raise ValueError(f"{ticker} can't settle as {result!r}")
+    return RecordedResult(
+        ticker=ticker,
+        result=cast('Literal["yes", "no", "void"]', result),
+        at=at,
+        yes_pays=PricePips(pays),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,7 +143,8 @@ class AccountHistory:
 
     Attributes:
         cash: The money that came and went, in the order it was recorded.
-        results: The market results, in the order they were recorded.
+        results: The market results, in the order they were recorded. A later
+            one for the same market corrects the one before.
     """
 
     cash: tuple[CashMovement, ...] = ()
@@ -134,10 +184,11 @@ def load_account_history(directory: Path) -> AccountHistory:
     return AccountHistory(
         cash=tuple(_cash_movement(entry) for entry in data["cash"]),
         results=tuple(
-            RecordedResult(
-                ticker=entry["ticker"],
-                result=cast('Literal["yes", "no"]', entry["result"]),
-                at=_parse_dt(entry["at"], field="at"),
+            settled_as(
+                entry["ticker"],
+                entry["result"],
+                _parse_dt(entry["at"], field="at"),
+                entry.get("yes_pays"),
             )
             for entry in data["results"]
         ),

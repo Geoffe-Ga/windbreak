@@ -358,23 +358,30 @@ class CashMovement:
 class Settlement:
     """One market's result, and what it did to the account.
 
+    A venue that corrects a result reports a second settlement, holding only the
+    difference.
+
     Attributes:
         id: The venue's identifier for the settlement.
         ticker: The market that settled.
-        result: The side that won.
+        result: The side that won, or ``void`` when neither did.
         payout: The cash it paid, in micros, after any settlement fee. Zero for
-            a bet that lost.
+            a bet that lost, and negative when a correction takes money back.
         closed: The holding it closed, in contract-centis and in the YES frame
             :attr:`Position.quantity` uses: positive for YES, negative for NO.
+            Zero for a correction, since the bet was closed already.
         ts: When it settled.
+        released_order_ids: The orders still waiting in that market, which it
+            cancelled. The money they held back is free again.
     """
 
     id: str
     ticker: str
-    result: Literal["yes", "no"]
+    result: Literal["yes", "no", "void"]
     payout: MoneyMicros
     closed: ContractCentis
     ts: datetime
+    released_order_ids: tuple[str, ...] = ()
 
 
 def _jsonable_field(value: object) -> object:

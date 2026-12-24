@@ -3484,6 +3484,7 @@ def build_paper_deps(
         ledger_reader=store,
         reconciliation_source=exchange,
         ledger_writer=SqliteGatewayLedgerWriter(store),
+        settled_order_ids=lambda: _settled_order_ids(exchange),
     )
     return PaperTickDeps(
         config=config,
@@ -4103,6 +4104,22 @@ def _select_stage(
         )
     )
     return decision
+
+
+def _settled_order_ids(exchange: PaperExchange) -> frozenset[str]:
+    """Return every order the venue has said a settlement cancelled.
+
+    Args:
+        exchange: The paper exchange, which names them in its settlements.
+
+    Returns:
+        The venue's own order ids.
+    """
+    return frozenset(
+        order_id
+        for settlement in exchange.get_settlements()
+        for order_id in settlement.released_order_ids
+    )
 
 
 def _reconcile_to_fixpoint(deps: PaperTickDeps) -> None:

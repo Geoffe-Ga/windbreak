@@ -90,6 +90,11 @@ _CANCEL_ALL_DIRECTIVE_SCHEMA_VERSION = 2
 #: it was: nothing could be paid in yet.
 _EQUITY_SAMPLED_SCHEMA_VERSION = 2
 
+#: ``SettlementAccounted``'s payload version. Issue #664 added
+#: ``released_order_ids``. A row written before that carries no such key and
+#: cancelled nothing it could name.
+_SETTLEMENT_ACCOUNTED_SCHEMA_VERSION = 2
+
 
 def canonical_json(obj: dict[str, object]) -> str:
     """Serialize a mapping to deterministic, whitespace-free JSON.
@@ -168,7 +173,7 @@ def _derive_typed_event(
         payload: The type-specific payload assembled by the subclass.
         schema_version: The payload schema version to stamp; defaults to the
             module-wide :data:`_SCHEMA_VERSION`. Only an event whose payload
-            shape has diverged from its v1 form supplies an override. Six do:
+            shape has diverged from its v1 form supplies an override. Seven do:
             ``ForecastCreated``
             (:data:`_FORECAST_CREATED_SCHEMA_VERSION`, #188), ``FillAccounted``
             (:data:`_FILL_ACCOUNTED_SCHEMA_VERSION`, #390), ``AlertEmitted``
@@ -176,9 +181,10 @@ def _derive_typed_event(
             ``RestingOrderAccounted``
             (:data:`_RESTING_ORDER_ACCOUNTED_SCHEMA_VERSION`, #423),
             ``CancelAllDirective``
-            (:data:`_CANCEL_ALL_DIRECTIVE_SCHEMA_VERSION`, #480) and
-            ``EquitySampled``
-            (:data:`_EQUITY_SAMPLED_SCHEMA_VERSION`, #663). Each override
+            (:data:`_CANCEL_ALL_DIRECTIVE_SCHEMA_VERSION`, #480),
+            ``EquitySampled`` (:data:`_EQUITY_SAMPLED_SCHEMA_VERSION`, #663) and
+            ``SettlementAccounted``
+            (:data:`_SETTLEMENT_ACCOUNTED_SCHEMA_VERSION`, #664). Each override
             constant carries the reason its shape diverged.
     """
     object.__setattr__(event, "event_type", type(event).__name__)
@@ -695,11 +701,14 @@ class SettlementAccounted(Event):
         settlement_id: The venue's identifier for the settlement; one entry
             each.
         ticker: The market that settled.
-        result: The side that won.
-        cash_delta_micros: The payout, in micros; zero for a losing bet.
+        result: The side that won, or ``void`` when neither did.
+        cash_delta_micros: The payout, in micros; zero for a losing bet, and
+            negative when a corrected result takes money back.
         position_delta_centis: The signed change in the holding, in
             contract-centis and the YES frame. It is the opposite of what was
             held, so the position ends at zero.
+        released_order_ids: The orders still waiting in that market, which the
+            settlement cancelled (issue #664).
     """
 
     settlement_id: str
@@ -707,12 +716,16 @@ class SettlementAccounted(Event):
     result: str
     cash_delta_micros: int
     position_delta_centis: int
+    released_order_ids: tuple[str, ...] = ()
     event_type: str = field(init=False)
     payload_schema_version: int = field(init=False)
     payload: dict[str, object] = field(init=False)
 
     def __post_init__(self) -> None:
         """Assemble the payload and derive the base ``Event`` fields."""
+        # A row read back from the ledger brings a list, and one written now a
+        # tuple. Settling on one keeps the two equal.
+        object.__setattr__(self, "released_order_ids", tuple(self.released_order_ids))
         _derive_typed_event(
             self,
             {
@@ -721,7 +734,9 @@ class SettlementAccounted(Event):
                 "result": self.result,
                 "cash_delta_micros": self.cash_delta_micros,
                 "position_delta_centis": self.position_delta_centis,
+                "released_order_ids": list(self.released_order_ids),
             },
+            schema_version=_SETTLEMENT_ACCOUNTED_SCHEMA_VERSION,
         )
 
 

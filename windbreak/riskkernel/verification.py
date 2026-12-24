@@ -240,6 +240,10 @@ _TRADE_EVENT_TYPES = (_FILL_ACCOUNTED_EVENT_TYPE, _SETTLEMENT_ACCOUNTED_EVENT_TY
 #: for an outright taker walk that rested nothing).
 _VENUE_ORDER_ID_KEY = "venue_order_id"
 
+#: The settlement payload key naming the waiting orders it cancelled. An entry
+#: from before issue #664 has none.
+_RELEASED_ORDER_IDS_KEY = "released_order_ids"
+
 #: The ``RestingOrderAccounted`` payload key carrying the quantity that rested.
 _RESTING_QUANTITY_KEY = "resting_quantity_centis"
 
@@ -1049,13 +1053,7 @@ class LedgerExpectationSource:
         if event.event_type == _CASH_MOVEMENT_ACCOUNTED_EVENT_TYPE:
             return _with_cash_movement(self._expectations, event)
         if event.event_type in _TRADE_EVENT_TYPES:
-            entry = _fill_entry(event)
-            if entry is None:
-                return None
-            released = self._consume(entry)
-            if released is None:
-                return None
-            return _advanced(self._expectations, entry, self._open_orders, released)
+            return self._with_trade(event)
         if event.event_type == _RESTING_ORDER_ACCOUNTED_EVENT_TYPE:
             arrival = _resting_entry(event)
             if arrival is None or arrival.venue_order_id in self._open_orders:
@@ -1070,6 +1068,47 @@ class LedgerExpectationSource:
                 self._expectations, self._open_orders, arrival.reserved_micros
             )
         return None
+
+    def _with_trade(self, event: Event) -> LedgerExpectations | None:
+        """Return the expectation advanced by a fill or a settlement, or ``None``.
+
+        Args:
+            event: The booked entry.
+
+        Returns:
+            The advanced expectation, or ``None`` when the entry can't be read
+            or names an order the books don't know.
+        """
+        entry = _fill_entry(event)
+        if entry is None:
+            return None
+        consumed = self._consume(entry)
+        dropped = self._drop(event.payload.get(_RELEASED_ORDER_IDS_KEY, []))
+        if consumed is None or dropped is None:
+            return None
+        return _advanced(
+            self._expectations, entry, self._open_orders, consumed + dropped
+        )
+
+    def _drop(self, order_ids: object) -> int | None:
+        """Forget the waiting orders a settlement cancelled (issue #664).
+
+        Args:
+            order_ids: The entry's own list of them, not yet checked.
+
+        Returns:
+            The money they still held back, in micros, or ``None`` when the list
+            can't be read or names an order the books don't know.
+        """
+        if not isinstance(order_ids, list):
+            return None
+        freed = 0
+        for order_id in order_ids:
+            order = self._open_orders.pop(order_id, None)
+            if order is None:
+                return None
+            freed += order.reserved_micros - order.released_micros
+        return freed
 
     def _consume(self, entry: _FillEntry) -> int | None:
         """Draw the named resting order down, returning the collateral released.

@@ -101,7 +101,7 @@ def _utc_now() -> datetime:
 class MarketDataSource(Protocol):
     """The exact venue surface a live-book paper session reads.
 
-    These six methods are everything
+    These seven methods are everything
     :class:`~windbreak.connector.paper.LiveBookPaperExchange` and the forecast
     notebook ask a venue for. The protocol deliberately stops there: no
     ``place_order``, no ``cancel_order``, and none of the account reads
@@ -165,12 +165,23 @@ class MarketDataSource(Protocol):
         """
         ...
 
+    def get_market_results(self, tickers: Sequence[str]) -> tuple[MarketResult, ...]:
+        """Return how each named market ended, or that it hasn't.
+
+        Args:
+            tickers: The markets to ask about.
+
+        Returns:
+            One result for each market the venue still lists.
+        """
+        ...
+
 
 class MarketDataOnlyView:
     """A :class:`MarketDataSource` over a connector, hiding everything else.
 
     Composition, not inheritance, is the point: the wrapped connector is held on
-    a private attribute and only the six market-data reads are re-exposed, so
+    a private attribute and only the seven market-data reads are re-exposed, so
     the view has no ``place_order``/``cancel_order`` attribute and no account
     read at all -- ``hasattr(view, "place_order")`` is ``False``, not merely
     "raises if called". Every method delegates verbatim, so the view can never
@@ -251,6 +262,17 @@ class MarketDataOnlyView:
             The normalized fee model.
         """
         return self._source.get_fee_model(market_or_series)
+
+    def get_market_results(self, tickers: Sequence[str]) -> tuple[MarketResult, ...]:
+        """Return how each named market ended, as the wrapped source has it.
+
+        Args:
+            tickers: The markets to ask about.
+
+        Returns:
+            One result for each market the venue still lists.
+        """
+        return self._source.get_market_results(tickers)
 
 
 def build_kalshi_market_data(
