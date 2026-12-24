@@ -115,7 +115,7 @@ def build_story(
         The wired tick dependencies, over a fresh ledger.
     """
     report_dir = tmp_path / "reports"
-    report_dir.mkdir()
+    report_dir.mkdir(exist_ok=True)
     _write_track_records(report_dir)
     deps = build_paper_deps(
         books_dir=books,

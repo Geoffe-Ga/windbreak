@@ -1,38 +1,13 @@
-"""`daily_loss_limit` and `trailing_drawdown_limit` bind on ledgered equity.
+"""`daily_loss_limit` and `trailing_drawdown_limit` bind on real figures.
 
-Closes the last two of the five hardcoded-zero risk terms (#513, #514), after
-the exposure quartet (#407), the day's booked notional (#415) and the trailing
-hour's routed orders (#491). All five lived in one function,
-`_account_from_verification`, and all five had the same shape: a config-driven
-cap fed a permissive literal by the scheduler's context composition.
+Both were once fed a permissive zero by the scheduler, so neither could veto
+(issues #513 and #514). `tests/riskkernel/test_checks.py` pins their arithmetic;
+these tests pin the *wiring*. They drive the very `_approve_stage` call site that
+composes the context in production, because a test that built an `AccountState`
+by hand would pass whether or not anything ever fed it.
 
-`tests/riskkernel/test_checks.py` already pins both caps' arithmetic to the
-micro. What it cannot prove is that anything ever *feeds* them:
-
-* `realized_loss_today=MoneyMicros(0)` made `daily_loss_limit` evaluate
-  `0 >= ppm_of(equity_start_of_day, 20_000)`, which is false for every account
-  whose day has a ledgered baseline -- the loop's normal steady state.
-* `equity_high_water_mark=MoneyMicros(0)` made `trailing_drawdown_limit`
-  evaluate `0 - equity >= ppm_of(0, 100_000)`, i.e. `negative >= 0`, false for
-  every solvent account.
-
-So these tests exercise the *wiring*, from hash-chained `EquitySampled` rows
-through the two folds and `build_evaluation_context` into the real check
-instances -- and, because a fold nobody calls is the same defect one layer up,
-through the very `_approve_stage` call site that composes the context in
-production. A test that built an `AccountState` by hand would pass identically
-before and after this change.
-
-Both figures are read off one series: the ledger's own equity samples. That is
-also why `trailing_drawdown_limit` now measures against
-`AccountState.sampled_equity` rather than worst-case equity. A drawdown is the
-distance between two readings of *one* quantity; worst-case equity assumes every
-open position resolves against us (SPEC glossary), so it falls by a position's
-full cost the moment one is opened. Measured against the sampled peak it would
-report a 12% "drawdown" for an account that had merely deployed 12% of its
-equity -- pre-empting `max_pos_total_pct_ppm` (1_000_000 ppm by default) at a
-tenth of its configured reach, and vetoing on deployment rather than on loss.
-`test_deploying_capital_is_not_a_drawdown` is the case that pins that.
+The day's loss is read off the ledger's own equity samples. The drawdown is what
+the pocket is worth now against the money moved into it (issue #666).
 """
 
 from __future__ import annotations
@@ -42,8 +17,12 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from tests.scheduler.conftest import WalkCountingStore
-from windbreak.config.schema import CapitalConfig, RiskConfig, WindbreakConfig
+from windbreak.config.schema import (
+    CapitalConfig,
+    RiskConfig,
+    SavingsConfig,
+    WindbreakConfig,
+)
 from windbreak.connector.models import (
     BalanceSnapshot,
     CashMovement,
@@ -52,6 +31,7 @@ from windbreak.connector.models import (
     OrderBookSnapshot,
     Position,
 )
+from windbreak.connector.paper import TwoSidedPositionError
 from windbreak.ledger.events import EquitySampled
 from windbreak.ledger.store import LedgerStore, SqliteLedgerStore
 from windbreak.numeric import ContractCentis, MoneyMicros, PricePips, ProbabilityPpm
@@ -60,13 +40,10 @@ from windbreak.scheduler.loop import (
     _EQUITY_MICROS_KEY,
     _EQUITY_SAMPLED_EVENT_TYPE,
     _SAMPLE_EPOCH_KEY,
-    EquityCurveCursor,
     _approve_stage,
     _equity_and_positions_stage,
     day_equity_micros,
-    equity_curve_micros,
     read_day_equity,
-    read_equity_curve,
     read_realized_loss_today_micros,
     read_start_of_day_equity_micros,
 )
@@ -83,8 +60,8 @@ if TYPE_CHECKING:
 _NOW_EPOCH_S = 1_772_343_000
 
 #: A sample stamped on the previous UTC day, 2026-02-28T20:00:00Z. It is the
-#: highest reading in every fixture below, so it is the all-time high-water
-#: mark; and it must never be the day's baseline.
+#: highest reading in every fixture below, and it must never be the day's
+#: baseline.
 _YESTERDAY_EVENING_EPOCH_S = 1_772_308_800
 
 #: 2026-03-01T04:00:00Z -- inside the tick's UTC day, but 2026-02-28T23:00
@@ -103,15 +80,15 @@ _TODAY_LAST_EPOCH_S = 1_772_342_100
 #: miss every boundary below.
 _DAILY_LOSS_LIMIT_PCT_PPM = 25_000
 
-#: The configured trailing drawdown limit: 12.5%, again not the 10% default.
+#: The configured trailing drawdown limit: 12.5%, again not the default.
 _MAX_DRAWDOWN_PCT_PPM = 125_000
 
 #: The day's baseline equity ($400) and the loss threshold 2.5% of it buys.
 _BASELINE_MICROS = 400_000_000
 _LOSS_THRESHOLD_MICROS = 10_000_000
 
-#: The all-time peak ($500, yesterday evening) and the drawdown threshold
-#: 12.5% of it buys.
+#: The money moved into the pocket ($500), which is also what the account held
+#: yesterday evening, and the drawdown threshold 12.5% of it buys.
 _PEAK_MICROS = 500_000_000
 _DRAWDOWN_THRESHOLD_MICROS = 62_500_000
 
@@ -120,8 +97,8 @@ _DRAWDOWN_THRESHOLD_MICROS = 62_500_000
 _TROUGH_AT_LIMIT_MICROS = 390_000_000
 _TROUGH_BELOW_LIMIT_MICROS = 390_000_001
 
-#: The latest sample that puts drawdown from the peak exactly at the threshold,
-#: and the one micro above it that leaves drawdown one micro short.
+#: What the pocket is worth when its losses are exactly at the threshold, and the
+#: one micro above it that leaves them one micro short.
 _LATEST_AT_LIMIT_MICROS = 437_500_000
 _LATEST_BELOW_LIMIT_MICROS = 437_500_001
 
@@ -138,19 +115,6 @@ _COMPONENT = "scheduler"
 #: The configured capital floor: zero, so `floor_invariant` cannot supply a
 #: veto that masks the one under test.
 _FLOOR_MICROS = 0
-
-#: One UTC day, in whole seconds.
-_ONE_DAY_S = 86_400
-
-#: The two history depths issue #516's per-beat cost is measured at: N and 10N
-#: previous-day samples buried under the fixture's own four rows.
-_HISTORY_N = 40
-_HISTORY_TEN_N = 400
-
-#: The highest reading any history sample carries ($300). Below the peak by
-#: $200, so no history row can become the mark, and distinct from every other
-#: figure in this module.
-_HISTORY_MICROS = 300_000_000
 
 
 def _sample(*, equity_micros: int, epoch_s: int) -> EquitySampled:
@@ -220,6 +184,7 @@ def _config() -> WindbreakConfig:
     """
     return WindbreakConfig(
         capital=CapitalConfig(floor_micros=_FLOOR_MICROS),
+        savings=SavingsConfig(pretend_pocket_micros=_PEAK_MICROS),
         risk=RiskConfig(
             daily_loss_limit_pct_ppm=_DAILY_LOSS_LIMIT_PCT_PPM,
             max_drawdown_pct_ppm=_MAX_DRAWDOWN_PCT_PPM,
@@ -306,10 +271,12 @@ class _StubExchange:
     Attributes:
         positions: The holdings the venue reports.
         available_micros: The available cash the venue reports.
+        two_sided: Whether the venue refuses to say what it holds.
     """
 
     positions: tuple[Position, ...] = ()
     available_micros: int = _PEAK_MICROS
+    two_sided: bool = False
 
     def get_market(self, ticker: str) -> None:
         """Decline to describe the market, which no cap under test reads.
@@ -344,13 +311,13 @@ class _StubExchange:
 
     @property
     def balances(self) -> BalanceSnapshot:
-        """Report an account that opened with nothing.
+        """Report an account that opened with the money the pocket may hold.
 
         Returns:
-            Zero balances, so no money is outside the pocket.
+            Balances of exactly the limit, so none of it is outside.
         """
-        zero = MoneyMicros(0)
-        return BalanceSnapshot(zero, zero, datetime.fromtimestamp(0, tz=UTC))
+        held = MoneyMicros(_PEAK_MICROS)
+        return BalanceSnapshot(held, held, datetime.fromtimestamp(0, tz=UTC))
 
     def get_cash_movements(self) -> tuple[CashMovement, ...]:
         """Report no money moved in or out.
@@ -365,7 +332,12 @@ class _StubExchange:
 
         Returns:
             The venue's positions, empty by default.
+
+        Raises:
+            TwoSidedPositionError: If the double was told to refuse.
         """
+        if self.two_sided:
+            raise TwoSidedPositionError(_TICKER)
         return self.positions
 
     def get_balances(self) -> BalanceSnapshot:
@@ -439,19 +411,10 @@ class _StubDeps:
 
     Attributes:
         config: The configuration supplying both caps.
-        store: The real hash-chained ledger both folds read. Typed as the
-            `LedgerStore` protocol rather than as `SqliteLedgerStore` so a
-            counting delegate can stand in where the *cost* of a read is what
-            is under test (issue #516), without any production code learning
-            that a test is watching.
+        store: The real hash-chained ledger the day's fold reads.
         exchange: The venue double.
         approval: The capturing approval seam.
         kernel: The kernel double supplying the verification snapshot.
-        equity_curve_cursor: The per-process memo the real `PaperTickDeps`
-            carries and `_approve_stage` threads into `read_equity_curve`. One
-            per bundle, so successive ticks against the same deps share it --
-            which is the whole point of it, and the thing
-            `TestTheHighWaterFoldIsBoundedPerTick` measures.
     """
 
     config: WindbreakConfig
@@ -459,7 +422,6 @@ class _StubDeps:
     exchange: _StubExchange
     approval: _CapturingApproval
     kernel: _StubKernel
-    equity_curve_cursor: EquityCurveCursor = field(default_factory=EquityCurveCursor)
 
     def clock(self) -> int:
         """Return the tick's fixed instant.
@@ -497,7 +459,7 @@ def _composed_context(
 
     This is the composition proof: nothing here hand-builds an `AccountState`
     or calls `build_evaluation_context` directly. Both figures reach their
-    checks only if the production call site folds them out of `store`.
+    checks only if the production call site reads them.
 
     Args:
         store: The ledger holding this account's equity samples.
@@ -508,27 +470,14 @@ def _composed_context(
         `_approve_stage` composed for the tick's one intent.
     """
     deps = _deps(store, _StubExchange() if exchange is None else exchange)
-    _run_tick(deps)
-    assert len(deps.approval.contexts) == 1
-    return deps.approval.contexts[0]
-
-
-def _run_tick(deps: Any) -> None:
-    """Drive one real `_approve_stage` pass against `deps`.
-
-    Factored out of `_composed_context` so a test can run several ticks
-    against one bundle -- the only way to observe anything a bundle remembers
-    *between* beats, which is what issue #516's bounded read turns on.
-
-    Args:
-        deps: The dependency double the stage runs against.
-    """
     candidate: Any = _StubCandidate(ticker=_TICKER, order_book=_order_book())
     decision: Any = _StubDecision(intents=(_intent(),))
     forecast: Any = _StubForecast(
         created_at=datetime.fromtimestamp(_NOW_EPOCH_S, tz=UTC)
     )
     _approve_stage(deps, candidate, decision, _NOW_EPOCH_S, forecast, None)
+    assert len(deps.approval.contexts) == 1
+    return deps.approval.contexts[0]
 
 
 def _verdict(context: EvaluationContext, name: str) -> str | None:
@@ -549,87 +498,6 @@ def _verdict(context: EvaluationContext, name: str) -> str | None:
     check = next(c for c in DEFAULT_CHECKS if c.name == name)
     result = check(_intent(), dataclasses.replace(context, fees=fees))
     return result.reason if result.vetoed else None
-
-
-def _history(count: int) -> tuple[tuple[int, int], ...]:
-    """Return `count` samples stamped on a UTC day before the fixture's peak.
-
-    Stands in for the history an always-on loop accumulates. Every reading is
-    distinct and below `_PEAK_MICROS`, and every stamp precedes the peak's, so
-    the history can move neither the mark nor the day's baseline -- only what
-    it costs to find them.
-
-    Args:
-        count: How many history samples to build.
-
-    Returns:
-        The `(epoch_s, equity_micros)` pairs, oldest first.
-    """
-    return tuple(
-        (_YESTERDAY_EVENING_EPOCH_S - _ONE_DAY_S - index, _HISTORY_MICROS - index)
-        for index in range(count)
-    )
-
-
-@dataclass(frozen=True)
-class _BeatRowCounts:
-    """What two beats of one bundle pulled out of the ledger, and decided.
-
-    Attributes:
-        first: Rows the first beat pulled from every bounded walk it made.
-        second: Rows the second beat pulled, after one further sample was
-            appended -- the steady-state per-beat cost.
-        mark: The high-water mark the second beat's composed account carried.
-        veto: The second beat's `trailing_drawdown_limit` reason, or `None`.
-        first_veto: The first beat's reason, so a bounded beat can be compared
-            against an unbounded one rather than against a literal alone.
-    """
-
-    first: int
-    second: int
-    mark: MoneyMicros
-    veto: str | None
-    first_veto: str | None
-
-
-def _beat_row_counts(directory: Path, history_count: int) -> _BeatRowCounts:
-    """Run two real beats against one bundle and measure what each read.
-
-    Args:
-        directory: A fresh directory the ledger database is created in.
-        history_count: How many previous-day samples to bury the fixture under.
-
-    Returns:
-        The measured `_BeatRowCounts`.
-    """
-    directory.mkdir()
-    inner = _store(
-        directory, (*_history(history_count), *_day(_LATEST_AT_LIMIT_MICROS))
-    )
-    store = WalkCountingStore(inner)
-    deps = _deps(store, _StubExchange())
-    try:
-        _run_tick(deps)
-        first = store.records_walked
-        # The sample the next beat's own `_equity_and_positions_stage` would
-        # append: the row a bounded read must still pick up, at the reading
-        # that leaves the drawdown exactly on its threshold.
-        inner.append(
-            _sample(equity_micros=_LATEST_AT_LIMIT_MICROS, epoch_s=_TODAY_LAST_EPOCH_S)
-        )
-        inner.verify_chain()
-        _run_tick(deps)
-        second = store.records_walked - first
-        assert len(deps.approval.contexts) == 2
-        return _BeatRowCounts(
-            first=first,
-            second=second,
-            mark=deps.approval.contexts[1].account.equity_high_water_mark,
-            veto=_verdict(deps.approval.contexts[1], "trailing_drawdown_limit"),
-            first_veto=_verdict(deps.approval.contexts[0], "trailing_drawdown_limit"),
-        )
-    finally:
-        store.close()
 
 
 class TestTheFixturesRestOnTheArithmeticTheyClaim:
@@ -766,94 +634,46 @@ class TestARecoveryDoesNotUnbookTheDaysLoss:
         assert _verdict(context, "daily_loss_limit") == _LOSS_VETO
 
 
-class TestTheLoopFeedsTheEquityHighWaterMark:
-    """The mark and the current reading are two points on one series."""
-
-    def test_the_composed_account_carries_the_all_time_peak(
-        self, tmp_path: Path
-    ) -> None:
-        """Yesterday's $500 is the highest sample the ledger holds."""
-        context = _composed_context(_store(tmp_path, _day(_LATEST_AT_LIMIT_MICROS)))
-        assert context.account.equity_high_water_mark == MoneyMicros(_PEAK_MICROS)
-
-    def test_the_composed_account_carries_the_newest_sample(
-        self, tmp_path: Path
-    ) -> None:
-        """The current reading is the newest row, not the newest *stamp*."""
-        context = _composed_context(_store(tmp_path, _day(_LATEST_AT_LIMIT_MICROS)))
-        assert context.account.sampled_equity == MoneyMicros(_LATEST_AT_LIMIT_MICROS)
-
-    def test_a_peak_from_an_earlier_day_still_counts(self, tmp_path: Path) -> None:
-        """The mark is all-time, so it ratchets and never resets at midnight.
-
-        A mark rebuilt from today's samples alone would read $400 here, put the
-        threshold at 50_000_000, and approve the veto case below -- a "trailing
-        drawdown" that forgives itself every UTC midnight.
-        """
-        curve = read_equity_curve(_store(tmp_path, _day(_LATEST_AT_LIMIT_MICROS)))
-        assert curve is not None
-        assert curve.high_water_mark == MoneyMicros(_PEAK_MICROS)
-        assert curve.high_water_mark > MoneyMicros(_BASELINE_MICROS)
-
-    def test_the_mark_survives_a_process_restart(self, tmp_path: Path) -> None:
-        """A high-water mark that resets on restart is not a high-water mark.
-
-        It is never *stored* anywhere but the ledger: it is re-folded from the
-        ledger's own rows, so a second store object opened on the same database
-        recovers exactly the same peak. That is the durability the #442
-        daily-budget lesson asks for, without a second place to keep state.
-
-        Issue #516 memoized the fold per process (`EquityCurveCursor`) so the
-        walk that produces it stops growing; it did not move the mark off the
-        ledger, and the memo a restarted process gets is a cold one. Both
-        halves are pinned: this call passes no cursor at all, and
-        `tests/scheduler/test_equity_curve_bounded_read.py::
-        TestTheBoundedMarkEqualsTheUnboundedFold::
-        test_a_restarted_process_recovers_the_same_mark` reopens the database
-        behind a fresh cursor and asserts the same micros.
-        """
-        _store(tmp_path, _day(_LATEST_AT_LIMIT_MICROS))
-        reopened = SqliteLedgerStore(tmp_path / "ledger.db")
-        curve = read_equity_curve(reopened)
-        assert curve is not None
-        assert curve.high_water_mark == MoneyMicros(_PEAK_MICROS)
-        assert curve.latest == MoneyMicros(_LATEST_AT_LIMIT_MICROS)
-
-    def test_the_configured_share_is_what_the_limits_carry(
-        self, tmp_path: Path
-    ) -> None:
-        """The threshold is a share of the mark, not of a default."""
-        context = _composed_context(_store(tmp_path, _day(_LATEST_AT_LIMIT_MICROS)))
-        assert context.limits.max_drawdown_pct_ppm == _MAX_DRAWDOWN_PCT_PPM
+def _pocket_worth(tmp_path: Path, micros: int) -> EvaluationContext:
+    """Compose a context for an account now worth this much."""
+    store = _store(tmp_path, _day(_TROUGH_BELOW_LIMIT_MICROS))
+    return _composed_context(store, exchange=_StubExchange(available_micros=micros))
 
 
 class TestTheTrailingDrawdownLimitBindsBothWays:
     """The pair that proves the cap is alive rather than merely present."""
 
-    def test_vetoes_a_drawdown_that_reached_the_threshold(self, tmp_path: Path) -> None:
+    def test_the_composed_account_carries_the_pocket(self, tmp_path: Path) -> None:
+        """What it's worth now, against the money moved in."""
+        context = _pocket_worth(tmp_path, _LATEST_AT_LIMIT_MICROS)
+        assert context.account.pocket_base == MoneyMicros(_PEAK_MICROS)
+        assert context.account.pocket_value == MoneyMicros(_LATEST_AT_LIMIT_MICROS)
+        assert context.limits.max_drawdown_pct_ppm == _MAX_DRAWDOWN_PCT_PPM
+
+    def test_vetoes_losses_that_reached_the_threshold(self, tmp_path: Path) -> None:
         """500_000_000 - 437_500_000 == 62_500_000 threshold: veto."""
-        context = _composed_context(_store(tmp_path, _day(_LATEST_AT_LIMIT_MICROS)))
+        context = _pocket_worth(tmp_path, _LATEST_AT_LIMIT_MICROS)
         assert _verdict(context, "trailing_drawdown_limit") == _DRAWDOWN_VETO
 
     def test_approves_one_micro_below_the_threshold(self, tmp_path: Path) -> None:
-        """62_499_999 drawn down < 62_500_000 threshold: approve.
+        """62_499_999 lost < 62_500_000 threshold: approve."""
+        context = _pocket_worth(tmp_path, _LATEST_BELOW_LIMIT_MICROS)
+        assert _verdict(context, "trailing_drawdown_limit") is None
 
-        Identical to the case above but for one micro of the newest sample.
-        """
-        context = _composed_context(_store(tmp_path, _day(_LATEST_BELOW_LIMIT_MICROS)))
+    def test_a_higher_reading_yesterday_changes_nothing(self, tmp_path: Path) -> None:
+        """Winnings can be lost again: only the money moved in counts."""
+        store = _store(tmp_path, ((_YESTERDAY_EVENING_EPOCH_S, 10 * _PEAK_MICROS),))
+        context = _composed_context(store)
         assert _verdict(context, "trailing_drawdown_limit") is None
 
     def test_deploying_capital_is_not_a_drawdown(self, tmp_path: Path) -> None:
         """The dimension the check measures in, pinned.
 
         The venue reports a $250 holding, so worst-case equity -- which assumes
-        every open position resolves against us -- is half the sampled equity
-        and 50% below the mark. Measured against *that*, the cap would veto an
-        account that had merely deployed capital, pre-empting the configured
-        concentration caps and vetoing on deployment rather than on loss.
-        Measured on the equity series, this account has drawn down nothing.
+        every open position resolves against us -- is half the money moved in.
+        Measured against *that*, the cap would veto an account that had merely
+        placed a bet. At cost, this account has lost nothing.
         """
-        samples = ((_TODAY_FIRST_EPOCH_S, _PEAK_MICROS),)
         held = Position(
             ticker=_TICKER,
             quantity=ContractCentis(50_000),
@@ -862,14 +682,21 @@ class TestTheTrailingDrawdownLimitBindsBothWays:
         exchange = _StubExchange(
             positions=(held,), available_micros=_PEAK_MICROS - 250_000_000
         )
-        context = _composed_context(_store(tmp_path, samples), exchange=exchange)
-        assert context.account.sampled_equity == MoneyMicros(_PEAK_MICROS)
+        context = _composed_context(_store(tmp_path, ()), exchange=exchange)
+        assert context.account.pocket_value == MoneyMicros(_PEAK_MICROS)
         assert context.account.exchange_verified_available_cash == MoneyMicros(0)
         assert _verdict(context, "trailing_drawdown_limit") is None
 
+    def test_a_pocket_nobody_can_read_is_refused(self, tmp_path: Path) -> None:
+        """A venue that won't say what it holds fails closed."""
+        exchange = _StubExchange(two_sided=True)
+        context = _composed_context(_store(tmp_path, ()), exchange=exchange)
+        assert context.account.pocket_base == MoneyMicros(0)
+        assert _verdict(context, "trailing_drawdown_limit") == _DRAWDOWN_VETO
+
 
 class TestAnUnsampledLedgerFailsClosed:
-    """Neither cap may pass on an account whose equity nothing attests to."""
+    """The day's loss can't pass on a day nothing has been sampled in."""
 
     def test_a_fresh_ledger_folds_to_no_reading_at_all(self, tmp_path: Path) -> None:
         """`None`, never a zero dressed up as an observation.
@@ -885,49 +712,29 @@ class TestAnUnsampledLedgerFailsClosed:
         assert read_day_equity(store, now_epoch_s=_NOW_EPOCH_S) is None
         assert read_start_of_day_equity_micros(store, now_epoch_s=_NOW_EPOCH_S) is None
         assert read_realized_loss_today_micros(store, now_epoch_s=_NOW_EPOCH_S) is None
-        assert read_equity_curve(store) is None
 
-    def test_a_fresh_ledger_vetoes_both_caps(self, tmp_path: Path) -> None:
-        """The paired zeros veto: `0 >= ppm_of(0)` for each cap.
+    def test_a_fresh_ledger_vetoes_the_daily_cap(self, tmp_path: Path) -> None:
+        """The paired zeros veto: `0 >= ppm_of(0)`.
 
         Carrying "unprovable" as zero is safe here precisely *because* both
-        sides of each comparison come from the same fold. A zero loss against a
-        zero baseline reaches its threshold, and a zero mark against a zero
-        current reading reaches its own -- which is why neither needs the
-        limits-side seam #407/#415/#491 used, where only one side was folded.
+        sides of the comparison come from the same fold.
         """
         context = _composed_context(_store(tmp_path, ()))
         assert context.account.equity_start_of_day == MoneyMicros(0)
         assert context.account.realized_loss_today == MoneyMicros(0)
-        assert context.account.equity_high_water_mark == MoneyMicros(0)
-        assert context.account.sampled_equity == MoneyMicros(0)
         assert _verdict(context, "daily_loss_limit") == _LOSS_VETO
-        assert _verdict(context, "trailing_drawdown_limit") == _DRAWDOWN_VETO
 
-    def test_one_sample_lifts_both_vetoes(self, tmp_path: Path) -> None:
-        """Failing closed is conditional on absent evidence, not permanent.
-
-        The half that separates "fail closed" from "broken": the very first
-        ledgered sample gives each cap a base to measure against, and both
-        release.
-        """
+    def test_one_sample_lifts_the_veto(self, tmp_path: Path) -> None:
+        """Failing closed is conditional on absent evidence, not permanent."""
         store = _store(tmp_path, ((_TODAY_FIRST_EPOCH_S, _BASELINE_MICROS),))
-        context = _composed_context(store)
-        assert _verdict(context, "daily_loss_limit") is None
-        assert _verdict(context, "trailing_drawdown_limit") is None
+        assert _verdict(_composed_context(store), "daily_loss_limit") is None
 
     def test_a_day_with_no_sample_keeps_the_baseline_veto(self, tmp_path: Path) -> None:
-        """PR #481's unknown-baseline veto, unchanged.
-
-        Yesterday's sample proves a mark but says nothing about today, so the
-        loss limit keeps vetoing on the unknown baseline while the drawdown
-        limit -- which has the evidence it needs -- does not.
-        """
+        """Yesterday's sample says nothing about today (PR #481)."""
         store = _store(tmp_path, ((_YESTERDAY_EVENING_EPOCH_S, _PEAK_MICROS),))
         context = _composed_context(store)
         assert context.account.equity_start_of_day == MoneyMicros(0)
         assert _verdict(context, "daily_loss_limit") == _LOSS_VETO
-        assert _verdict(context, "trailing_drawdown_limit") is None
 
 
 class TestTheDayBucketDoesNotMoveWithTheHostsTimezone:
@@ -970,15 +777,6 @@ class TestTheDayBucketDoesNotMoveWithTheHostsTimezone:
         context = _composed_context(_store(tmp_path, _day(_TROUGH_BELOW_LIMIT_MICROS)))
         assert _verdict(context, "daily_loss_limit") is None
 
-    def test_the_drawdown_is_identical_west_of_utc(
-        self, tmp_path: Path, local_timezone_utc_minus_5: None
-    ) -> None:
-        """The mark spans two UTC days, so it is the fold most exposed here."""
-        del local_timezone_utc_minus_5
-        context = _composed_context(_store(tmp_path, _day(_LATEST_AT_LIMIT_MICROS)))
-        assert context.account.equity_high_water_mark == MoneyMicros(_PEAK_MICROS)
-        assert _verdict(context, "trailing_drawdown_limit") == _DRAWDOWN_VETO
-
 
 class TestTheTwoReadPathsAgree:
     """The indexed walk is an optimization, never a behavioral fork."""
@@ -990,18 +788,10 @@ class TestTheTwoReadPathsAgree:
             store.read_all(), now_epoch_s=_NOW_EPOCH_S
         )
 
-    def test_the_curve_walk_and_the_whole_ledger_fold_agree(
-        self, tmp_path: Path
-    ) -> None:
-        """Newest-first and oldest-first must reach the same peak and latest."""
-        store = _store(tmp_path, _day(_LATEST_AT_LIMIT_MICROS))
-        assert read_equity_curve(store) == equity_curve_micros(store.read_all())
-
     def test_both_paths_refuse_the_same_unsampled_ledger(self, tmp_path: Path) -> None:
         """The refusal is a property of the fold, not of one read path."""
         store = _store(tmp_path, ())
         assert day_equity_micros(store.read_all(), now_epoch_s=_NOW_EPOCH_S) is None
-        assert equity_curve_micros(store.read_all()) is None
 
     def test_the_baseline_read_is_the_day_folds_own_answer(
         self, tmp_path: Path
@@ -1039,9 +829,6 @@ class TestTheRowsProductionWritesAreTheRowsFolded:
         deps = _deps(store, _StubExchange(available_micros=_BASELINE_MICROS))
         sampled = _equity_and_positions_stage(deps, _TODAY_MIDDLE_EPOCH_S)
         assert sampled == _BASELINE_MICROS
-        curve = read_equity_curve(store)
-        assert curve is not None
-        assert curve.latest == MoneyMicros(_BASELINE_MICROS)
         day = read_day_equity(store, now_epoch_s=_NOW_EPOCH_S)
         assert day is not None
         assert day.baseline == MoneyMicros(_BASELINE_MICROS)
@@ -1051,77 +838,3 @@ class TestTheRowsProductionWritesAreTheRowsFolded:
         written = _sample(equity_micros=_BASELINE_MICROS, epoch_s=_TODAY_FIRST_EPOCH_S)
         assert written.event_type == _EQUITY_SAMPLED_EVENT_TYPE
         assert set(written.payload) >= {_EQUITY_MICROS_KEY, _SAMPLE_EPOCH_KEY}
-
-
-class TestTheHighWaterFoldIsBoundedPerTick:
-    """The mark stays exact while the walk that finds it stops growing (#516).
-
-    PR #515 folded every `EquitySampled` row the ledger held on every tick, so
-    a loop epic #455 means to run unattended for a week paid more for the same
-    answer each beat, without ceiling and without alarm. Issue #516 bounds it
-    with a watermark rather than a window -- see `EquityCurveCursor` for why a
-    window would have *lowered* the mark and so loosened the cap.
-
-    These are the composition tests for that: they measure what
-    `_approve_stage` pulls out of the ledger across two beats of one bundle,
-    and they assert the veto it produces is unchanged, by its exact reason
-    string. Deleting `cursor=deps.equity_curve_cursor` from the call site
-    leaves every other test in this module green and fails
-    `test_the_second_beat_reads_the_same_rows_at_n_and_at_ten_n`.
-    """
-
-    def test_the_second_beat_reads_the_same_rows_at_n_and_at_ten_n(
-        self, tmp_path: Path
-    ) -> None:
-        """Ten times the history, and the second beat walks the same rows.
-
-        The first beat scales -- it is the startup fold, once per process --
-        and the difference between the two first-beat counts is exactly the
-        difference in history, which is what proves the larger corpus is
-        genuinely larger rather than a fixture that happened to agree.
-        """
-        small = _beat_row_counts(tmp_path / "small", _HISTORY_N)
-        large = _beat_row_counts(tmp_path / "large", _HISTORY_TEN_N)
-
-        assert large.first - small.first == _HISTORY_TEN_N - _HISTORY_N
-        assert small.second == large.second
-
-    def test_the_drawdown_veto_is_unchanged_on_the_bounded_beat(
-        self, tmp_path: Path
-    ) -> None:
-        """The cap binds on the second beat with the same reason, on the mark.
-
-        Both figures are asserted, not just the veto: an understated mark of
-        437_500_000 (the newest sample) would put the threshold at 54_687_500,
-        leave the drawdown at zero, and silently approve.
-        """
-        large = _beat_row_counts(tmp_path / "large", _HISTORY_TEN_N)
-
-        assert large.mark == MoneyMicros(_PEAK_MICROS)
-        assert large.veto == _DRAWDOWN_VETO
-        assert large.first_veto == _DRAWDOWN_VETO
-
-    def test_the_history_is_older_than_the_peak_and_never_outranks_it(
-        self, tmp_path: Path
-    ) -> None:
-        """The corpus shape every count above rests on, asserted.
-
-        The buried history is stamped on an earlier UTC day than the peak and
-        every reading in it is below the peak, so it can move neither the mark
-        nor the day's baseline -- only the cost of finding them.
-        """
-        history = _history(_HISTORY_TEN_N)
-
-        assert len(history) == _HISTORY_TEN_N
-        assert len({equity for _, equity in history}) == _HISTORY_TEN_N
-        assert max(equity for _, equity in history) < _PEAK_MICROS
-        assert max(epoch_s for epoch_s, _ in history) < _YESTERDAY_EVENING_EPOCH_S
-        store = _store(tmp_path, (*history, *_day(_LATEST_AT_LIMIT_MICROS)))
-        try:
-            curve = equity_curve_micros(store.read_all())
-
-            assert curve is not None
-            assert curve.high_water_mark == MoneyMicros(_PEAK_MICROS)
-            assert curve.latest == MoneyMicros(_LATEST_AT_LIMIT_MICROS)
-        finally:
-            store.close()

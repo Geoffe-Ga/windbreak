@@ -254,7 +254,7 @@ class RiskConfig:
     max_pos_event_pct_ppm: int = 40000
     max_pos_bucket_pct_ppm: int = 100000
     daily_loss_limit_pct_ppm: int = 20000
-    max_drawdown_pct_ppm: int = 100000
+    max_drawdown_pct_ppm: int = 500000
     max_orders_per_hour: int = 20
     max_notional_per_day_micros: int = 500000000
     quote_ttl_seconds: int = 10

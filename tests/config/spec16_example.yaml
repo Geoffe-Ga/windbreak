@@ -33,7 +33,7 @@ risk:
   max_pos_event_pct_ppm: 40000
   max_pos_bucket_pct_ppm: 100000
   daily_loss_limit_pct_ppm: 20000
-  max_drawdown_pct_ppm: 100000
+  max_drawdown_pct_ppm: 500000
   max_orders_per_hour: 20
   max_notional_per_day_micros: 500000000
   quote_ttl_seconds: 10

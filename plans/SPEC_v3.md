@@ -714,7 +714,7 @@ risk:
   max_pos_event_pct_ppm: 40000
   max_pos_bucket_pct_ppm: 100000
   daily_loss_limit_pct_ppm: 20000
-  max_drawdown_pct_ppm: 100000
+  max_drawdown_pct_ppm: 500000
   max_orders_per_hour: 20
   max_notional_per_day_micros: 500000000
   quote_ttl_seconds: 10
@@ -795,7 +795,7 @@ The block above is what the code ships today. M9 to M12 move it to these values,
 | Pretend pocket limit (`savings.pretend_pocket_micros`) | $200 | $200, so paper practises the first real step |
 | One bet (`risk.max_pos_market_pct_ppm`) | 2% | 5% of the pocket |
 | Related bets (`risk.max_pos_bucket_pct_ppm`) | 10% | 15% of the pocket |
-| Stop for review (`risk.max_drawdown_pct_ppm`) | 10% | 50% of the money moved in |
+| Stop for review (`risk.max_drawdown_pct_ppm`) | 50% of the money moved in | 50% of the money moved in |
 | Weight on the price (`forecast.shrink_to_market_lambda_ppm`) | 67% | Fitted to our own results, once 100 markets have settled and the owner accepts the proposal |
 
 ---

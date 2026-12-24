@@ -385,7 +385,7 @@ class DemotionTriggerFired(Event):
 class KillEngaged(Event):
     """Records that the Risk Kernel kill switch engaged (issue #35).
 
-    The single announcement event every kill emits, whichever of the four
+    The single announcement event every kill emits, whichever of the five
     triggers fired it. It never carries a sell/close/submit/dump action: a kill
     only halts and cancels, never trades (SPEC position-hold invariant).
 
@@ -772,6 +772,37 @@ class WarChestAccounted(Event):
                 "kind": self.kind,
                 "amount_delta_micros": self.amount_delta_micros,
                 "on": self.on,
+            },
+        )
+
+
+@dataclass(frozen=True)
+class PocketRestarted(Event):
+    """Records what was left in the pocket when the owner lifted its stop.
+
+    The pocket's losses are counted from here on (issue #666).
+
+    Attributes:
+        kill_sequence: The stop that was lifted.
+        value_micros: What the pocket was worth, in micros.
+        moved_in_micros: What had been moved into it by then, in micros.
+    """
+
+    kill_sequence: int
+    value_micros: int
+    moved_in_micros: int
+    event_type: str = field(init=False)
+    payload_schema_version: int = field(init=False)
+    payload: dict[str, object] = field(init=False)
+
+    def __post_init__(self) -> None:
+        """Assemble the payload and derive the base ``Event`` fields."""
+        _derive_typed_event(
+            self,
+            {
+                "kill_sequence": self.kill_sequence,
+                "value_micros": self.value_micros,
+                "moved_in_micros": self.moved_in_micros,
             },
         )
 
@@ -1908,6 +1939,7 @@ EVENT_TYPES: dict[str, type[Event]] = {
     "CashMovementAccounted": CashMovementAccounted,
     "SettlementAccounted": SettlementAccounted,
     "WarChestAccounted": WarChestAccounted,
+    "PocketRestarted": PocketRestarted,
     "SubmissionRefused": SubmissionRefused,
     "ReduceOnlyRefused": ReduceOnlyRefused,
     "ReduceOnlyViolation": ReduceOnlyViolation,

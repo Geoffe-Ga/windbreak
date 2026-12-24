@@ -253,6 +253,23 @@ def _ppm_of(base: int, ppm: int) -> int:
     )
 
 
+def has_lost_share(base: MoneyMicros, value: MoneyMicros, share_ppm: int) -> bool:
+    """Return whether ``value`` is at least ``share_ppm`` of ``base`` below it.
+
+    The one comparison behind the stop at half the pocket (issue #666), so the
+    check on each order and the stop itself can't disagree by a rounding.
+
+    Args:
+        base: The figure losses are counted from.
+        value: The figure now.
+        share_ppm: The share of ``base`` that may be lost, in ppm.
+
+    Returns:
+        ``True`` once the loss reaches the share. Two zeros reach it.
+    """
+    return base.value - value.value >= _ppm_of(base.value, share_ppm)
+
+
 def _equity_of(account: AccountState) -> MoneyMicros:
     """Compute the worst-case equity from an :class:`AccountState`.
 
@@ -682,41 +699,36 @@ class _DailyLossLimit:
 
 
 class _TrailingDrawdownLimit:
-    """Veto once drawdown from the high-water mark reaches its limit.
+    """Veto once the pocket has lost its share of the money moved into it.
 
-    Both terms are points on the ledger's own equity series
-    (:class:`~windbreak.riskkernel.context.AccountState.sampled_equity` and the
-    running maximum over it), because a drawdown is the distance between two
-    readings of *one* quantity. It is deliberately not measured against
-    worst-case equity: that figure assumes every open position resolves against
-    us, so it falls by a position's full cost the instant one is opened, and a
-    drawdown taken from the sampled peak down to it would report a 12.5%
-    "drawdown" for an account that had merely deployed 12.5% of its equity --
-    vetoing on deployment rather than on loss, and pre-empting the configured
-    concentration caps at a fraction of their reach (issue #514).
+    SPEC §1.3 counts from the money moved in, not from the best the pocket has
+    ever done, so winnings can be lost again without stopping the bot (issue
+    #666). Neither figure is worst-case equity, which falls by a bet's whole
+    cost the moment it's placed: that would veto on betting, not on losing
+    (issue #514).
     """
 
     name = "trailing_drawdown_limit"
 
     def __call__(self, intent: OrderIntent, context: EvaluationContext) -> CheckResult:
-        """Approve iff drawdown is strictly below the trailing limit.
+        """Approve iff the pocket's losses are strictly below the limit.
 
         Args:
             intent: The order intent (unused).
-            context: The evaluation context supplying the mark, the current
-                sampled equity, and the limit.
+            context: The evaluation context supplying the pocket and the limit.
 
         Returns:
-            A vetoing result once ``high_water_mark - sampled_equity`` reaches
-            (``>=``) the floored ppm share of the mark, else approval. An
-            account with no ledgered sample carries both terms as zero, so
-            ``0 >= 0`` vetoes until the first sample lands.
+            A vetoing result once the loss reaches (``>=``) the floored ppm
+            share, else approval. A pocket nobody could read carries both
+            figures as zero, so ``0 >= 0`` vetoes.
         """
         del intent
-        mark = context.account.equity_high_water_mark.value
-        drawdown = mark - context.account.sampled_equity.value
-        threshold = _ppm_of(mark, context.limits.max_drawdown_pct_ppm)
-        if drawdown >= threshold:
+        account = context.account
+        if has_lost_share(
+            account.pocket_base,
+            account.pocket_value,
+            context.limits.max_drawdown_pct_ppm,
+        ):
             return _veto("trailing drawdown limit reached")
         return _approve()
 

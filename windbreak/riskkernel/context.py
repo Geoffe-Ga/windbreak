@@ -140,20 +140,12 @@ class AccountState:
         reconciliation_uncertainty_buffer: Buffer covering unreconciled state,
             in micros.
         equity_start_of_day: Equity at the start of the trading day, in micros.
-        equity_high_water_mark: The highest equity ever reached, in micros.
-            All-time and ratcheting: a *trailing* drawdown trails a peak that
-            never resets, so a mark rebuilt each day would forgive every
-            drawdown at midnight.
-        sampled_equity: The account's most recently sampled equity, in micros
-            -- cash plus the marked value of open positions, the same series
-            ``equity_start_of_day`` and ``equity_high_water_mark`` are points
-            on. ``trailing_drawdown_limit`` measures against this rather than
-            against worst-case equity (§10.4) because a drawdown is the
-            distance between two readings of *one* quantity: worst-case equity
-            assumes every open position resolves against us, so it falls by a
-            position's full cost the moment one is opened, and a "drawdown"
-            measured from the sampled peak down to it would fire on capital
-            deployment rather than on loss (issue #514).
+        pocket_base: The money the pocket's losses are counted from, in micros:
+            what was moved in, or after a restart what was left then plus what
+            has been moved in since (issue #666).
+        pocket_value: What the pocket is worth now, in micros, with each open
+            bet at what it cost. Not worst-case equity, which falls by a bet's
+            whole cost the moment it's placed (issue #514).
         realized_loss_today: Loss realized so far today, in micros: the
             distance from ``equity_start_of_day`` down to the day's lowest
             sample. Measured to the trough rather than to the latest reading so
@@ -173,8 +165,8 @@ class AccountState:
     unresolved_fee_upper_bounds: MoneyMicros
     reconciliation_uncertainty_buffer: MoneyMicros
     equity_start_of_day: MoneyMicros
-    equity_high_water_mark: MoneyMicros
-    sampled_equity: MoneyMicros
+    pocket_base: MoneyMicros
+    pocket_value: MoneyMicros
     realized_loss_today: MoneyMicros
     market_exposure: MoneyMicros
     event_exposure: MoneyMicros
@@ -256,8 +248,8 @@ class RiskLimits:
         max_pos_total_pct_ppm: Max total exposure as a share of equity, ppm.
         daily_loss_limit_pct_ppm: Daily realized-loss limit as a share of
             start-of-day equity, ppm.
-        max_drawdown_pct_ppm: Max trailing drawdown from the high-water mark, as
-            a share of that mark, ppm.
+        max_drawdown_pct_ppm: How much of ``pocket_base`` may be lost before the
+            bot stops, ppm.
         max_orders_per_hour: Max orders admissible in a trailing hour.
         max_notional_per_day: Max notional admissible in a day, in micros.
         quote_ttl_seconds: Max admissible quote age, in seconds.

@@ -1,4 +1,4 @@
-"""The bot can use exactly what's in the pocket, and no more (issue #666)."""
+"""The bot bets with the pocket and no more, and stops at its limit (issue #666)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import dataclasses
 import json
 import shutil
 from datetime import UTC, date, datetime, timedelta
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
 import pytest
 from hypothesis import given
@@ -31,6 +31,8 @@ from windbreak.connector.paper import (
 )
 from windbreak.numeric import ContractCentis, MoneyMicros, PricePips
 from windbreak.riskkernel.checks import DEFAULT_CHECKS, evaluate_intent
+from windbreak.riskkernel.kill import REARM_FILENAME
+from windbreak.riskkernel.modes import Mode
 from windbreak.scheduler.loop import net_paid_in_micros, run_single_tick
 from windbreak.scheduler.savings_plan import SavingsPlan, money_outside_the_pocket
 
@@ -285,3 +287,88 @@ def test_the_floor_check_is_what_refuses_the_dollar_too_many() -> None:
     _bet_if_allowed(account, "MKT-TOO-MUCH", 100_000)
 
     assert account.get_balances().available.value == left
+
+
+def _losing_story(tmp_path: Path, clock: StoryClock) -> PaperTickDeps:
+    """Wire the story so its first bet loses, and any loss reaches the limit."""
+    books = tmp_path / "books"
+    if not books.exists():
+        shutil.copytree(STORY_BOOKS, books)
+        path = books / ACCOUNT_HISTORY_FILENAME
+        history = json.loads(path.read_text(encoding="utf-8"))
+        history["results"][0]["result"] = "no"
+        path.write_text(json.dumps(history), encoding="utf-8")
+    deps = build_story(tmp_path, clock, books=books)
+    risk = dataclasses.replace(deps.config.risk, max_drawdown_pct_ppm=10_000)
+    return dataclasses.replace(deps, config=dataclasses.replace(deps.config, risk=risk))
+
+
+def _rows(deps: PaperTickDeps, event_type: str) -> list[dict[str, Any]]:
+    """Return what each row of one kind says, oldest first."""
+    return [
+        json.loads(record.payload_json)["data"]
+        for record in deps.store.read_all()
+        if record.event_type == event_type
+    ]
+
+
+def _lose_the_first_bet(deps: PaperTickDeps, clock: StoryClock) -> int:
+    """Place the first bet, let it lose, and return what is left."""
+    run_single_tick(deps, beat=1)
+    assert run_single_tick(deps, beat=2).filled_centis > 0
+    assert deps.kernel.mode is Mode.PAPER
+    clock.now += 1
+    after = run_single_tick(deps, beat=3)
+    assert after.filled_centis == 0
+    assert after.forecast_ids == ()
+    return after.equity_micros
+
+
+def test_the_bot_stops_when_the_pocket_has_lost_too_much(tmp_path: Path) -> None:
+    """One stop, one alert that says why, and no forecast bought after it."""
+    clock = StoryClock()
+    deps = _losing_story(tmp_path, clock)
+    left = _lose_the_first_bet(deps, clock)
+
+    run_single_tick(deps, beat=4)
+
+    assert left < PAYDAY_MICROS
+    assert deps.kernel.mode is Mode.KILLED
+    [stop] = _rows(deps, "KillEngaged")
+    assert (stop["trigger"], stop["kill_sequence"]) == ("POCKET_STOP", 1)
+    messages = {row["message"] for row in _rows(deps, "AlertEmitted")}
+    assert len(messages) == 1
+    assert "the pocket has lost as much" in messages.pop()
+
+
+def test_a_restart_alone_does_not_lift_the_stop(tmp_path: Path) -> None:
+    """Only the owner's typed phrase does."""
+    clock = StoryClock()
+    deps = _losing_story(tmp_path, clock)
+    _lose_the_first_bet(deps, clock)
+    deps.store.close()
+
+    restarted = _losing_story(tmp_path, clock)
+
+    assert restarted.kernel.mode is Mode.KILLED
+    assert run_single_tick(restarted, beat=1).forecast_ids == ()
+
+
+def test_after_the_owner_lifts_the_stop_losses_count_from_what_is_left(
+    tmp_path: Path,
+) -> None:
+    """Without that, the same loss would stop the bot again on its next beat."""
+    clock = StoryClock()
+    deps = _losing_story(tmp_path, clock)
+    left = _lose_the_first_bet(deps, clock)
+    phrase = "RE-ARM KILL 1: I ACCEPT FULL RESPONSIBILITY"
+    (tmp_path / "state" / REARM_FILENAME).write_text(phrase, encoding="utf-8")
+
+    run_single_tick(deps, beat=4)
+    run_single_tick(deps, beat=5)
+
+    assert deps.kernel.mode is Mode.PAUSED
+    assert _rows(deps, "PocketRestarted") == [
+        {"kill_sequence": 1, "value_micros": left, "moved_in_micros": PAYDAY_MICROS}
+    ]
+    assert len(_rows(deps, "KillEngaged")) == 1
