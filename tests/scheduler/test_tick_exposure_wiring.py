@@ -104,13 +104,13 @@ def _candidate(ticker: str = _TICKER) -> _StubCandidate:
 
 @dataclass
 class _StubExchange:
-    """A venue answering only the three calls the exposure wiring makes.
+    """A venue answering only the two calls the exposure wiring makes.
 
     Attributes:
         positions: The rows `get_positions` returns.
         two_sided: When true, `get_positions` raises
             :class:`~windbreak.connector.paper.TwoSidedPositionError`.
-        unknown_tickers: Tickers `get_market` refuses to describe.
+        unknown_tickers: Tickers `event_of` refuses to describe.
     """
 
     positions: tuple[Position, ...] = ()
@@ -130,21 +130,21 @@ class _StubExchange:
             raise TwoSidedPositionError(ticker=_TICKER)
         return self.positions
 
-    def get_market(self, ticker: str) -> _StubMarket:
+    def event_of(self, ticker: str) -> str:
         """Return a market's event ticker, or refuse to describe it.
 
         Args:
             ticker: The market to describe.
 
         Returns:
-            The stub market.
+            Its event's ticker.
 
         Raises:
             UnknownMarketError: When ``ticker`` is configured unknown.
         """
         if ticker in self.unknown_tickers:
             raise UnknownMarketError(ticker)
-        return _StubMarket(ticker=ticker, event_ticker=f"{ticker}-EVENT")
+        return f"{ticker}-EVENT"
 
 
 @dataclass

@@ -23,9 +23,10 @@ Two further properties are load-bearing and both fail *closed*:
   genuinely veto a stale book. `test_a_live_book_keeps_the_venues_own_stamp`
   pins that by giving the venue an observation instant an hour and a half
   before the run's clock and asserting the book still carries the venue's.
-* **No half-supplied pair.** A `market_data` without a `live_ticker` (or the
-  reverse) refuses to build rather than silently falling back to fixtures --
-  the same "half-wiring is actively wrong" argument, enforced at the API.
+* **No market without a venue.** A `live_ticker` without `market_data` refuses
+  to build rather than silently falling back to fixtures -- the same
+  "half-wiring is actively wrong" argument, enforced at the API. The reverse is
+  a run that finds its own markets (issue #738).
 
 Every test drives the *real* `KalshiConnector` over the recorded-fixture
 session `tests/connector/kalshi/conftest.py` already ships, so these are real
@@ -283,7 +284,7 @@ def test_a_live_book_keeps_the_venues_own_stamp(
     assert book.fetched_at != _RUN_AT
 
 
-def test_market_data_without_a_ticker_is_refused(
+def test_market_data_without_a_ticker_finds_its_own_markets(
     books_dir: Path,
     cassette_path: Path,
     report_dir: Path,
@@ -292,26 +293,27 @@ def test_market_data_without_a_ticker_is_refused(
     live_market_data: MarketDataOnlyView,
     tmp_path: Path,
 ) -> None:
-    """A venue with no market named refuses to build rather than guessing.
+    """A venue with no market named is live too, and holds a finder (issue #738).
 
-    A `MarketDataSource` cannot enumerate the venue's catalog by design (the
-    market universe is issue #345), so there is no ticker to fall back to --
-    and falling back to the *fixture* directory's first market would run a
-    live-book session against a market nobody asked for.
+    It still never falls back to the *fixture* directory's markets, which would
+    run a live-book session against a market nobody asked for.
     """
     from windbreak.scheduler.loop import build_paper_deps
 
-    with pytest.raises(ValueError, match="live_ticker"):
-        build_paper_deps(
-            books_dir=books_dir,
-            cassette_path=cassette_path,
-            ledger_path=ledger_path_for(tmp_path),
-            report_dir=report_dir,
-            config=paper_config,
-            research_tools=research_tools_factory(),
-            clock=_run_clock,
-            market_data=live_market_data,
-        )
+    deps = build_paper_deps(
+        books_dir=books_dir,
+        cassette_path=cassette_path,
+        ledger_path=ledger_path_for(tmp_path),
+        report_dir=report_dir,
+        config=paper_config,
+        research_tools=research_tools_factory(),
+        clock=_run_clock,
+        market_data=live_market_data,
+    )
+
+    assert isinstance(deps.exchange, LiveBookPaperExchange)
+    assert deps.exchange.markets == {}
+    assert deps.finder is not None
 
 
 def test_a_ticker_without_market_data_is_refused(

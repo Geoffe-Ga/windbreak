@@ -41,7 +41,7 @@ import argparse
 import json
 import os
 import re
-import select
+import selectors
 import signal
 import socket
 import subprocess
@@ -124,21 +124,21 @@ def _await_dashboard_port(proc: subprocess.Popen[str]) -> int:
     assert proc.stderr is not None
     deadline = time.monotonic() + _STDERR_POLL_DEADLINE_SECONDS
     collected: list[str] = []
-    for _attempt in range(_STDERR_POLL_ATTEMPTS):
-        if time.monotonic() >= deadline:
-            break
-        ready, _write_ready, _err_ready = select.select(
-            [proc.stderr], [], [], _STDERR_POLL_SELECT_TIMEOUT_SECONDS
-        )
-        if not ready:
-            continue
-        line = proc.stderr.readline()
-        if not line:
-            continue
-        collected.append(line)
-        match = _DASHBOARD_PORT_PATTERN.search(line)
-        if match:
-            return int(match.group(1))
+    # Not `select.select`, which refuses a file number past 1023.
+    with selectors.DefaultSelector() as waiting:
+        waiting.register(proc.stderr, selectors.EVENT_READ)
+        for _attempt in range(_STDERR_POLL_ATTEMPTS):
+            if time.monotonic() >= deadline:
+                break
+            if not waiting.select(_STDERR_POLL_SELECT_TIMEOUT_SECONDS):
+                continue
+            line = proc.stderr.readline()
+            if not line:
+                continue
+            collected.append(line)
+            match = _DASHBOARD_PORT_PATTERN.search(line)
+            if match:
+                return int(match.group(1))
     raise AssertionError(
         "dashboard did not report its serving port before the deadline; "
         f"captured stderr:\n{''.join(collected)}"

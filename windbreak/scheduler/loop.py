@@ -215,6 +215,7 @@ from windbreak.scheduler.forecast_desk import (
     Question,
 )
 from windbreak.scheduler.labels import Labeller, read_labels
+from windbreak.scheduler.market_finder import MarketFinder
 from windbreak.scheduler.owner_messages import OwnerMessages
 from windbreak.scheduler.paper_restart import read_past_account
 from windbreak.scheduler.pocket import Pocket, read_pocket, restart_to_record
@@ -2331,6 +2332,8 @@ class PaperTickDeps:
             #658). Mutable like ``budget``, and one per process.
         desk: Where forecasts are made: beside the loop on a live run, whose
             forecasts take minutes, and inside the beat otherwise (issue #670).
+        finder: The list of live markets a run with no market named keeps, or
+            ``None`` when its markets are given (issue #738).
     """
 
     config: WindbreakConfig
@@ -2360,6 +2363,7 @@ class PaperTickDeps:
     first_look: FirstLookFactory | None
     timetable: Timetable
     desk: ForecastDesk
+    finder: MarketFinder | None
 
 
 def _default_clock() -> int:
@@ -3082,23 +3086,19 @@ def _build_paper_exchange(
             observation timeline.
         market_data: The read-only venue surface, or ``None`` for fixtures.
         live_ticker: The single market a live session binds to, or ``None`` for
-            fixtures. It names the venue's *universe* for a live session, not
-            the market the tick will trade: since issue #345 the loop screens
-            whatever markets the exchange offers, so a named live market that
-            fails the §16 screen is not traded. Binding one market is the
-            venue-surface's own limit today (``LiveBookPaperExchange`` holds a
-            single ticker), not a second selection knob -- which is why
-            ``--paper-live-ticker`` stayed one flag.
+            fixtures and for a live session that finds its own (issue #738). A
+            named market is still screened every tick, so one that fails the §16
+            filters is not traded.
 
     Returns:
         The wired exchange -- a
         :class:`~windbreak.connector.paper.LiveBookPaperExchange` in live mode.
 
     Raises:
-        ValueError: If exactly one of ``market_data`` / ``live_ticker`` is
-            supplied. Half a live configuration must not degrade to fixtures:
-            an operator who named a live market and silently got recorded books
-            would be reading a paper tape while believing it was the venue.
+        ValueError: If a ``live_ticker`` comes without ``market_data``. Half a
+            live configuration must not degrade to fixtures: an operator who
+            named a live market and silently got recorded books would be reading
+            a paper tape while believing it was the venue.
     """
 
     def observed_at() -> datetime:
@@ -3113,18 +3113,41 @@ def _build_paper_exchange(
         if live_ticker is not None:
             raise ValueError(
                 f"live_ticker={live_ticker!r} was named without a `market_data` "
-                "source to read it from; supply both or neither"
+                "source to read it from; supply both or name none"
             )
         return PaperExchange.from_fixture_dir(
             books_dir, clock=observed_at, replay_anchor=observed_at()
         )
-    if live_ticker is None:
-        raise ValueError(
-            "`market_data` was supplied without a `live_ticker` naming the market "
-            "to trade; supply both or neither"
-        )
     return LiveBookPaperExchange.from_account_dir(
         books_dir, market_data=market_data, ticker=live_ticker, clock=observed_at
+    )
+
+
+def _build_finder(
+    config: WindbreakConfig,
+    clock: Callable[[], int],
+    market_data: MarketDataSource | None,
+    catalog: MarketDataSource | None,
+) -> MarketFinder | None:
+    """Build what finds the markets of a live run that was given none (issue #738).
+
+    Args:
+        config: The configuration, for the filters.
+        clock: The loop's epoch-second clock.
+        market_data: The venue, or ``None`` when recorded books are replayed.
+        catalog: A second connection to the venue, or ``None`` to read its list
+            inside a beat.
+
+    Returns:
+        The finder, or ``None`` for a replay, whose markets are recorded.
+    """
+    if market_data is None:
+        return None
+    return MarketFinder(
+        catalog or market_data,
+        config.screener,
+        clock=lambda: datetime.fromtimestamp(clock(), UTC),
+        beside_the_loop=catalog is not None,
     )
 
 
@@ -3139,6 +3162,7 @@ def build_paper_deps(
     clock: Callable[[], int] | None = None,
     market_data: MarketDataSource | None = None,
     live_ticker: str | None = None,
+    catalog: MarketDataSource | None = None,
     provider_http: LiveProviderHttp | None = None,
     dispatcher: AlertDispatcher | None = None,
     think_in_background: bool = False,
@@ -3150,8 +3174,8 @@ def build_paper_deps(
     signing key shared by the kernel and gateway (SPEC S10.6), and wires the real
     approval seam, gateway (boot-recovered), and reconciler over them.
 
-    Supplying ``market_data`` with ``live_ticker`` swaps the fixture books for a
-    venue's live ones -- real prices in, paper money out (issue #343). The swap
+    Supplying ``market_data`` swaps the fixture books for a venue's live
+    ones -- real prices in, paper money out (issue #343). The swap
     is *total* by construction: :func:`_build_paper_exchange` returns the single
     exchange object that the gateway's submitter, its status and reconciliation
     sources, the :class:`~windbreak.order_gateway.reconciler.Reconciler`, the
@@ -3210,8 +3234,11 @@ def build_paper_deps(
         clock: The injected epoch-second clock, or ``None`` for the wall clock.
         market_data: The read-only live venue surface, or ``None`` (the default)
             to read the fixture directory's recorded books.
-        live_ticker: The single market a live session trades. Required with
-            ``market_data`` and meaningless without it.
+        live_ticker: The single market a live session trades, or ``None`` to have
+            it find its own (issue #738). Meaningless without ``market_data``.
+        catalog: A second connection to read the venue's whole list of markets
+            through, beside the loop, for a live session that finds its own.
+            Without one the list is read through ``market_data``, inside a beat.
         provider_http: The live forecast-provider HTTP seams, or ``None`` (the
             default) to replay ``cassette_path``. Required by, and only by,
             ``forecast.provider_transport.mode == "live"``; see
@@ -3227,7 +3254,7 @@ def build_paper_deps(
         A fully wired :class:`PaperTickDeps`.
 
     Raises:
-        ValueError: If exactly one of ``market_data``/``live_ticker`` is given,
+        ValueError: If ``live_ticker`` is given without ``market_data``,
             if the configured provider-transport mode is unknown or disagrees
             with whether ``provider_http`` was supplied, if a configured ceiling
             or list price is not positive, if
@@ -3349,6 +3376,11 @@ def build_paper_deps(
             stands_for=timedelta(seconds=_DEFAULT_FORECAST_TTL_SECONDS),
             at=datetime.fromtimestamp(resolved_clock(), UTC),
         ),
+        finder=(
+            _build_finder(config, resolved_clock, market_data, catalog)
+            if live_ticker is None
+            else None
+        ),
     )
 
 
@@ -3415,6 +3447,9 @@ class TickOutcome:
 def _screen_stage(deps: PaperTickDeps) -> tuple[MarketCandidate, ...]:
     """Screen the venue's market universe into this tick's bounded candidates.
 
+    A live run with no market named has a finder, which hands over whatever is next
+    in turn from the list it keeps (issue #738).
+
     Runs *first*, before any paid stage, which is the whole point: the four §16
     filters are pure integer comparisons over a market's own metadata and its
     book, so deciding what to research costs no research money. Since issue #399
@@ -3432,6 +3467,13 @@ def _screen_stage(deps: PaperTickDeps) -> tuple[MarketCandidate, ...]:
         The screened candidates, in ascending ticker order, bounded by
         ``config.screener.max_candidates_per_tick``.
     """
+    if deps.finder is not None:
+        deps.finder.refresh(
+            deps.store,
+            at=datetime.fromtimestamp(deps.clock(), UTC),
+            keep=lambda ticker: deps.desk.busy or deps.timetable.has_new((ticker,)),
+        )
+        return deps.finder.next_candidates(deps.exchange, deps.screener)
     return screen_universe(
         deps.exchange,
         deps.screener,
@@ -3787,13 +3829,13 @@ def _held_markets(deps: PaperTickDeps) -> tuple[HeldMarket, ...] | None:
     held: list[HeldMarket] = []
     for position in positions:
         try:
-            market = deps.exchange.get_market(position.ticker)
+            event_ticker = deps.exchange.event_of(position.ticker)
         except UnknownMarketError:
             return None
         held.append(
             HeldMarket(
                 ticker=position.ticker,
-                event_ticker=market.event_ticker,
+                event_ticker=event_ticker,
                 value_micros=MoneyMicros(_position_value_micros(position)),
             )
         )
@@ -4939,7 +4981,7 @@ def _compare_stage(
         deps.store,
         [record for _, record in _standing_forecasts(deps, batch, created_at)],
         group_id=group_id,
-        listed=deps.exchange.list_markets(),
+        listed=(deps.finder or deps.exchange).list_markets(),
         at=created_at,
     ):
         deps.timetable.keep(forecast)

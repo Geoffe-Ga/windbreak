@@ -11,16 +11,18 @@ from __future__ import annotations
 import json
 import sqlite3
 from datetime import UTC, datetime
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from tests.hermetic_demo import DEMO_BOOKS, DEMO_CORPUS, SHIPPED_CASSETTE, TICKER
 from tests.kalshi_catalog import Listing, answer
+from windbreak.connector.resilience import build_default_resilient_caller
 from windbreak.main import main
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
     from pathlib import Path
 
 #: The market the recordings answer, at the price the recorded one had.
@@ -94,16 +96,26 @@ class _Venue:
 
 @pytest.fixture(autouse=True)
 def _venue(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Replace the network."""
+    """Replace the network, and the wait between questions that spares it."""
     monkeypatch.setattr("requests.Session", _Venue)
+    monkeypatch.setattr(
+        "windbreak.connector.kalshi.client.build_default_resilient_caller",
+        partial(build_default_resilient_caller, sleeper=lambda _: None),
+    )
 
 
-def _run(tmp_path: Path, permission: str) -> int:
+def _run(
+    tmp_path: Path,
+    permission: str,
+    *,
+    which: tuple[str, ...] = ("--paper-live-ticker", TICKER),
+) -> int:
     """Run two beats of the paper loop on the live market.
 
     Args:
         tmp_path: Where the run keeps its files.
         permission: The ``exchange`` section of the settings, or nothing.
+        which: The flag that says which markets to trade.
 
     Returns:
         The exit code.
@@ -123,7 +135,7 @@ def _run(tmp_path: Path, permission: str) -> int:
     )
     argv = ["run", "--process", "pipeline", "--max-beats", "2"]
     argv += ["--heartbeat-interval", "0", "--config", str(config)]
-    argv += ["--paper-books-dir", str(DEMO_BOOKS), "--paper-live-ticker", TICKER]
+    argv += ["--paper-books-dir", str(DEMO_BOOKS), *which]
     argv += ["--cassette-path", str(SHIPPED_CASSETTE)]
     argv += ["--ledger-path", str(tmp_path / "ledger.db")]
     argv += ["--report-dir", str(tmp_path / "report")]
@@ -153,6 +165,36 @@ def test_a_stated_category_is_bet_on(tmp_path: Path) -> None:
     assert all(row["reasons"] == [] for row in approved)
     assert _rows(tmp_path, "OrderTransitionLedgered") != []
     assert _rows(tmp_path, "ProviderGateHeld") == []
+
+
+class _AtOnce:
+    """A thread that has done its work by the time it has started."""
+
+    def __init__(self, target: Callable[[], None], **_: object) -> None:
+        """Store the work."""
+        self._target = target
+
+    def start(self) -> None:
+        """Do it."""
+        self._target()
+
+    def is_alive(self) -> bool:
+        """Return that it's over."""
+        return False
+
+
+def test_a_run_with_no_market_named_finds_it_and_bets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The shipped command, given only ``--paper-live`` (issue #738)."""
+    monkeypatch.setattr("windbreak.scheduler.market_finder.threading.Thread", _AtOnce)
+    stated = _STATED.format(category="economics")
+
+    assert _run(tmp_path, stated, which=("--paper-live",)) == 0
+
+    [found] = _rows(tmp_path, "MarketListBuilt")
+    assert found["picked"] == [TICKER]
+    assert _rows(tmp_path, "FillAccounted") != []
 
 
 @pytest.mark.parametrize("permission", ["", _STATED.format(category="Politics")])

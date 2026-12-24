@@ -1123,6 +1123,7 @@ def _paper_args(tmp_path: Path) -> argparse.Namespace:
         ledger_path=tmp_path / "ledger.db",
         report_dir=tmp_path / "reports",
         paper_live_ticker=None,
+        paper_live=False,
         process="pipeline",
     )
 

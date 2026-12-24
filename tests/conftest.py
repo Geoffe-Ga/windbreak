@@ -24,13 +24,17 @@ mistaken for a correct one.
 
 from __future__ import annotations
 
+import functools
 import os
 import signal
+import threading
 import time
 from contextlib import contextmanager
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
+
+from windbreak.ledger.store import SqliteLedgerStore
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -71,6 +75,45 @@ def restore_signal_handlers() -> Iterator[None]:
     without opting in explicitly.
     """
     with preserved_signal_handlers():
+        yield
+
+
+@contextmanager
+def closed_ledgers() -> Iterator[None]:
+    """Close every ledger opened inside the block.
+
+    A ledger holds three files open. A test that leaves closing it to the garbage
+    collector, which runs when it likes, leaves its worker holding hundreds, and the
+    test that fails is whichever one next needs a low file number.
+
+    Yields:
+        None. A ledger that was open before the block is left alone, and so is one
+        that another thread opened, because only that thread may close it.
+    """
+    opened: list[SqliteLedgerStore] = []
+    start = SqliteLedgerStore.__init__
+    here = threading.get_ident()
+
+    @functools.wraps(start)
+    def remembered(self: SqliteLedgerStore, *args: Any, **kwargs: Any) -> None:
+        """Open the ledger, and remember it."""
+        start(self, *args, **kwargs)
+        if threading.get_ident() == here:
+            opened.append(self)
+
+    SqliteLedgerStore.__init__ = remembered
+    try:
+        yield
+    finally:
+        SqliteLedgerStore.__init__ = start
+        for store in opened:
+            store.close()
+
+
+@pytest.fixture(autouse=True)
+def close_ledgers() -> Iterator[None]:
+    """Close the ledgers each test opened, as soon as it ends."""
+    with closed_ledgers():
         yield
 
 

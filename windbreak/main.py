@@ -433,8 +433,8 @@ def _add_paper_loop_arguments(run_parser: argparse.ArgumentParser) -> None:
     PAPER activates only when the mode ceiling permits PAPER *and* all four
     composition flags are supplied; each defaults to ``None`` so omitting any one
     leaves the loop in its byte-identical RESEARCH-only behavior.
-    ``--paper-live-ticker`` is a fifth, optional flag selecting live venue books
-    for an already-activated loop.
+    ``--paper-live`` and ``--paper-live-ticker`` are optional, and at most one of
+    them selects live venue books for an already-activated loop.
 
     Args:
         run_parser: The ``run`` subparser to populate with the PAPER flags.
@@ -445,20 +445,30 @@ def _add_paper_loop_arguments(run_parser: argparse.ArgumentParser) -> None:
         default=None,
         help=(
             "Paper-exchange fixture directory (default: PAPER loop off). With "
-            "--paper-live-ticker only its account fixtures (opening balances "
-            "and balance semantics) are read; the market data is the venue's."
+            "--paper-live or --paper-live-ticker only its account fixtures "
+            "(opening balances and balance semantics) are read; the market data is "
+            "the venue's."
         ),
     )
-    run_parser.add_argument(
+    live = run_parser.add_mutually_exclusive_group()
+    live.add_argument(
+        "--paper-live",
+        action="store_true",
+        help=(
+            "Find markets on the exchange and read them off its LIVE order books, "
+            "with fills still simulated (default: replay the fixture directory's "
+            "recorded books). It picks the busiest that pass the screener's "
+            "filters, as `windbreak forecast` does, and picks again every day. "
+            "Read-only market data, no credentials, and no order ever leaves the "
+            "process."
+        ),
+    )
+    live.add_argument(
         "--paper-live-ticker",
         default=None,
         help=(
-            "Read this market off the exchange's LIVE order books, with fills "
-            "still simulated (default: replay the fixture directory's recorded "
-            "books). One market only; read-only market data, no credentials, "
-            "and no order ever leaves the process. This names the session's "
-            "market universe, not a guaranteed trade: the loop screens it every "
-            "tick and will not forecast a market that fails the screen."
+            "The same, for this one market only. The loop still screens it every "
+            "tick and will not forecast it while it fails the screen."
         ),
     )
     run_parser.add_argument(
@@ -3344,23 +3354,12 @@ def _resolve_paper_market_data(
 ) -> MarketDataSource | None:
     """Resolve the PAPER loop's live venue surface, or ``None`` for fixtures.
 
-    ``--paper-live-ticker`` is a single flag rather than a mode switch plus a
-    market name, so the mode and the market cannot disagree: naming a market
-    *is* selecting live books, and there is no combination that half-selects
-    one. The loop then either gets both halves or neither (issue #343).
-
-    Issue #345 gave the PAPER loop a real market universe, and it deliberately
-    added no second flag. The venue surface this builds is a *one-market*
-    universe -- :class:`~windbreak.connector.paper.LiveBookPaperExchange` binds
-    exactly the named ticker -- so what the flag selects is unchanged; what
-    changed is that the loop now *screens* that market every tick rather than
-    assuming it. An operator who names a market with too little depth, too far
-    a horizon, or a blocklisted category gets a ledgered
-    ``ScreenDecisionRecorded`` saying so and no forecast, instead of a forecast
-    on a market the §16 filters would have refused. Adding a second flag to
-    widen the live universe would only reintroduce the two-flag combination
-    issue #343 removed; widening it belongs to the venue surface, where the
-    single-ticker limit actually lives.
+    ``--paper-live-ticker`` names the one market to trade, and ``--paper-live``
+    has the loop find its own (issue #738). Either one selects live books, and the
+    parser takes at most one, so the mode and the market cannot disagree (issue
+    #343). A named market is still screened every tick: one with too little depth,
+    too far a horizon, or a blocklisted category gets a ledgered
+    ``ScreenDecisionRecorded`` saying so and no forecast.
 
     Nothing here holds a credential. Kalshi's market-data routes are public and
     :class:`~windbreak.connector.kalshi.client.KalshiClient` never attaches an
@@ -3377,12 +3376,12 @@ def _resolve_paper_market_data(
     :func:`build_paper_deps` opens and owns for the duration of the run.
 
     Args:
-        args: The parsed ``run`` arguments carrying ``--paper-live-ticker``.
+        args: The parsed ``run`` arguments carrying the two live flags.
         config: The loaded configuration supplying the exchange environment and
             the outbound allowlist.
 
     Returns:
-        The live market-data view, or ``None`` when the flag was omitted.
+        The live market-data view, or ``None`` when neither flag was given.
 
     Raises:
         ValueError: If the configured environment is unrecognized, or the
@@ -3390,28 +3389,60 @@ def _resolve_paper_market_data(
             refusing to start rather than dialing a venue nobody declared. Also
             if the owner's trading permission is incomplete.
     """
-    if args.paper_live_ticker is None:
+    if args.paper_live_ticker is None and not args.paper_live:
         return None
-    from windbreak.connector.live import build_kalshi_market_data
-    from windbreak.connector.snapshot import LoggingEventLedgerWriter
-    from windbreak.net.allowlist import allowlist_from_config
-    from windbreak.scheduler.eligibility import (
-        describe_permission,
-        permission_check,
-    )
+    from windbreak.scheduler.eligibility import describe_permission
 
+    market_data = _connect_to_market_data(config)
     permission = config.exchange.trading_permission
-    may_trade = permission_check(permission)
     _LOGGER.log(
         logging.INFO if permission.categories else logging.WARNING,
         "trading permission: %s",
         describe_permission(permission),
     )
+    return market_data
+
+
+def _resolve_catalog(
+    args: argparse.Namespace, config: WindbreakConfig
+) -> MarketDataSource | None:
+    """Open a second connection, for a run that finds its own markets (issue #738).
+
+    The exchange's whole list is read beside the loop, and a connection belongs to
+    one thread. It keeps its own pace too, so a long list doesn't hold up a price.
+
+    Args:
+        args: The parsed ``run`` arguments.
+        config: The loaded configuration.
+
+    Returns:
+        The connection, or ``None`` when the run's markets are given.
+    """
+    return _connect_to_market_data(config) if args.paper_live else None
+
+
+def _connect_to_market_data(config: WindbreakConfig) -> MarketDataSource:
+    """Open one read-only connection to the exchange's public market data.
+
+    Args:
+        config: The loaded configuration.
+
+    Returns:
+        The connection.
+
+    Raises:
+        ValueError: As :func:`_resolve_paper_market_data` does.
+    """
+    from windbreak.connector.live import build_kalshi_market_data
+    from windbreak.connector.snapshot import LoggingEventLedgerWriter
+    from windbreak.net.allowlist import allowlist_from_config
+    from windbreak.scheduler.eligibility import permission_check
+
     return build_kalshi_market_data(
         environment=config.exchange.environment,
         allowlist=allowlist_from_config(config),
         ledger_writer=LoggingEventLedgerWriter(),
-        may_trade=may_trade,
+        may_trade=permission_check(config.exchange.trading_permission),
     )
 
 
@@ -3752,9 +3783,8 @@ def _build_paper_on_beat(
     ledger database -- is built once here, so no ledger is ever created on a run
     that does not activate PAPER.
 
-    ``market_data`` and ``live_ticker`` are passed as the pair they are: both
-    derive from ``--paper-live-ticker``, so this call site cannot supply half a
-    live configuration (issue #343).
+    ``market_data`` is built whenever ``live_ticker`` is given, so this call site
+    cannot name a live market and get recorded books (issue #343).
 
     A run that asks a real AI thinks beside the loop, because an answer takes
     minutes and the beats must not wait for it (issue #670).
@@ -3792,6 +3822,7 @@ def _build_paper_on_beat(
         config=config,
         market_data=_resolve_paper_market_data(args, config),
         live_ticker=args.paper_live_ticker,
+        catalog=_resolve_catalog(args, config),
         provider_http=provider_http,
         dispatcher=dispatcher,
         think_in_background=provider_http is not None,
