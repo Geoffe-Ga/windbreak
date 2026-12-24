@@ -342,6 +342,36 @@ def _title(market: Mapping[str, Any], event: Mapping[str, Any]) -> str:
     return f"{event['title']}: {market['yes_sub_title']}"
 
 
+def _resolution_criteria(market: Mapping[str, Any]) -> str:
+    """Return the market's complete rules, word for word.
+
+    Kalshi splits them in two, and the second part often decides a close call:
+    the official source, what a delay does, what doesn't count.
+
+    Args:
+        market: The raw market payload.
+
+    Returns:
+        The primary rules, then a blank line and the secondary ones when there
+        are any.
+
+    Raises:
+        KeyError: If the primary rules are missing.
+        TypeError: If the secondary rules are neither text nor absent, because
+            leaving them out would ask a different question without saying so.
+    """
+    primary = cast("str", market["rules_primary"])
+    secondary = market.get("rules_secondary")
+    if secondary is None:
+        return primary
+    if not isinstance(secondary, str):
+        raise TypeError(
+            f"Kalshi field 'rules_secondary' must be text, "
+            f"got {type(secondary).__name__}"
+        )
+    return f"{primary}\n\n{secondary}" if secondary.strip() else primary
+
+
 def _category(market: Mapping[str, Any], event: Mapping[str, Any]) -> str:
     """Return the market's topical category.
 
@@ -400,6 +430,7 @@ def normalize_market(
     Raises:
         KeyError: If a required field, the volume or the category included, is
             missing.
+        TypeError: If the secondary rules are present and not text.
         ValueError: If a timestamp field carries no UTC offset, or an amount
             isn't exact in this module's units.
     """
@@ -411,7 +442,7 @@ def normalize_market(
         ticker=market["ticker"],
         event_ticker=market["event_ticker"],
         title=_title(market, event),
-        resolution_criteria=market["rules_primary"],
+        resolution_criteria=_resolution_criteria(market),
         category=_category(market, event),
         close_time=_parse_dt(market["close_time"], field="close_time"),
         expected_resolution_time=_parse_optional_dt(
@@ -425,6 +456,8 @@ def normalize_market(
         jurisdiction_status=_JURISDICTION_UNKNOWN,
         raw_exchange_payload_hash=payload_hash(raw_market),
         volume_24h_micros=_volume_24h_micros(market),
+        event_title=event.get("title") or None,
+        yes_outcome=market.get("yes_sub_title") or None,
     )
 
 
