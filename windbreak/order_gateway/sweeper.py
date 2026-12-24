@@ -42,16 +42,17 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Protocol
 
+from windbreak.connector.interface import UnknownMarketError
 from windbreak.ledger.events import MarketFreeze, ReturnToScreener
 from windbreak.numeric import PIPS_PER_DOLLAR
 from windbreak.order_gateway.ledger_writer import apply_and_ledger
-from windbreak.order_gateway.recovery import fold_ledger_states, matched_fill_centis
+from windbreak.order_gateway.recovery import FillTotals, fold_ledger_states
 from windbreak.order_gateway.state_machine import OrderEvent, OrderState
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from windbreak.connector.models import Fill, NormalizedMarket, OrderBookSnapshot
+    from windbreak.connector.models import NormalizedMarket, OrderBookSnapshot
     from windbreak.order_gateway.gateway import OrderGateway
     from windbreak.order_gateway.ledger_writer import GatewayLedgerWriter
     from windbreak.order_gateway.recovery import (
@@ -97,13 +98,16 @@ class RestingOrderMeta:
 
     Attributes:
         created_epoch_s: The epoch second the order was placed (its TTL anchor).
-        baseline_price_pips: The order's own limit at placement, in pips -- the
-            reference a later top-of-book move is measured against, captured once
-            and never updated thereafter.
+        baseline_price_pips: Where the market was when the order was placed, in
+            the order's own prices, in pips: the best bid on its side. A later
+            move is measured from here. An order can wait well above the best
+            bid, so its own limit says nothing about a move (issue #741); it
+            stands in only when the Gateway has no prices to read. ``None``
+            when there was no bid, so no move can be measured.
     """
 
     created_epoch_s: int
-    baseline_price_pips: int
+    baseline_price_pips: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,12 +191,56 @@ class _CycleView:
     Attributes:
         states: Each ``client_order_id``'s latest ledgered lifecycle state.
         open_ids: The venue order ids still resting.
-        fills: The venue fills read for this cycle.
+        fills: The venue fills read for this cycle, added up.
+        by_ticker: The tracked orders of each ticker, in placement order.
     """
 
     states: dict[str, OrderState]
     open_ids: frozenset[str]
-    fills: tuple[Fill, ...]
+    fills: FillTotals
+    by_ticker: dict[str, list[TrackedOrder]]
+
+
+@dataclass(frozen=True, slots=True)
+class Quote:
+    """One market's prices, read once per cycle however many orders it has.
+
+    Attributes:
+        best_bids: The best bid on each side that has one, in that side's own
+            prices, in pips.
+        price_tick_pips: The market's price tick, in pips.
+    """
+
+    best_bids: dict[str, int]
+    price_tick_pips: int
+
+
+def read_quote(source: SweepPriceSource, ticker: str) -> Quote | None:
+    """Read one market's tick and its best bid on each side.
+
+    The book is quoted in YES prices and a NO order's own limit isn't, so
+    the best NO bid is what the best YES ask leaves of the dollar (issue
+    #668).
+
+    Args:
+        source: Where prices are read.
+        ticker: The market.
+
+    Returns:
+        Its prices, or ``None`` when the venue offers none it can stand by,
+        as when its exchange has stopped.
+    """
+    try:
+        book = source.get_order_book(ticker)
+        tick_pips = source.get_market(ticker).price_tick_pips
+    except UnknownMarketError:
+        return None
+    best_bids: dict[str, int] = {}
+    if book.yes_bids:
+        best_bids["yes"] = book.yes_bids[0].price.value
+    if book.yes_asks:
+        best_bids["no"] = PIPS_PER_DOLLAR - book.yes_asks[0].price.value
+    return Quote(best_bids=best_bids, price_tick_pips=tick_pips)
 
 
 @dataclass(frozen=True, slots=True)
@@ -294,12 +342,12 @@ class Sweeper:
             The :class:`SweepOutcome` tallying this cycle.
         """
         now = self._clock()
-        view = self._read_cycle()
         tracked = self._gateway.tracked_orders()
+        view = self._read_cycle(tracked)
         frozen = self._detect_frozen(tracked)
         counts = _SweepCounts()
         for ticker, breach in frozen.items():
-            self._freeze_ticker(ticker, breach, tracked, view, counts, now)
+            self._freeze_ticker(ticker, breach, view, counts, now)
         for order in tracked:
             if order.ticker in frozen:
                 continue
@@ -345,8 +393,11 @@ class Sweeper:
             self.sweep_once()
             stop_event.wait(wait_s)
 
-    def _read_cycle(self) -> _CycleView:
+    def _read_cycle(self, tracked: tuple[TrackedOrder, ...]) -> _CycleView:
         """Fold the ledger and read the venue's open orders and fills once.
+
+        Args:
+            tracked: The Gateway's tracked resting orders, in placement order.
 
         Returns:
             The :class:`_CycleView` every resolution in this cycle reads, so a
@@ -354,10 +405,14 @@ class Sweeper:
         """
         states = fold_ledger_states(self._ledger_reader.read_all())
         open_orders = self._source.get_open_orders()
+        by_ticker: dict[str, list[TrackedOrder]] = {}
+        for order in tracked:
+            by_ticker.setdefault(order.ticker, []).append(order)
         return _CycleView(
             states=states,
             open_ids=frozenset(order.id for order in open_orders),
-            fills=self._source.get_fills(_EPOCH),
+            fills=FillTotals(self._source.get_fills(_EPOCH)),
+            by_ticker=by_ticker,
         )
 
     def _detect_frozen(
@@ -373,63 +428,48 @@ class Sweeper:
             recorded breach is the first breaching order's (by placement).
         """
         frozen: dict[str, _MoveBreach] = {}
+        quotes: dict[str, Quote | None] = {}
         for order in tracked:
             if order.ticker in frozen:
                 continue
-            breach = self._move_breach(order)
+            if order.ticker not in quotes:
+                quotes[order.ticker] = read_quote(self._price_source, order.ticker)
+            breach = self._move_breach(order, quotes[order.ticker])
             if breach is not None:
                 frozen[order.ticker] = breach
         return frozen
 
-    def _move_breach(self, order: TrackedOrder) -> _MoveBreach | None:
+    def _move_breach(
+        self, order: TrackedOrder, quote: Quote | None
+    ) -> _MoveBreach | None:
         """Return ``order``'s move-breach verdict, or ``None`` if it is unbreached.
 
-        The reference is the best bid for the side the order is on; an empty
-        book side yields no move check at all (TTL remains the backstop). The
+        The reference is the best bid for the side the order is on. An empty
+        book side, or a market with no readable prices, yields no move check at
+        all (TTL remains the backstop). The
         breach is strict: exactly ``move_ticks`` ticks of move does not breach.
 
         Args:
             order: The tracked order to evaluate.
+            quote: Its market's prices this cycle, or ``None`` when they can't
+                be read.
 
         Returns:
             The :class:`_MoveBreach` when the order breaches, else ``None``.
         """
         meta = self._gateway.resting_meta(order.order_id)
-        if meta is None:
+        baseline = None if meta is None else meta.baseline_price_pips
+        observed = None if quote is None else quote.best_bids.get(order.side)
+        if quote is None or baseline is None or observed is None:
             return None
-        observed = self._observed_price(order)
-        if observed is None:
-            return None
-        tick_pips = self._price_source.get_market(order.ticker).price_tick_pips
-        threshold = self._policy.move_ticks * tick_pips
-        if abs(observed - meta.baseline_price_pips) > threshold:
+        threshold = self._policy.move_ticks * quote.price_tick_pips
+        if abs(observed - baseline) > threshold:
             return _MoveBreach(
-                baseline_price_pips=meta.baseline_price_pips,
+                baseline_price_pips=baseline,
                 observed_price_pips=observed,
-                price_tick_pips=tick_pips,
+                price_tick_pips=quote.price_tick_pips,
             )
         return None
-
-    def _observed_price(self, order: TrackedOrder) -> int | None:
-        """Return the best bid for ``order``'s side, or ``None`` if there is none.
-
-        The book is quoted in YES prices and a NO order's own limit isn't, so
-        the best NO bid is what the best YES ask leaves of the dollar (issue
-        #668).
-
-        Args:
-            order: The tracked order whose book side is read.
-
-        Returns:
-            The best bid in the order's own prices, in pips, or ``None`` when
-            that side of the book is empty.
-        """
-        book = self._price_source.get_order_book(order.ticker)
-        if order.side == "yes":
-            return book.yes_bids[0].price.value if book.yes_bids else None
-        if not book.yes_asks:
-            return None
-        return PIPS_PER_DOLLAR - book.yes_asks[0].price.value
 
     def _is_ttl_stale(self, meta: RestingOrderMeta, now: int) -> bool:
         """Return whether ``meta``'s order has reached its time-to-live.
@@ -447,7 +487,6 @@ class Sweeper:
         self,
         ticker: str,
         breach: _MoveBreach,
-        tracked: tuple[TrackedOrder, ...],
         view: _CycleView,
         counts: _SweepCounts,
         now: int,
@@ -463,7 +502,6 @@ class Sweeper:
             ticker: The frozen market ticker.
             breach: The first breaching order's move numbers, recorded on the
                 freeze event.
-            tracked: The Gateway's tracked resting orders.
             view: This cycle's once-read venue/ledger snapshot.
             counts: The per-cycle tally each cancel increments.
             now: The current epoch second, stamped on both freeze events.
@@ -480,9 +518,8 @@ class Sweeper:
                 epoch=now,
             )
         )
-        for order in tracked:
-            if order.ticker == ticker:
-                self._resolve_stale(order, view, counts)
+        for order in view.by_ticker[ticker]:
+            self._resolve_stale(order, view, counts)
         self._ledger_writer.record(
             ReturnToScreener(
                 component=_COMPONENT,
@@ -525,11 +562,7 @@ class Sweeper:
             self._gateway.retire_tracked_order(order)
             counts.cancelled += 1
             return
-        new_fill = (
-            matched_fill_centis(view.fills, order.ticker, order.side, order.price_pips)
-            - order.filled_centis
-        )
-        if new_fill > 0:
+        if view.fills.new_for(order) > 0:
             apply_and_ledger(
                 self._ledger_writer, state, OrderEvent.FILL, client_order_id=coid
             )

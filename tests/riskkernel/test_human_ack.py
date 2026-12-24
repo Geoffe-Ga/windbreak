@@ -41,6 +41,7 @@ import pytest
 from windbreak.numeric.types import MoneyMicros
 from windbreak.riskkernel.human_ack import (
     DEFAULT_HUMAN_ACK_TTL_SECONDS,
+    AckAlreadyGrantedError,
     AckLapsedError,
     DuplicateAckRequestError,
     HumanAckQueue,
@@ -205,6 +206,24 @@ def test_grant_after_expiry_raises_ack_lapsed_error() -> None:
 
     with pytest.raises(AckLapsedError):
         queue.grant(approval_id=pending.approval_id, now=_TTL_SECONDS + 1)
+
+
+@pytest.mark.parametrize("now", [1, _TTL_SECONDS + 1])
+def test_granting_twice_says_it_was_already_granted(now: int) -> None:
+    """A second grant isn't called lapsed, even once the time is up (#208)."""
+    writer = InMemoryKernelLedgerWriter()
+    queue = HumanAckQueue(
+        writer=writer, releaser=_SpyReleaser(), ttl_seconds=_TTL_SECONDS
+    )
+    pending = queue.request_ack(
+        intent_id="intent-1", worst_case_cost=MoneyMicros(1), now=0
+    )
+    queue.grant(approval_id=pending.approval_id, now=0)
+
+    with pytest.raises(AckAlreadyGrantedError, match="already granted"):
+        queue.grant(approval_id=pending.approval_id, now=now)
+
+    assert len(_events_of_type(writer, "HumanAckGranted")) == 1
 
 
 def test_grant_with_an_unknown_approval_id_raises_unknown_approval_error() -> None:

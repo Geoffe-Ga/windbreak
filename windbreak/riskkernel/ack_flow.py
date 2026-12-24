@@ -37,7 +37,11 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from windbreak.riskkernel.checks import HUMAN_ACK_REQUIRED_REASON, _order_cost
-from windbreak.riskkernel.human_ack import AckLapsedError, UnknownApprovalError
+from windbreak.riskkernel.human_ack import (
+    AckAlreadyGrantedError,
+    AckLapsedError,
+    UnknownApprovalError,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -221,9 +225,10 @@ class AckFileWatcher:
         """Grant the approval named by ``path`` and always remove the file.
 
         The file's name is the approval id. A grant for an id that was never
-        issued (:class:`UnknownApprovalError`) or has already lapsed
-        (:class:`AckLapsedError`) grants nothing and is logged, never raised;
-        the file is deleted in the ``finally`` regardless, mirroring
+        issued (:class:`UnknownApprovalError`), was already granted
+        (:class:`AckAlreadyGrantedError`) or has lapsed (:class:`AckLapsedError`)
+        grants nothing and is logged, never raised; the file is deleted in the
+        ``finally`` regardless, mirroring
         ``KillFileWatcher``'s always-consume robustness.
 
         Args:
@@ -232,7 +237,7 @@ class AckFileWatcher:
         """
         try:
             self._queue.grant(approval_id=path.name, now=now)
-        except (UnknownApprovalError, AckLapsedError):
-            _LOGGER.debug("ack drop-box: no live approval for %r", path.name)
+        except (UnknownApprovalError, AckAlreadyGrantedError, AckLapsedError):
+            _LOGGER.debug("ack drop-box: no approval is waiting for %r", path.name)
         finally:
             path.unlink(missing_ok=True)

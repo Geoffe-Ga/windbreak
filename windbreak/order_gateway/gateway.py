@@ -80,7 +80,7 @@ from windbreak.order_gateway.reduce_only import (
     is_net_short_after_fill,
 )
 from windbreak.order_gateway.state_machine import OrderEvent, OrderState
-from windbreak.order_gateway.sweeper import RestingOrderMeta
+from windbreak.order_gateway.sweeper import RestingOrderMeta, read_quote
 from windbreak.order_gateway.tokens import VerifyResult, verify_and_consume
 from windbreak.shutdown import StopEvent
 from windbreak.tokens.verify import InMemorySingleUseRegistry
@@ -97,7 +97,11 @@ if TYPE_CHECKING:
         LedgerReaderProtocol,
         ReconciliationSourceProtocol,
     )
-    from windbreak.order_gateway.sweeper import Sweeper, SweepOutcome
+    from windbreak.order_gateway.sweeper import (
+        Sweeper,
+        SweepOutcome,
+        SweepPriceSource,
+    )
     from windbreak.order_gateway.wal import WalRecord, WriteAheadLogProtocol
     from windbreak.riskkernel.checks import OrderIntent
     from windbreak.tokens.verify import SignedApprovalToken, SingleUseRegistry
@@ -437,6 +441,7 @@ class OrderGateway:
         "_ledger_reader",
         "_ledger_writer",
         "_position_source",
+        "_price_source",
         "_reconciliation_source",
         "_registry",
         "_resting_meta",
@@ -461,6 +466,7 @@ class OrderGateway:
         wal: WriteAheadLogProtocol | None = None,
         ledger_reader: LedgerReaderProtocol | None = None,
         reconciliation_source: ReconciliationSourceProtocol | None = None,
+        price_source: SweepPriceSource | None = None,
     ) -> None:
         """Initialize the Gateway.
 
@@ -491,6 +497,10 @@ class OrderGateway:
             reconciliation_source: The seam the venue's live open orders/fills
                 are read through on :meth:`recover` and by the Reconciler.
                 ``None`` (the default) leaves nothing to reconcile against.
+            price_source: The seam the market's price is read through when an
+                order comes to rest, so the Sweeper can tell how far it has
+                moved since. ``None`` (the default) measures from the order's
+                own limit instead.
 
         When *any* of ``wal``/``ledger_reader``/``reconciliation_source`` is
         wired, the Gateway starts with ``accepting_approvals`` ``False`` and
@@ -513,6 +523,7 @@ class OrderGateway:
         self._wal = wal
         self._ledger_reader = ledger_reader
         self._reconciliation_source = reconciliation_source
+        self._price_source = price_source
         self._acks: dict[str, SubmissionAck] = {}
         self._tracked: dict[str, TrackedOrder] = {}
         self._resting_meta: dict[str, RestingOrderMeta] = {}
@@ -1041,8 +1052,36 @@ class OrderGateway:
         )
         self._resting_meta[ack.order_id] = RestingOrderMeta(
             created_epoch_s=self._clock(),
-            baseline_price_pips=intent.price.value,
+            baseline_price_pips=self._baseline_pips(intent),
         )
+
+    def _baseline_pips(self, intent: OrderIntent) -> int | None:
+        """Return where an order's market is as it comes to rest.
+
+        The order is already at the venue, so a price that can't be read must
+        not get in the way of keeping track of it.
+
+        Args:
+            intent: The intent the order came from.
+
+        Returns:
+            The best bid on the order's side, in its own prices, in pips, or
+            ``None`` when there is none or it can't be read. Without a price
+            source, the order's own limit.
+        """
+        if self._price_source is None:
+            return intent.price.value
+        try:
+            quote = read_quote(self._price_source, intent.market_ticker)
+        except Exception as exc:
+            _LOGGER.warning(
+                "no price to measure a move from for a waiting order: %s",
+                exc,
+                extra={"component": _COMPONENT},
+            )
+            return None
+        side = _outcome_to_side(intent.outcome)
+        return None if quote is None else quote.best_bids.get(side)
 
     def recover(self) -> RecoveryReport:
         """Reconcile the durable ledger/WAL against the venue, then open the gate.
@@ -1120,10 +1159,11 @@ class OrderGateway:
             The number of distinct acked orders rehydrated.
         """
         open_ids = frozenset(order.id for order in open_orders)
-        intents: dict[str, OrderIntent] = {}
-        for rec in wal_records:
-            if rec.kind == "intent" and rec.intent is not None:
-                intents[rec.client_order_id] = rec.intent
+        intents = {
+            rec.client_order_id: rec.intent
+            for rec in wal_records
+            if rec.intent is not None
+        }
         ledger_states = fold_ledger_states(records)
         reconciled = 0
         for rec in wal_records:
@@ -1189,7 +1229,7 @@ class OrderGateway:
         )
         self._resting_meta[order_id] = RestingOrderMeta(
             created_epoch_s=self._clock(),
-            baseline_price_pips=intent.price.value,
+            baseline_price_pips=self._baseline_pips(intent),
         )
         if is_closing_action(intent.action):
             self._inflight_closing[intent.market_ticker] = ContractCentis(

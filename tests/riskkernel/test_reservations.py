@@ -544,4 +544,3 @@ def test_approval_pipeline_admits_exactly_k_of_n_under_headroom_contention() -> 
         for outcome in vetoed
     )
     assert ledger.total_reserved() == MoneyMicros(headroom_micros)
-    assert ledger.total_reserved() <= MoneyMicros(headroom_micros)

@@ -258,13 +258,17 @@ class ModeStateMachine:
         Args:
             mode_ceiling: The highest ladder rung the runtime may ever promote
                 to. Must be one of the four promotable ladder modes.
-            mode: The starting mode. Defaults to ``RESEARCH``.
+            mode: The starting mode. Defaults to ``RESEARCH``. A ladder mode
+                can't start above the ceiling. A safety mode can start under any
+                ceiling, because a recorded kill has to load again.
 
         Raises:
             ValueError: If ``mode_ceiling`` is a safety mode rather than one of
                 the four promotable ladder modes -- the ceiling only bounds the
                 ladder, so a safety ceiling is meaningless and would otherwise
                 surface as a raw ``KeyError`` on the first promotion.
+            ModeCeilingExceededError: If ``mode`` is a ladder mode above
+                ``mode_ceiling`` (issue #541).
         """
         if mode_ceiling not in _LADDER_RANK:
             raise ValueError(
@@ -272,6 +276,10 @@ class ModeStateMachine:
                 f"{mode_ceiling.name}"
             )
         self._mode_ceiling = mode_ceiling
+        if self._exceeds_ceiling(mode):
+            raise ModeCeilingExceededError(
+                f"starting mode {mode.name} exceeds ceiling {mode_ceiling.name}"
+            )
         self._mode = mode
 
     @property
@@ -285,13 +293,13 @@ class ModeStateMachine:
         return self._mode_ceiling
 
     def _exceeds_ceiling(self, target: Mode) -> bool:
-        """Return whether promoting to ``target`` would exceed the ceiling.
+        """Return whether ``target`` is above the ceiling.
 
         Off-ladder (safety) targets are never ceiling-bounded, since the
         ceiling only caps the promotable ladder.
 
         Args:
-            target: The requested target mode.
+            target: The mode to start in or move to.
 
         Returns:
             True if ``target`` is a ladder mode ranked above the ceiling.

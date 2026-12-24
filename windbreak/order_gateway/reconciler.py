@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING
 
 from windbreak.ledger.events import ReconciliationHalted, ReconciliationHealed
 from windbreak.order_gateway.ledger_writer import apply_and_ledger
-from windbreak.order_gateway.recovery import fold_ledger_states, matched_fill_centis
+from windbreak.order_gateway.recovery import FillTotals, fold_ledger_states
 from windbreak.order_gateway.state_machine import OrderEvent, OrderState
 
 if TYPE_CHECKING:
@@ -158,7 +158,7 @@ class Reconciler:
             The :class:`ReconcileOutcome` for this cycle.
         """
         open_orders = self._source.get_open_orders()
-        fills = self._source.get_fills(_EPOCH)
+        fills = FillTotals(self._source.get_fills(_EPOCH))
         tracked = self._gateway.tracked_orders()
         tracked_ids = frozenset(order.order_id for order in tracked)
         foreign = self._first_foreign(open_orders, tracked_ids)
@@ -177,11 +177,7 @@ class Reconciler:
                 self._heal(order, states, OrderEvent.EXPIRE)
                 healed += 1
                 continue
-            new_centis = (
-                matched_fill_centis(fills, order.ticker, order.side, order.price_pips)
-                - order.filled_centis
-            )
-            if new_centis <= 0:
+            if fills.new_for(order) <= 0:
                 return self._halt(
                     "vanished_order_no_fill",
                     order.ticker,

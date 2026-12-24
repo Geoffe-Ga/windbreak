@@ -54,6 +54,9 @@ _PROMOTION_STEPS: tuple[tuple[Mode, Mode], ...] = (
     (Mode.LIVE_MICRO, Mode.LIVE),
 )
 
+#: The four rungs a ceiling caps, lowest first.
+_LADDER: tuple[Mode, ...] = (Mode.RESEARCH, Mode.PAPER, Mode.LIVE_MICRO, Mode.LIVE)
+
 #: The three "safety" targets reachable from any non-KILLED mode.
 _TERMINAL_TARGETS: tuple[Mode, ...] = (Mode.PAUSED, Mode.HALT, Mode.KILLED)
 
@@ -194,6 +197,33 @@ def test_constructing_with_each_ladder_mode_ceiling_is_accepted(
     assert machine.mode == Mode.RESEARCH
 
 
+def test_a_machine_starts_only_where_its_ceiling_allows() -> None:
+    """A ladder mode starts at or below the ceiling, and never above (#541)."""
+    started = set()
+    for ceiling, mode in itertools.product(_LADDER, _LADDER):
+        try:
+            machine = ModeStateMachine(mode_ceiling=ceiling, mode=mode)
+        except ModeCeilingExceededError:
+            continue
+        assert machine.mode is mode
+        started.add((ceiling, mode))
+
+    assert started == set(itertools.combinations_with_replacement(_LADDER[::-1], 2))
+
+
+def test_a_start_above_the_ceiling_names_both() -> None:
+    """The refusal says which mode and which ceiling."""
+    with pytest.raises(ModeCeilingExceededError, match=r"PAPER.*RESEARCH"):
+        ModeStateMachine(mode_ceiling=Mode.RESEARCH, mode=Mode.PAPER)
+
+
+@pytest.mark.parametrize("ceiling", _LADDER)
+@pytest.mark.parametrize("mode", [Mode.PAUSED, Mode.HALT, Mode.KILLED])
+def test_a_safety_mode_can_start_under_any_ceiling(ceiling: Mode, mode: Mode) -> None:
+    """Reloading a recorded kill must never be refused."""
+    assert ModeStateMachine(mode_ceiling=ceiling, mode=mode).mode is mode
+
+
 @pytest.mark.parametrize("safety_target", [Mode.PAUSED, Mode.HALT, Mode.KILLED])
 def test_ceiling_never_blocks_a_move_to_a_safety_mode(safety_target: Mode) -> None:
     """A low `mode_ceiling` (PAPER) never blocks PAUSED/HALT/KILLED -- those
@@ -208,10 +238,8 @@ def test_ceiling_never_blocks_a_move_to_a_safety_mode(safety_target: Mode) -> No
 
 @pytest.mark.parametrize("demoted_from", [Mode.LIVE, Mode.LIVE_MICRO, Mode.PAPER])
 def test_ceiling_never_blocks_demotion_to_paused(demoted_from: Mode) -> None:
-    """A ceiling bounding the ladder does not block demoting *to* PAUSED from
-    a mode that itself sits above the ceiling (demotions are not "upward").
-    """
-    machine = ModeStateMachine(mode_ceiling=Mode.RESEARCH, mode=demoted_from)
+    """A machine at its ceiling can still pause (demotions are not "upward")."""
+    machine = ModeStateMachine(mode_ceiling=demoted_from, mode=demoted_from)
 
     machine.transition(Mode.PAUSED)
 

@@ -26,6 +26,7 @@ This module pins:
 from __future__ import annotations
 
 import dataclasses
+import json
 from typing import TYPE_CHECKING
 
 import pytest
@@ -44,7 +45,7 @@ from windbreak.numeric.types import (
     PricePips,
     ProbabilityPpm,
 )
-from windbreak.order_gateway.client_order_id import client_order_id
+from windbreak.order_gateway.client_order_id import client_order_id, intent_fields
 from windbreak.order_gateway.gateway import (
     OrderGateway,
     PaperSubmitter,
@@ -56,10 +57,13 @@ from windbreak.order_gateway.ledger_writer import (
     OrderTransitionLedgered,
 )
 from windbreak.order_gateway.state_machine import OrderState
+from windbreak.order_gateway.wal import WriteAheadLog
 from windbreak.riskkernel.checks import OrderIntent
 from windbreak.tokens.verify import InMemorySingleUseRegistry
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from windbreak.connector.paper import PaperExchange
     from windbreak.tokens.verify import SignedApprovalToken
 
@@ -370,3 +374,17 @@ def test_process_intent_distinct_intent_is_a_real_second_submission(
     assert result_a.ack.order_id == "paper-order-1"
     assert result_b.ack.order_id == "paper-order-2"
     assert len(paper_exchange.get_open_orders()) == 2
+
+
+def test_the_journal_holds_exactly_the_fields_the_id_is_made_from(
+    tmp_path: Path,
+) -> None:
+    """A restart works out the id again from the journal, so they must match."""
+    intent = make_intent()
+    path = tmp_path / "wal.jsonl"
+
+    WriteAheadLog(path).append_intent(intent, client_order_id(intent))
+
+    assert json.loads(path.read_text(encoding="utf-8"))["intent"] == (
+        intent_fields(intent)
+    )

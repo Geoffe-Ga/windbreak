@@ -161,6 +161,7 @@ from windbreak.order_gateway.cancel_all import VenueCancelAllSink
 from windbreak.order_gateway.gateway import OrderGateway, PaperSubmitter
 from windbreak.order_gateway.ledger_writer import SqliteGatewayLedgerWriter
 from windbreak.order_gateway.reconciler import Reconciler
+from windbreak.order_gateway.sweeper import Sweeper, SweepPolicy
 from windbreak.order_gateway.wal import WriteAheadLog
 from windbreak.reports.weekly import maybe_write_weekly
 from windbreak.riskkernel.context import (
@@ -385,6 +386,10 @@ _SLIPPAGE_MODEL_ID = "paper"
 #: The single ephemeral signing-key length (bytes) the kernel and gateway share
 #: per process (SPEC S10.6 symmetric approval tokens).
 _SIGNING_KEY_BYTES = 32
+
+#: The modes a kill leaves the kernel in. It cancelled every waiting order on the
+#: way, and lifting it needs a restart.
+_CANCELLED_BY_KILL = frozenset({Mode.KILLED, Mode.PAUSED})
 
 #: The bounded maximum number of ``Reconciler.run_once`` cycles a tick runs to
 #: fixpoint after routing a filled order -- never an unbounded loop.
@@ -2883,7 +2888,9 @@ def _build_approval(
 ) -> tuple[KernelApproval, RiskKernel, ReservationLedger]:
     """Wire the real kernel + approval pipeline into a `KernelApproval` seam.
 
-    The kernel tracks PAPER mode (so its ledgered evaluation stamps PAPER) and
+    The kernel starts in PAPER whatever the ceiling, because paper is all this
+    loop trades: under a ``research`` ceiling the mode machine refuses to be
+    built (issue #541). Its ledgered evaluation stamps PAPER, and it
     shares the one ephemeral signing key with the gateway. The same hash-chained
     ``store`` is wired as the kernel's ``gate_plan_store`` (issue #185), so a
     PAPER -> LIVE_MICRO promotion reads its three thresholds from the
@@ -2984,6 +2991,7 @@ def _build_gateway(
         ledger_reader=store,
         reconciliation_source=exchange,
         status_source=exchange,
+        price_source=exchange,
     )
     gateway.recover()
     return gateway
@@ -3328,6 +3336,21 @@ def build_paper_deps(
         reconciliation_source=exchange,
         ledger_writer=SqliteGatewayLedgerWriter(store),
         settled_order_ids=lambda: _settled_order_ids(exchange),
+    )
+    gateway.attach_sweeper(
+        Sweeper(
+            gateway,
+            canceller=exchange,
+            price_source=exchange,
+            reconciliation_source=exchange,
+            ledger_reader=store,
+            ledger_writer=SqliteGatewayLedgerWriter(store),
+            policy=SweepPolicy(
+                ttl_seconds=config.risk.resting_order_ttl_seconds,
+                move_ticks=config.risk.cancel_on_move_ticks,
+            ),
+            clock=resolved_clock,
+        )
     )
     return PaperTickDeps(
         config=config,
@@ -4591,6 +4614,28 @@ def _account_stage(deps: PaperTickDeps) -> None:
     deps.exchange.catch_up()
 
 
+def _sweep_stage(deps: PaperTickDeps) -> None:
+    """Cancel every waiting order that is past its limits (issue #741).
+
+    An order is past them when it has waited too long, or when its market has
+    moved too far since it was placed (``risk.resting_order_ttl_seconds`` and
+    ``risk.cancel_on_move_ticks``). Runs before the screen and before the books
+    are checked, so the money it held back can be bet again on this same tick.
+
+    Orders that filled, or went with a settled market, are settled up first, so
+    that only the ones still waiting are looked at. After a kill there are none:
+    the kill switch has already cancelled them all.
+
+    Args:
+        deps: The tick's dependency bundle.
+    """
+    if deps.kernel.mode in _CANCELLED_BY_KILL or not deps.gateway.tracked_orders():
+        return
+    _reconcile_to_fixpoint(deps)
+    if not deps.gateway.halted:
+        deps.gateway.sweep()
+
+
 def _pocket_stage(deps: PaperTickDeps) -> None:
     """Stop the bot when the pocket has lost its share (issue #666).
 
@@ -5189,6 +5234,10 @@ def run_single_tick(
     "start of day" mean "a moment ago", which is not the figure
     ``daily_loss_limit`` is defined against.
 
+    Before the screen, any order that has waited past its limits is cancelled
+    (:func:`_sweep_stage`, issue #741), so the verification cycle that follows
+    books the cancellation before it compares the account with the books.
+
     A cycle that grades a ``BREACH`` stops the kernel instead (issues #32 and
     #673); the tick still completes and still ledgers its heartbeat, equity sample, and
     positions snapshot, but it walks no candidates from that tick onward.
@@ -5302,6 +5351,7 @@ def run_single_tick(
     _kill_stage(deps)
     collected = _collect_stage(deps)
     _account_stage(deps)
+    _sweep_stage(deps)
     candidates = _screen_stage(deps)
     heartbeat_epoch_s = _heartbeat_stage(deps, now_epoch_s)
     _verification_stage(deps)

@@ -64,7 +64,7 @@ from windbreak.numeric.types import (
     PricePips,
     ProbabilityPpm,
 )
-from windbreak.order_gateway.client_order_id import client_order_id
+from windbreak.order_gateway.client_order_id import client_order_id, intent_fields
 from windbreak.riskkernel.checks import OrderIntent
 
 if TYPE_CHECKING:
@@ -84,7 +84,8 @@ _INTENT_RECORD_FIELDS = frozenset({"kind", "client_order_id", "intent"})
 _ACK_RECORD_FIELDS = frozenset({"kind", "client_order_id", "order_id", "filled"})
 
 #: The exact nine fields an intent record's payload carries (SPEC S6.1) -- what
-#: :func:`_intent_to_payload` writes, and what ``client_order_id`` hashes.
+#: :func:`~windbreak.order_gateway.client_order_id.intent_fields` gives, which is
+#: also what ``client_order_id`` hashes.
 _INTENT_PAYLOAD_FIELDS = frozenset(
     {
         "intent_id",
@@ -196,7 +197,7 @@ class WriteAheadLog:
             {
                 "kind": _KIND_INTENT,
                 "client_order_id": client_order_id_,
-                "intent": _intent_to_payload(intent),
+                "intent": intent_fields(intent),
             }
         )
 
@@ -422,29 +423,6 @@ def _require_fields(
             f"write-ahead log corrupt: {where} carries fields {sorted(obj)} "
             f"(expected {sorted(expected)})"
         )
-
-
-def _intent_to_payload(intent: OrderIntent) -> dict[str, object]:
-    """Project an ``OrderIntent`` into its JSON-safe, float-free journal payload.
-
-    Args:
-        intent: The order intent to serialize.
-
-    Returns:
-        The nine intent fields, with every scaled-int money-path field rendered
-        as its bare ``.value`` integer (SPEC S6.1).
-    """
-    return {
-        "intent_id": intent.intent_id,
-        "market_ticker": intent.market_ticker,
-        "outcome": intent.outcome,
-        "action": intent.action,
-        "price": intent.price.value,
-        "size": intent.size.value,
-        "max_notional": intent.max_notional.value,
-        "implied_probability": intent.implied_probability.value,
-        "idempotency_key": intent.idempotency_key,
-    }
 
 
 def _intent_from_payload(payload: dict[str, object]) -> OrderIntent:

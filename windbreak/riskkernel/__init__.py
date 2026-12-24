@@ -62,6 +62,7 @@ from windbreak.riskkernel.governance import (
 )
 from windbreak.riskkernel.human_ack import (
     DEFAULT_HUMAN_ACK_TTL_SECONDS,
+    AckAlreadyGrantedError,
     AckLapsedError,
     DuplicateAckRequestError,
     HumanAckQueue,
@@ -131,6 +132,7 @@ __all__ = [
     "SIGNIFICANCE_OVERRIDE_ACK_PHRASE",
     "TRIGGER_ACTIONS",
     "AccountState",
+    "AckAlreadyGrantedError",
     "AckLapsedError",
     "ApprovalOutcome",
     "ApprovalPipeline",
