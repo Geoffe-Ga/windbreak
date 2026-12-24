@@ -53,6 +53,7 @@ from windbreak.connector.kalshi.normalize import (
     normalize_exchange_status,
     normalize_market,
     normalize_order_book,
+    nothing_stated,
     payload_hash,
 )
 from windbreak.connector.kalshi.results import normalize_result
@@ -332,6 +333,7 @@ class KalshiConnector:
         clock: Callable[[], datetime] = _utc_now,
         gate_ttl: timedelta = DEFAULT_GATE_TTL,
         status_ttl: timedelta = DEFAULT_STATUS_TTL,
+        may_trade: Callable[[str], bool] = nothing_stated,
     ) -> None:
         """Initialize the connector.
 
@@ -345,12 +347,15 @@ class KalshiConnector:
                 :data:`DEFAULT_GATE_TTL`.
             status_ttl: How long an "open" exchange status is trusted before it
                 is read again. Defaults to :data:`DEFAULT_STATUS_TTL`.
+            may_trade: Says whether the owner has stated they may trade a
+                category. By default none is.
         """
         self._client = client
         self._ledger_writer = ledger_writer
         self._clock = clock
         self._gate_ttl = gate_ttl
         self._status_ttl = status_ttl
+        self._may_trade = may_trade
         self._open_as_of: datetime | None = None
         self._gate_index: _GateIndex | None = None
         self._named_gates: dict[str, _GateIndex] = {}
@@ -537,12 +542,26 @@ class KalshiConnector:
                 self._record_refusal(raw, reason)
                 continue
             try:
-                market = normalize_market(raw, events.get(raw["event_ticker"]))
+                market = self._normalize(raw, events.get(raw["event_ticker"]))
             except _MALFORMED_MARKET_ERRORS as exc:
                 self._record_malformed(raw, exc)
                 continue
             normalized.append(market)
         return tuple(normalized)
+
+    def _normalize(
+        self, raw: Mapping[str, Any], event: Mapping[str, Any] | None
+    ) -> NormalizedMarket:
+        """Normalize one market, applying the owner's statement.
+
+        Args:
+            raw: The raw market payload.
+            event: Its raw parent event, or None.
+
+        Returns:
+            The normalized market.
+        """
+        return normalize_market(raw, event, may_trade=self._may_trade)
 
     def _record_refusal(self, raw: Mapping[str, Any], reason: str) -> None:
         """Ledger one ``PRODUCT_REFUSED`` event for a refused market.
@@ -679,7 +698,7 @@ class KalshiConnector:
         self._ensure_operational()
         raw = self._gated_raw_market(ticker)
         try:
-            return normalize_market(raw, self._raw_event(raw["event_ticker"]))
+            return self._normalize(raw, self._raw_event(raw["event_ticker"]))
         except _MALFORMED_MARKET_ERRORS as exc:
             self._record_malformed(raw, exc)
             raise UnknownMarketError(ticker) from exc

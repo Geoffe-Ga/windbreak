@@ -241,6 +241,30 @@ windbreak run \
   verification view all hold the *same* live-book session object, so the loop
   can never reason about one venue and fill against another.
 
+### Saying which markets you may trade (issue #667)
+
+Kalshi doesn't say who may trade a market, so you do, once. Until then the loop
+still forecasts on live markets and refuses every bet:
+
+```yaml
+exchange:
+  trading_permission:
+    categories: [Economics, Climate and Weather]
+    stated_by: owner
+    stated_at: "2027-01-01T09:00:00-08:00"
+```
+
+- **It is your statement, not legal advice.** The program can't tell whether you
+  may trade where you live. Ask a professional if you aren't sure.
+- **Use Kalshi's own category names.** Capitals and outer spaces don't matter.
+  A category you leave out is refused, and the ledger's `IntentVetoed` row says
+  `the owner hasn't stated they may trade this market's category`.
+- **Who and when are required.** With either missing, the loop won't start.
+  Both go on the ledger with the rest of the settings and can't be removed, so a
+  label like `owner` is enough.
+- **At startup** the log says what you've stated, or warns that nothing is.
+- **Sports stay blocked** by the `screener` settings either way.
+
 ### Running against live forecast providers (issue #344)
 
 By default the loop's forecast vote stage replays a **recorded LLM cassette**:
@@ -1146,11 +1170,9 @@ verb removes, reached one command later.
   the process (see "What one PAPER tick actually does"), and a halted loop
   researches nothing from that tick onward (issue #526). Watch
   `TickOutcome.kernel_halted` and the `ModeHeartbeat` mode.
-- On a **live Kalshi** path the jurisdiction check vetoes for an additional
-  reason: Kalshi publishes no eligibility signal, so `normalize_market` stamps
-  every market `jurisdiction_status="unknown"`, which fails closed by design
-  (SPEC §20 Q3, unresolved). Only a market carrying real eligibility metadata --
-  as the paper fixture books do -- can clear that check.
+- On a **live Kalshi** path the jurisdiction check vetoes every market whose
+  category you haven't stated you may trade -- see "Saying which markets you may
+  trade".
 - `windbreak kill` stops the PAPER loop and `windbreak rearm` releases the kill
   (issue #441), provided `--state-dir` is the directory `config.ops.state_dir`
   names. **A re-arm does not resume trading**: it exits `KILLED` into `PAUSED`,
@@ -1255,10 +1277,8 @@ correlation:
 
 ```bash
 # From the repository root: `corpus_dir` is resolved against the working
-# directory. The M6 track-record artifact has to be in --report-dir first, or
-# every provider is unproven and no forecast is live-eligible.
+# directory.
 mkdir -p /tmp/wb-demo/report
-cp tests/fixtures/evaluation/provider-track-records.json /tmp/wb-demo/report/
 
 python -m windbreak run --process pipeline --max-beats 2 \
   --heartbeat-interval 0 \
@@ -1581,6 +1601,11 @@ end-to-end; today the battery is a standalone, operator-run detector, not (yet)
 an in-loop gate.
 
 ### Prove a provider before it can back a live order (issue #305)
+
+**This gate is parked (issue #667).** It kept the paper loop from ever placing a
+bet until each AI provider had 150 settled forecasts of its own. To switch it back
+on, set `forecast.provider_gate.enabled: true`. The rest of this section describes
+it switched on.
 
 Unlike the canary gate above, the *per-provider track-record* gate **is** wired
 into the PAPER tick: `build_paper_deps` builds one `ProviderTrackRecordGate`
