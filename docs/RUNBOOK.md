@@ -557,10 +557,35 @@ money has that much less room.
 - The war chest is kept on the ledger as `WarChestAccounted` rows, so a restart
   repeats nothing.
 
+#### What the bot may bet with (issue #666)
+
+The bot can use what's in the pocket: the money moved in, up to
+`savings.pretend_pocket_micros`, and whatever betting made of it. Money past the
+limit, such as an account opened with more, is kept back on every beat, and
+`floor_micros` on each `EquitySampled` row says how much.
+
+`capital.floor_micros` ships at `0`. Raise it to keep back more than that. It
+can't be used to keep back less.
+
+#### When the pocket has lost too much (issue #666)
+
+Once the pocket has lost `risk.max_drawdown_pct_ppm` of the money moved into it,
+the bot stops. SPEC §1.3 has the rule. Winnings don't move the line, so losing
+those again doesn't stop it. Each open bet counts at what it cost until it ends.
+
+The stop is the off switch, engaged with trigger `POCKET_STOP`. You get one
+alert, open bets are kept, no forecasts are bought, and restarting the program
+doesn't lift it.
+
+To carry on, type the phrase and restart, as in "Re-arming, and why it needs a
+restart" below. From then on losses are counted from what was left, plus
+anything moved in since, and a `PocketRestarted` row records both. So a pocket
+restarted at $90 stops again at $45. The lost money isn't put back.
+
 #### Money coming and going (issue #663)
 
 Deposits, transfers out and interest are booked as `CashMovementAccounted`, and
-the run carries on. They are never a gain or a loss: both loss limits compare
+the run carries on. They are never a gain or a loss: the daily loss limit compares
 equity less the money paid in, which each `EquitySampled` row now carries as
 `paid_in_micros`. A row from before this change has no such field and reads as
 nothing paid in.

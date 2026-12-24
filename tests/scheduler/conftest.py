@@ -30,6 +30,7 @@ from windbreak.riskkernel.reservations import ApprovalPipeline, ReservationLedge
 from windbreak.riskkernel.signing import SigningKeyHandle
 from windbreak.riskkernel.tokens import TokenIssuer
 from windbreak.scheduler.exposure import ExposureProjection, project_exposure
+from windbreak.scheduler.pocket import Pocket
 from windbreak.selector.correlation import BUCKET_WEATHER
 
 if TYPE_CHECKING:
@@ -142,6 +143,19 @@ def proven_untraded_day() -> MoneyMicros:
         `MoneyMicros(0)` -- an untraded day, provably.
     """
     return MoneyMicros(0)
+
+
+def untouched_pocket(micros: int) -> Pocket:
+    """Return a pocket that has won and lost nothing.
+
+    Args:
+        micros: The money moved into it.
+
+    Returns:
+        A pocket still worth exactly that.
+    """
+    held = MoneyMicros(micros)
+    return Pocket(moved_in=held, base=held, value=held)
 
 
 def proven_idle_hour() -> int:

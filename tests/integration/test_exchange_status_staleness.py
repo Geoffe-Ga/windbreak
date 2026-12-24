@@ -360,13 +360,12 @@ def _run_two_beats(deps: PaperTickDeps) -> int:
 
     Beat 1 is deliberately present. It vetoes on
     :data:`~tests.scheduler.test_paper_intent_barriers.FRESH_LEDGER_VETO_REASONS`
-    -- a fresh ledger carries no ``EquitySampled`` row, so neither the daily
-    loss limit nor the trailing drawdown limit (issue #514) has a baseline to
-    measure against, and both refuse for want of evidence -- and it ledgers the
-    sample beat 2 measures against. Without it every beat-2 reason list below
-    would carry those transients too and the sweep would be reading three
-    effects at once. The list is imported rather than restated, so a further
-    fail-closed check joining that pair moves this harness with it.
+    -- a fresh ledger carries no ``EquitySampled`` row, so the daily loss limit
+    has no baseline to measure against and refuses for want of evidence -- and
+    it ledgers the sample beat 2 measures against. Without it every beat-2
+    reason list below would carry that transient too and the sweep would be
+    reading two effects at once. The list is imported rather than restated, so a
+    further fail-closed check moves this harness with it.
 
     Args:
         deps: The wired dependencies.

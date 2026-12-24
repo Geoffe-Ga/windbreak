@@ -274,7 +274,8 @@ DEEP_QUANTITY_CENTIS = 100_000
 #: The shipped fixture's own resting size, far below that floor.
 THIN_QUANTITY_CENTIS = 300
 
-#: An opening balance, in micros, well above `CapitalConfig().floor_micros`.
+#: An opening balance, in micros, far above the pocket's limit, so sizes come
+#: from the pocket and not from this.
 FUNDED_CASH_MICROS = 10_000_000_000
 
 #: A per-UTC-day research ceiling, in micros, for the cap tests. Small enough
@@ -320,27 +321,19 @@ ALL_ENTRY_CONDITIONS_PASSING = [
 #: test compares the *whole* rendered sequence rather than a leading slice --
 #: a slice would silently drop a thirteenth condition appended later.
 SIZING_REASON = (
-    "sizing: raw_centis=568800 g_ppm=1000000 "
-    "binding_cap=participation final_centis=25000"
+    "sizing: raw_centis=12640 g_ppm=1000000 binding_cap=none final_centis=12600"
 )
 
 #: The order size, in contract-centis, the sizing line above settles on and the
 #: paper venue fills on the beat after the intent is approved.
-SIZED_FILL_CENTIS = 25000
+SIZED_FILL_CENTIS = 12600
 
 #: The kernel's veto reason on the first beat of a fresh ledger.
 DAILY_LOSS_VETO_REASON = "daily loss limit reached"
 
-#: The second one, added by issue #514. A fresh ledger carries no
-#: `EquitySampled` row at all, so the trailing drawdown limit has neither a
-#: high-water mark nor a current reading and refuses for want of evidence --
-#: the same unknown-baseline shape as the loss limit beside it, and it lifts on
-#: the very next beat.
-DRAWDOWN_VETO_REASON = "trailing drawdown limit reached"
-
-#: Both fail-closed vetoes the first beat of a fresh ledger carries, in the
-#: order `DEFAULT_CHECKS` evaluates them.
-FRESH_LEDGER_VETO_REASONS = [DAILY_LOSS_VETO_REASON, DRAWDOWN_VETO_REASON]
+#: Every fail-closed veto the first beat of a fresh ledger carries, in the order
+#: `DEFAULT_CHECKS` evaluates them.
+FRESH_LEDGER_VETO_REASONS = [DAILY_LOSS_VETO_REASON]
 
 
 class _FindingResearchTransport:
@@ -1245,15 +1238,6 @@ def test_the_intent_is_vetoed_on_beat_one_and_fills_on_beat_two(
     it is a guard whose threshold equals its own measured value and therefore
     fires unconditionally on a fresh ledger, so it is pinned rather than left
     as prose: the first beat of every new UTC day can never place an order.
-
-    Since issue #514 the trailing drawdown limit joins it on beat 1, and only
-    on beat 1: a ledger with no equity sample has no high-water mark *and* no
-    current reading, so that check refuses on ``0 >= 0`` for the same want of
-    evidence. It is not the day boundary that lifts it -- the mark is all-time
-    -- but the first sample, which is why it is absent from beat 2 below while
-    the loss limit's own veto is too. Before that issue the check could not
-    veto at any drawdown for any solvent account, so its silence here was not
-    evidence of a healthy account.
 
     Beat 2 then runs against the equity the first beat sampled, the same intent
     is approved, and the paper venue fills it. Pinning both beats is what keeps

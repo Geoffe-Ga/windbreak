@@ -695,7 +695,8 @@ exchange:
   trading_permission: {categories: [], stated_by: "", stated_at: ""}  # what the owner says they may trade
 
 capital:
-  floor_micros: 1000000000               # $1,000. Raise freely; lowering: 48h cool-off
+  floor_micros: 0                        # money outside the pocket is always kept back (§1.3);
+                                         # raise this to keep more. Lowering: 48h cool-off
   floor_ratchet_ppm_of_new_profits: 500000   # lock 50% of new high-water profits
   profit_sweep_threshold_micros: 250000000   # advise withdrawal beyond +$250 over HWM
   max_deploy_pct_above_floor_ppm: 500000
@@ -720,7 +721,7 @@ risk:
   max_pos_event_pct_ppm: 40000
   max_pos_bucket_pct_ppm: 100000
   daily_loss_limit_pct_ppm: 20000
-  max_drawdown_pct_ppm: 100000
+  max_drawdown_pct_ppm: 500000
   max_orders_per_hour: 20
   max_notional_per_day_micros: 500000000
   quote_ttl_seconds: 10
@@ -797,12 +798,12 @@ The block above is what the code ships today. M9 to M12 move it to these values,
 
 | Setting | Today | Savings plan |
 |---|---|---|
-| Money the bot can't touch (`capital.floor_micros`) | $1,000, fixed | Everything outside the pocket |
+| Money the bot can't touch | Everything outside the pocket, or `capital.floor_micros` if that's more | Everything outside the pocket |
 | Pocket limit (`capital.micro_cap_micros`) | $100 | $0 on paper, then the steps in §1.3 |
 | Pretend pocket limit (`savings.pretend_pocket_micros`) | $200 | $200, so paper practises the first real step |
 | One bet (`risk.max_pos_market_pct_ppm`) | 2% | 5% of the pocket |
 | Related bets (`risk.max_pos_bucket_pct_ppm`) | 10% | 15% of the pocket |
-| Stop for review (`risk.max_drawdown_pct_ppm`) | 10% | 50% of the money moved in |
+| Stop for review (`risk.max_drawdown_pct_ppm`) | 50% of the money moved in | 50% of the money moved in |
 | Weight on the price (`forecast.shrink_to_market_lambda_ppm`) | 67% | Fitted to our own results, once 100 markets have settled and the owner accepts the proposal |
 
 ---

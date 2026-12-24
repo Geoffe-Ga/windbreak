@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any
 
 from windbreak.config.schema import CapitalConfig, RiskConfig, WindbreakConfig
 from windbreak.connector.models import (
+    BalanceSnapshot,
     CashMovement,
     ExchangeStatus,
     OrderBookLevel,
@@ -46,7 +47,6 @@ from windbreak.scheduler.loop import (
     _ORDER_TRANSITION_EVENT_TYPE,
     _REQUEST_SUBMISSION_EVENT,
     _TRAILING_HOUR_SECONDS,
-    EquityCurveCursor,
     _approve_stage,
     orders_last_hour_count,
     read_orders_last_hour,
@@ -263,6 +263,16 @@ class _StubExchange:
         """
         return datetime.fromtimestamp(_NOW_EPOCH_S, tz=UTC)
 
+    @property
+    def balances(self) -> BalanceSnapshot:
+        """Report an account that opened with nothing.
+
+        Returns:
+            Zero balances, so no money is outside the pocket.
+        """
+        zero = MoneyMicros(0)
+        return BalanceSnapshot(zero, zero, datetime.fromtimestamp(0, tz=UTC))
+
     def get_cash_movements(self) -> tuple[CashMovement, ...]:
         """Report no money moved in or out.
 
@@ -270,6 +280,14 @@ class _StubExchange:
             An empty tuple.
         """
         return ()
+
+    def get_balances(self) -> BalanceSnapshot:
+        """Report the money it opened with, untouched.
+
+        Returns:
+            The opening balances.
+        """
+        return self.balances
 
     def get_positions(self) -> tuple[Position, ...]:
         """Report a flat account.
@@ -342,11 +360,6 @@ class _StubDeps:
         approval: The capturing approval seam.
         kernel: The kernel double supplying the verification snapshot.
         clock: The injected epoch-second clock.
-        equity_curve_cursor: The per-process memo the real `PaperTickDeps`
-            carries and `_approve_stage` threads into `read_equity_curve`
-            (issue #516). Nothing in this module measures it -- it is here
-            because the stage genuinely reads it, and a double that omitted it
-            would be a double the production call site cannot run against.
     """
 
     config: WindbreakConfig
@@ -354,7 +367,6 @@ class _StubDeps:
     exchange: _StubExchange
     approval: _CapturingApproval
     kernel: _StubKernel
-    equity_curve_cursor: EquityCurveCursor = field(default_factory=EquityCurveCursor)
 
     def clock(self) -> int:
         """Return the tick's fixed instant.

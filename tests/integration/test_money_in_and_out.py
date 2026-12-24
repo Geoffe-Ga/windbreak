@@ -18,8 +18,8 @@ from windbreak.connector.account_history import ACCOUNT_HISTORY_FILENAME
 from windbreak.numeric import MoneyMicros
 from windbreak.riskkernel.modes import Mode
 from windbreak.scheduler.loop import (
+    _read_pocket,
     net_paid_in_micros,
-    read_equity_curve,
     read_realized_loss_today_micros,
     run_single_tick,
 )
@@ -141,12 +141,12 @@ def test_a_payday_doesn_t_hide_a_loss(tmp_path: Path) -> None:
     lost = 2 * PAYDAY_MICROS - after_payday.equity_micros
     assert lost > 0
 
-    curve = read_equity_curve(deps.store)
+    pocket = _read_pocket(deps)
     loss = read_realized_loss_today_micros(deps.store, now_epoch_s=clock.now)
 
-    assert curve is not None
+    assert pocket is not None
     assert loss is not None
-    assert curve.high_water_mark.value - curve.latest.value == lost
+    assert pocket.base.value - pocket.value.value == lost
     assert loss.value == lost
 
 
