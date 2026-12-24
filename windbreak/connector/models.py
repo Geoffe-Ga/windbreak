@@ -318,6 +318,46 @@ class Fill:
     order_id: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class CashMovement:
+    """Money that reached the account without a trade.
+
+    Attributes:
+        id: The venue's identifier for the movement.
+        kind: What it was.
+        amount: The change in available cash, in micros.
+        ts: When it happened.
+    """
+
+    id: str
+    kind: Literal["deposit"]
+    amount: MoneyMicros
+    ts: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class Settlement:
+    """One market's result, and what it did to the account.
+
+    Attributes:
+        id: The venue's identifier for the settlement.
+        ticker: The market that settled.
+        result: The side that won.
+        payout: The cash it paid, in micros, after any settlement fee. Zero for
+            a bet that lost.
+        closed: The holding it closed, in contract-centis and in the YES frame
+            :attr:`Position.quantity` uses: positive for YES, negative for NO.
+        ts: When it settled.
+    """
+
+    id: str
+    ticker: str
+    result: Literal["yes", "no"]
+    payout: MoneyMicros
+    closed: ContractCentis
+    ts: datetime
+
+
 def _jsonable_field(value: object) -> object:
     """Convert one market field value into a JSON-safe leaf.
 

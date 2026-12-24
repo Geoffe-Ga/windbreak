@@ -99,6 +99,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
+from windbreak.connector.account_history import (
+    AccountHistory,
+    load_account_history,
+)
 from windbreak.connector.fake import (
     _book_from_dict,
     _load_balance_semantics,
@@ -122,16 +126,19 @@ from windbreak.connector.fills import (
 from windbreak.connector.interface import UnknownMarketError
 from windbreak.connector.models import (
     BalanceSnapshot,
+    CashMovement,
     Fill,
     OpenOrder,
     OrderBookLevel,
     Position,
+    Settlement,
 )
 from windbreak.connector.semantics import (
     CancelCollateralRelease,
     OrderCollateralInAvailable,
     OrderCollateralInTotal,
     PartialFillRepresentation,
+    UnsettledProceeds,
 )
 from windbreak.numeric import (
     ContractCentis,
@@ -143,11 +150,12 @@ from windbreak.numeric import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Mapping, Sequence
     from datetime import timedelta
     from enum import Enum
     from typing import Any, Literal
 
+    from windbreak.connector.account_history import RecordedResult
     from windbreak.connector.fees import FeeModel
     from windbreak.connector.live import MarketDataSource
     from windbreak.connector.models import (
@@ -240,6 +248,11 @@ _SEMANTICS_REQUIREMENTS: Final[tuple[_SemanticsRequirement, ...]] = (
         required=CancelCollateralRelease.IMMEDIATE,
         because="cancel_order drops the resting order outright, so the next "
         "get_balances already counts its collateral as free",
+    ),
+    _SemanticsRequirement(
+        field="unsettled_proceeds",
+        required=UnsettledProceeds.INCLUDED_IMMEDIATELY,
+        because="a settled bet's payout is in the very next get_balances",
     ),
 )
 
@@ -671,6 +684,7 @@ class PaperExchange:
         haircut_ppm: int = DEFAULT_FEE_HAIRCUT_PPM,
         max_participation_ppm: int = DEFAULT_MAX_PARTICIPATION_PPM,
         replay_anchor: datetime | None = None,
+        account_history: AccountHistory | None = None,
     ) -> None:
         """Initialize the paper exchange and validate fill-record consistency.
 
@@ -695,6 +709,9 @@ class PaperExchange:
                 recorded book on the anchor, so the recording's internal timing
                 is preserved while its absolute dates become measurable against
                 the run's own clock.
+            account_history: The recorded paydays and market results, or
+                ``None`` for an account that only trades. It moves by the same
+                offset as the books.
 
         Raises:
             ValueError: If ``balance_semantics`` answers any question in
@@ -735,6 +752,12 @@ class PaperExchange:
         self._fills: list[Fill] = []
         self._order_seq = 0
         self._fill_seq = 0
+        recorded = AccountHistory() if account_history is None else account_history
+        self._history = recorded.shifted(offset)
+        self._cash_movements: list[CashMovement] = []
+        self._settlements: list[Settlement] = []
+        self._settled_tickers: set[str] = set()
+        self._settled_fill_ids: set[str] = set()
 
     @classmethod
     def from_fixture_dir(
@@ -777,6 +800,7 @@ class PaperExchange:
             balance_semantics=_load_balance_semantics(directory),
             fee_models=_load_fee_models(directory),
             replay_anchor=replay_anchor,
+            account_history=load_account_history(directory),
             **overrides,
         )
 
@@ -794,8 +818,12 @@ class PaperExchange:
         return steps[index]
 
     def list_markets(self) -> tuple[NormalizedMarket, ...]:
-        """Return every market the session offers."""
-        return tuple(self.markets.values())
+        """Return every market the session offers that hasn't settled."""
+        return tuple(
+            market
+            for ticker, market in self.markets.items()
+            if ticker not in self._settled_tickers
+        )
 
     def get_market(self, ticker: str) -> NormalizedMarket:
         """Return the market for ``ticker`` or raise ``UnknownMarketError``."""
@@ -929,9 +957,12 @@ class PaperExchange:
         return self.balance_semantics
 
     def get_balances(self) -> BalanceSnapshot:
-        """Return the opening balance less what is spent and what is pledged.
+        """Return the account's cash, less what is spent and what is pledged.
 
-        ``total`` is the opening total less every *executed* cash movement: each
+        It starts from the opening balance plus every payday and payout so far
+        (:meth:`_cash_received_micros`).
+
+        ``total`` is that less every *executed* trade: each
         fill's book cost plus the fee schedule's charge on that fill. Buying a
         fully collateralized binary converts cash into contracts, and the
         contracts are reported separately by :meth:`get_positions`. Resting
@@ -972,7 +1003,7 @@ class PaperExchange:
         Returns:
             The current balances, stamped at the observation instant.
         """
-        spent = self._cash_spent_micros()
+        spent = self._cash_spent_micros() - self._cash_received_micros()
         return BalanceSnapshot(
             total=MoneyMicros(self.balances.total.value - spent),
             available=MoneyMicros(
@@ -1001,6 +1032,12 @@ class PaperExchange:
             self._order_cash_micros(fill.ticker, fill.price, fill.quantity)
             for fill in self._fills
         )
+
+    def _cash_received_micros(self) -> int:
+        """Return the cash paydays and settled bets have brought in, in micros."""
+        paid_in = sum(movement.amount.value for movement in self._cash_movements)
+        paid_out = sum(settlement.payout.value for settlement in self._settlements)
+        return paid_in + paid_out
 
     def fill_cash_micros(self, fill: Fill) -> MoneyMicros:
         """Return the cash ``fill`` moved out of the account, in micros.
@@ -1126,9 +1163,9 @@ class PaperExchange:
     def get_positions(self) -> tuple[Position, ...]:
         """Return the holdings this exchange's own fills have accumulated.
 
-        One row per ticker that has filled, ordered by ticker for determinism,
-        in the YES frame (see :func:`_position_row`). A ticker with no fills has
-        no row: the account is genuinely flat there.
+        One row per ticker that has filled and not settled, ordered by ticker
+        for determinism, in the YES frame (see :func:`_position_row`). A ticker
+        with no such fills has no row: the account is genuinely flat there.
 
         Returns:
             The per-ticker positions, in ticker order.
@@ -1140,7 +1177,7 @@ class PaperExchange:
         positions: list[Position] = []
         seen: set[str] = set()
         for (ticker, side), totals in sorted(
-            self._fill_totals().items(), key=lambda item: item[0]
+            self._fill_totals(self._open_fills()).items(), key=lambda item: item[0]
         ):
             if ticker in seen:
                 raise TwoSidedPositionError(ticker)
@@ -1148,8 +1185,19 @@ class PaperExchange:
             positions.append(_position_row(ticker, side, totals))
         return tuple(positions)
 
-    def _fill_totals(self) -> dict[tuple[str, Literal["yes", "no"]], _SideTotals]:
-        """Fold this exchange's fill log into per-``(ticker, side)`` totals.
+    def _open_fills(self) -> tuple[Fill, ...]:
+        """Return the fills no settlement has closed, in emission order."""
+        return tuple(
+            fill for fill in self._fills if fill.id not in self._settled_fill_ids
+        )
+
+    def _fill_totals(
+        self, fills: Iterable[Fill]
+    ) -> dict[tuple[str, Literal["yes", "no"]], _SideTotals]:
+        """Fold fills into per-``(ticker, side)`` totals.
+
+        Args:
+            fills: The fills to fold.
 
         Returns:
             The filled size and notional for every ``(ticker, side)`` slice that
@@ -1157,13 +1205,91 @@ class PaperExchange:
             emitted fill carries a positive quantity, so no entry is ever empty.
         """
         totals: dict[tuple[str, Literal["yes", "no"]], _SideTotals] = {}
-        for fill in self._fills:
+        for fill in fills:
             entry = totals.setdefault((fill.ticker, fill.side), _SideTotals())
             entry.quantity_centis += fill.quantity.value
             entry.notional_micros += money_from_price_and_count(
                 fill.price, fill.quantity, rounding=_MONEY_ROUNDING
             ).value
         return totals
+
+    def catch_up(self) -> None:
+        """Apply every recorded payday and result whose time has come.
+
+        Each is applied once, however often this is called.
+        """
+        now = self._clock()
+        arrived = {movement.id for movement in self._cash_movements}
+        for deposit in self._history.deposits:
+            if deposit.at <= now and deposit.id not in arrived:
+                self._cash_movements.append(
+                    CashMovement(
+                        id=deposit.id,
+                        kind="deposit",
+                        amount=deposit.amount,
+                        ts=deposit.at,
+                    )
+                )
+        for result in self._history.results:
+            if result.at <= now and result.ticker not in self._settled_tickers:
+                self._settle(result)
+
+    def _settle(self, result: RecordedResult) -> None:
+        """Close the holding in a market that settled, and pay the winning side.
+
+        A winning contract pays one dollar, less the venue's worst-case
+        settlement fee. A losing one pays nothing: its cost left the account
+        when it was bought. A market nobody bet on settles without a report.
+
+        Args:
+            result: The market and how it settled.
+        """
+        self._settled_tickers.add(result.ticker)
+        closing = [f for f in self._open_fills() if f.ticker == result.ticker]
+        if not closing:
+            return
+        held = {"yes": 0, "no": 0}
+        for fill in closing:
+            held[fill.side] += fill.quantity.value
+        self._settled_fill_ids.update(fill.id for fill in closing)
+        self._settlements.append(
+            Settlement(
+                id=f"paper-settlement-{result.ticker}",
+                ticker=result.ticker,
+                result=result.result,
+                payout=self._payout_micros(result.ticker, held[result.result]),
+                closed=ContractCentis(held["yes"] - held["no"]),
+                ts=result.at,
+            )
+        )
+
+    def _payout_micros(self, ticker: str, won_centis: int) -> MoneyMicros:
+        """Return what ``won_centis`` winning contracts pay, after the fee.
+
+        Args:
+            ticker: The market that settled (selects the fee schedule).
+            won_centis: The winning side's size, in contract-centis.
+
+        Returns:
+            The payout, in micros; zero when nothing won.
+        """
+        if won_centis == 0:
+            return MoneyMicros(0)
+        gross = money_from_price_and_count(
+            PricePips(COMPLEMENT_PIPS),
+            ContractCentis(won_centis),
+            rounding=_PRICE_ROUNDING,
+        ).value
+        fee = self.get_fee_model(ticker).max_settlement_fee_micros(won_centis)
+        return MoneyMicros(gross - fee)
+
+    def get_cash_movements(self) -> tuple[CashMovement, ...]:
+        """Return every payday that has arrived, oldest first."""
+        return tuple(self._cash_movements)
+
+    def get_settlements(self) -> tuple[Settlement, ...]:
+        """Return every settlement that closed a holding, oldest first."""
+        return tuple(self._settlements)
 
     def get_open_orders(self) -> tuple[OpenOrder, ...]:
         """Return the account's currently resting orders."""

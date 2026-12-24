@@ -722,6 +722,20 @@ def _add_evaluate_providers_arguments(
     )
 
 
+def _add_statement_arguments(statement_parser: argparse.ArgumentParser) -> None:
+    """Register the ``statement`` subcommand's option (issue #662).
+
+    Args:
+        statement_parser: The ``statement`` subparser to populate.
+    """
+    statement_parser.add_argument(
+        "--ledger-path",
+        type=Path,
+        required=True,
+        help="Path to the existing SQLite ledger database to add up.",
+    )
+
+
 def _add_kill_arguments(kill_parser: argparse.ArgumentParser) -> None:
     """Register the ``kill`` subcommand's options on its subparser.
 
@@ -973,6 +987,12 @@ def build_parser() -> argparse.ArgumentParser:
         subparsers.add_parser(
             "forecast",
             help="Ask an AI model about live markets. Costs money if a key is set.",
+        )
+    )
+    _add_statement_arguments(
+        subparsers.add_parser(
+            "statement",
+            help="Print what was paid in, and where that money is now.",
         )
     )
     _add_kill_arguments(
@@ -2688,6 +2708,29 @@ def _research_capped_and_logged(
     return config
 
 
+def _run_statement(args: argparse.Namespace) -> int:
+    """Print the savings plan's statement from a ledger.
+
+    Args:
+        args: Parsed ``statement`` arguments carrying ``ledger_path``.
+
+    Returns:
+        The process exit code: 0 once printed, 1 when there is no such ledger.
+    """
+    from windbreak.reports.statement import build_statement, render_statement
+
+    if not args.ledger_path.is_file():
+        _LOGGER.critical("FATAL: no ledger database at %s", args.ledger_path)
+        return 1
+    store = SqliteLedgerStore(args.ledger_path)
+    try:
+        statement = build_statement(store.read_all())
+    finally:
+        store.close()
+    print(render_statement(statement))
+    return 0
+
+
 def _run_kill(args: argparse.Namespace) -> int:
     """Engage the kill switch by dropping a ``KILL`` file into ``--state-dir``.
 
@@ -4042,6 +4085,7 @@ _COMMAND_HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
     "evaluate-providers": _run_evaluate_providers,
     "set-research-budget": _run_set_research_budget,
     "forecast": _run_forecast,
+    "statement": _run_statement,
     "kill": _run_kill,
     "ack": _run_ack,
     "rearm": _run_rearm,

@@ -1,4 +1,4 @@
-"""Project venue executions into ledgered accounting entries (issues #365, #390).
+"""Project account activity into ledgered accounting entries (issues #365, #390).
 
 The Risk Kernel never imports connector types (SPEC S5 Process-B trust
 boundary), so it cannot read a :class:`~windbreak.connector.models.Fill` or an
@@ -23,11 +23,15 @@ written at the moment it happens and never rewritten, while the observation
 stays the venue's live aggregate. A venue that moves by anything other than what
 was booked still diverges and still halts.
 
-What is booked is always a *discrete report* -- an execution, or an order's
-arrival on the resting book -- never the account's aggregate state. That is the
-whole safety property. Booking ``get_open_orders`` instead of arrivals would
-mirror the very view the cycle then compares against, and the open-order check
-could never fail.
+A payday and a settled bet move the account too, so each is booked the same way
+(issue #662), as a :class:`~windbreak.ledger.events.CashMovementAccounted` or a
+:class:`~windbreak.ledger.events.SettlementAccounted` entry.
+
+What is booked is always a *discrete report* -- an execution, an order's
+arrival on the resting book, a payday, or a settlement -- never the account's
+aggregate state. That is the whole safety property. Booking ``get_open_orders``
+instead of arrivals would mirror the very view the cycle then compares against,
+and the open-order check could never fail.
 
 Two halves:
 
@@ -53,13 +57,18 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Protocol
 
-from windbreak.ledger.events import FillAccounted, RestingOrderAccounted
+from windbreak.ledger.events import (
+    CashMovementAccounted,
+    FillAccounted,
+    RestingOrderAccounted,
+    SettlementAccounted,
+)
 from windbreak.ledger.store import events_from_records
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-    from windbreak.connector.models import Fill, OpenOrder
+    from windbreak.connector.models import CashMovement, Fill, OpenOrder, Settlement
     from windbreak.ledger.events import Event
     from windbreak.ledger.store import LedgerRecord
     from windbreak.numeric.types import MoneyMicros
@@ -71,12 +80,20 @@ _FILL_ACCOUNTED_EVENT_TYPE = "FillAccounted"
 #: The ledger ``event_type`` booked order arrivals carry (issue #390).
 _RESTING_ORDER_ACCOUNTED_EVENT_TYPE = "RestingOrderAccounted"
 
+#: The ledger ``event_type`` booked paydays carry (issue #662).
+_CASH_MOVEMENT_ACCOUNTED_EVENT_TYPE = "CashMovementAccounted"
+
+#: The ledger ``event_type`` booked settlements carry (issue #662).
+_SETTLEMENT_ACCOUNTED_EVENT_TYPE = "SettlementAccounted"
+
 #: Every entry kind the feed hands the kernel, and therefore every kind the
 #: kernel's fold must know how to apply. Anything else on the seam is a gap in
 #: the books, never a row to skip.
 _ACCOUNTING_EVENT_TYPES: tuple[str, ...] = (
     _RESTING_ORDER_ACCOUNTED_EVENT_TYPE,
     _FILL_ACCOUNTED_EVENT_TYPE,
+    _CASH_MOVEMENT_ACCOUNTED_EVENT_TYPE,
+    _SETTLEMENT_ACCOUNTED_EVENT_TYPE,
 )
 
 #: An instant no real fill can precede, used as the ``get_fills`` lower bound.
@@ -166,6 +183,18 @@ class FillSource(Protocol):
         ...
 
 
+class AccountSource(FillSource, Protocol):
+    """Everything that moves an account: its trades, paydays and settlements."""
+
+    def get_cash_movements(self) -> tuple[CashMovement, ...]:
+        """Return every payday the venue has reported, oldest first."""
+        ...
+
+    def get_settlements(self) -> tuple[Settlement, ...]:
+        """Return every settlement that closed a holding, oldest first."""
+        ...
+
+
 class FillLedgerWriter(Protocol):
     """The append-only seam booked entries are written through."""
 
@@ -219,7 +248,7 @@ def _position_delta_centis(fill: Fill) -> int:
 
 
 class LedgerFillBookkeeper:
-    """Books an account's fills and order arrivals into the ledger, once each.
+    """Books everything that moves an account into the ledger, once each.
 
     The de-duplication sets are per-process and per-instance, which is the
     correct scope: the feed's cursor starts at the chain head the expectation's
@@ -228,13 +257,13 @@ class LedgerFillBookkeeper:
     """
 
     def __init__(
-        self, writer: FillLedgerWriter, venue: FillSource, *, component: str
+        self, writer: FillLedgerWriter, venue: AccountSource, *, component: str
     ) -> None:
         """Bind the bookkeeper to one ledger and one venue.
 
         Args:
             writer: The append-only ledger seam entries are booked through.
-            venue: The venue seam executions and their cost are read from.
+            venue: The venue seam every report is read from.
             component: The ledger component to stamp bookings with. It must be
                 the same label the paired :class:`LedgerFillAccountingFeed` is
                 told to trust; that pairing is this account's identity on a
@@ -245,9 +274,11 @@ class LedgerFillBookkeeper:
         self._component = component
         self._booked: set[str] = set()
         self._booked_orders: set[str] = set()
+        self._booked_movements: set[str] = set()
+        self._booked_settlements: set[str] = set()
 
     def book_new(self) -> int:
-        """Book every arrival and execution not yet booked, and count them.
+        """Book everything the venue has reported and nobody has booked yet.
 
         Arrivals are booked *before* executions, and that order is load-bearing:
         the kernel's fold draws a named resting order down by the fill that
@@ -255,12 +286,56 @@ class LedgerFillBookkeeper:
         fill naming an order the expectation has never held -- an unexplained
         gap that latches the advance off. Within one call the venue's arrival
         log is always at least as complete as its fill log, because an order
-        must rest before anything can fill against it.
+        must rest before anything can fill against it. A settlement follows the
+        fills it closes for the reader's sake: the sums come out the same.
 
         Returns:
             The number of entries appended; ``0`` when nothing new happened.
         """
-        return self._book_arrivals() + self._book_fills()
+        return (
+            self._book_cash_movements()
+            + self._book_arrivals()
+            + self._book_fills()
+            + self._book_settlements()
+        )
+
+    def _book_cash_movements(self) -> int:
+        """Book every payday not yet booked, and return how many were."""
+        booked = 0
+        for movement in self._venue.get_cash_movements():
+            if movement.id in self._booked_movements:
+                continue
+            self._writer.append(
+                CashMovementAccounted(
+                    component=self._component,
+                    movement_id=movement.id,
+                    kind=movement.kind,
+                    cash_delta_micros=movement.amount.value,
+                )
+            )
+            self._booked_movements.add(movement.id)
+            booked += 1
+        return booked
+
+    def _book_settlements(self) -> int:
+        """Book every settlement not yet booked, and return how many were."""
+        booked = 0
+        for settlement in self._venue.get_settlements():
+            if settlement.id in self._booked_settlements:
+                continue
+            self._writer.append(
+                SettlementAccounted(
+                    component=self._component,
+                    settlement_id=settlement.id,
+                    ticker=settlement.ticker,
+                    result=settlement.result,
+                    cash_delta_micros=settlement.payout.value,
+                    position_delta_centis=-settlement.closed.value,
+                )
+            )
+            self._booked_settlements.add(settlement.id)
+            booked += 1
+        return booked
 
     def _book_arrivals(self) -> int:
         """Book every order that has come to rest since the last call.
@@ -357,7 +432,7 @@ class LedgerFillAccountingFeed:
     def drain(self) -> tuple[Event, ...]:
         """Return the entries booked since the last call, oldest first.
 
-        Both booked entry kinds come back through this one seam, interleaved in
+        Every booked entry kind comes back through this one seam, interleaved in
         chain order. The ledger's reverse-by-type scan takes one literal type at
         a time (so the package's SQL stays statically auditable), so each kind is
         walked separately and the two bounded results are merged on
@@ -366,8 +441,8 @@ class LedgerFillAccountingFeed:
         folded before its own fill.
 
         Returns:
-            The newly booked ``RestingOrderAccounted`` and ``FillAccounted``
-            events; empty when nothing has been booked since the last call.
+            The newly booked events; empty when nothing has been booked since
+            the last call.
         """
         fresh: list[LedgerRecord] = []
         for event_type in _ACCOUNTING_EVENT_TYPES:
