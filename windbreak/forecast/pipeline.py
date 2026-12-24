@@ -2168,9 +2168,10 @@ def run_pipeline(
     byte-for-byte. When a budget is supplied it halts before any research once
     the day is exhausted, bounds stage 5's fetches to ``budget.max_pages``, and
     charges the run's research cost (raising fail-closed on a per-forecast
-    overrun). Given identical inputs
-    and ``created_at``, two runs produce equal records and byte-identical
-    payloads.
+    overrun). That charge is made once, after the last vote is in, or when the
+    run abstains before any vote. An error that ends the run before then, such
+    as a missing recording, leaves nothing charged. Given identical inputs and
+    ``created_at``, two runs produce equal records and byte-identical payloads.
 
     Args:
         market: The market under forecast.
