@@ -5,8 +5,8 @@ product and ledgers a `PRODUCT_REFUSED` event for each one; `get_market`,
 `get_order_book`, `get_exchange_status`, and `get_exchange_time` are backed
 by the recorded fixtures; `get_fee_model` and `get_balance_semantics` are
 backed by the recorded series/semantics fixtures (issue #18); every remaining
-trading/account method still raises `NotImplementedError` (order path is M4;
-balances/positions/fills are issue #3).
+trading method still raises `NotImplementedError` (order path is M4). Reading the
+account is covered by `test_account.py` (issue #676).
 
 `list_markets` also follows Kalshi's `cursor` pagination across every page of
 `/markets` and `/events` (bounded by a hard max-page cap that raises
@@ -50,10 +50,6 @@ if TYPE_CHECKING:
 _UNIMPLEMENTED_CALLS: tuple[tuple[str, tuple[object, ...]], ...] = (
     ("place_order", (object(), object())),
     ("cancel_order", ("some-order-id",)),
-    ("get_balances", ()),
-    ("get_positions", ()),
-    ("get_open_orders", ()),
-    ("get_fills", (datetime(2024, 1, 1, tzinfo=UTC),)),
 )
 
 #: The fee model `series_KXFED.json` normalizes to (issue #18): a 7% taker
@@ -618,12 +614,12 @@ def test_get_balance_semantics_returns_the_kalshi_module_constant(
 
 
 @pytest.mark.parametrize(("method_name", "args"), _UNIMPLEMENTED_CALLS)
-def test_unimplemented_trading_and_account_methods_raise_not_implemented(
+def test_unimplemented_trading_methods_raise_not_implemented(
     kalshi_fixture_connector: KalshiConnector,
     method_name: str,
     args: tuple[object, ...],
 ) -> None:
-    """Every trading/account method not yet wired raises `NotImplementedError`."""
+    """Every trading method not yet wired raises `NotImplementedError`."""
     method = getattr(kalshi_fixture_connector, method_name)
 
     with pytest.raises(NotImplementedError):
