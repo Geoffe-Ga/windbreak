@@ -83,8 +83,15 @@ class FilterResult:
     measured: int
 
 
-def _category_key(category: str) -> str:
-    """Return the form in which two spellings of one category are equal."""
+def category_key(category: str) -> str:
+    """Return the form in which two spellings of one category are equal.
+
+    Args:
+        category: A category name, however it is written.
+
+    Returns:
+        The name without outer spaces or capitals.
+    """
     return category.strip().casefold()
 
 
@@ -113,10 +120,10 @@ def category_filter(
         A :class:`FilterResult` whose ``measured`` is ``1`` when blocked and
         ``0`` when allowed.
     """
-    category = _category_key(market.category)
-    blocked = category in map(_category_key, blocklist) or (
+    category = category_key(market.category)
+    blocked = category in map(category_key, blocklist) or (
         category in LEGALLY_RISKY_CATEGORIES
-        and category not in map(_category_key, acknowledged_categories)
+        and category not in map(category_key, acknowledged_categories)
     )
     return FilterResult(passed=not blocked, measured=1 if blocked else 0)
 

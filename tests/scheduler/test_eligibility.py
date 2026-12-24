@@ -20,12 +20,15 @@ from __future__ import annotations
 
 import pytest
 
+from windbreak.config.schema import TradingPermission
 from windbreak.riskkernel.context import (
     ExchangeTradingStatus,
     JurisdictionStatus,
     ProductType,
 )
 from windbreak.scheduler.eligibility import (
+    describe_permission,
+    permission_check,
     project_exchange_status,
     project_jurisdiction,
     project_product_type,
@@ -159,3 +162,67 @@ def test_project_exchange_status_returns_none_for_untaught_value(raw: str) -> No
         raw: A value outside the connector's closed set.
     """
     assert project_exchange_status(raw) is None
+
+
+def _permission(**changes: object) -> TradingPermission:
+    """Build a complete statement, with the given leaves changed."""
+    leaves: dict[str, object] = {
+        "categories": ("Economics", "Climate and Weather"),
+        "stated_by": "owner",
+        "stated_at": "2027-01-01T09:00:00-08:00",
+        **changes,
+    }
+    return TradingPermission(**leaves)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("category", "allowed"),
+    [
+        ("Economics", True),
+        (" economics ", True),
+        ("CLIMATE AND WEATHER", True),
+        ("Climate", False),
+        ("Politics", False),
+        ("", False),
+    ],
+)
+def test_only_a_stated_category_may_be_traded(category: str, allowed: bool) -> None:
+    """Spelling doesn't matter, and part of a name isn't the name (#667)."""
+    assert permission_check(_permission())(category) is allowed
+
+
+def test_with_nothing_stated_no_category_may_be_traded() -> None:
+    """The default states nothing, so it permits nothing."""
+    may_trade = permission_check(TradingPermission())
+
+    assert may_trade("Economics") is False
+    assert may_trade("") is False
+
+
+@pytest.mark.parametrize(
+    ("changes", "named"),
+    [
+        ({"categories": ("Economics", " ")}, "categories"),
+        ({"stated_by": " "}, "stated_by"),
+        ({"stated_at": ""}, "stated_at"),
+        ({"stated_at": "last week"}, "stated_at"),
+        ({"stated_at": "2027-01-01T09:00:00"}, "stated_at"),
+    ],
+)
+def test_a_statement_nobody_made_is_refused(
+    changes: dict[str, object], named: str
+) -> None:
+    """It has to say who and when, and the error says which part is missing."""
+    with pytest.raises(ValueError, match=f"trading_permission.{named}"):
+        permission_check(_permission(**changes))
+
+
+def test_the_statement_reads_back_in_one_line() -> None:
+    """Startup prints this, so the owner sees what is and isn't allowed."""
+    assert describe_permission(_permission()) == (
+        "owner stated on 2027-01-01T09:00:00-08:00 that they may trade: "
+        "Economics, Climate and Weather. Every other category is refused"
+    )
+    assert "every bet on a live market will be refused" in describe_permission(
+        TradingPermission()
+    )

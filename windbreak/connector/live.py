@@ -47,6 +47,7 @@ from windbreak.connector.kalshi.client import (
     KALSHI_DEMO_API_BASE,
     KalshiClient,
 )
+from windbreak.connector.kalshi.normalize import nothing_stated
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -259,6 +260,7 @@ def build_kalshi_market_data(
     ledger_writer: EventLedgerWriter,
     session: Session | None = None,
     clock: Callable[[], datetime] = _utc_now,
+    may_trade: Callable[[str], bool] = nothing_stated,
 ) -> MarketDataOnlyView:
     """Build the live Kalshi market-data surface for one deployment.
 
@@ -287,6 +289,8 @@ def build_kalshi_market_data(
             CI stays offline.
         clock: The connector's observation clock, stamped on the books and
             statuses it normalizes.
+        may_trade: Says whether the owner has stated they may trade a category
+            (issue #667). By default none is, so no market is eligible.
 
     Returns:
         The market-data-only view over a live Kalshi connector.
@@ -303,6 +307,7 @@ def build_kalshi_market_data(
         ledger_writer=ledger_writer,
         session=session,
         clock=clock,
+        may_trade=may_trade,
     )
     return MarketDataOnlyView(connector)
 
@@ -350,6 +355,7 @@ def _kalshi_connector(
     ledger_writer: EventLedgerWriter,
     session: Session | None,
     clock: Callable[[], datetime],
+    may_trade: Callable[[str], bool] = nothing_stated,
 ) -> KalshiConnector:
     """Build the connector behind both public builders.
 
@@ -359,6 +365,7 @@ def _kalshi_connector(
         ledger_writer: The connector's event ledger.
         session: The session to dial through, or None for a real one.
         clock: The connector's clock.
+        may_trade: Says whether the owner may trade a category.
 
     Returns:
         The connector, which must be narrowed before it is handed out.
@@ -374,4 +381,4 @@ def _kalshi_connector(
             f"unknown exchange environment {environment!r}; expected one of {known}"
         ) from exc
     client = KalshiClient(base_url, session=session, allowlist=allowlist)
-    return KalshiConnector(client, ledger_writer, clock=clock)
+    return KalshiConnector(client, ledger_writer, clock=clock, may_trade=may_trade)
