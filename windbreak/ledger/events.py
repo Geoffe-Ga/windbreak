@@ -1656,28 +1656,29 @@ class ResearchBudgetHalted(Event):
     """Records a fail-closed research halt on a budget ceiling (issue #339).
 
     Appended by the scheduler's PAPER composition root when the always-on loop's
-    :class:`~windbreak.forecast.budget.ResearchBudget` refuses to spend: either
-    the UTC day's cumulative research budget is exhausted, or one forecast's
-    research cost strictly exceeds the per-forecast ceiling. The halt is the
-    durable audit record that research stopped *and why*, so an operator can
-    tell a budget halt apart from a quiet loop. Like every concrete event its
+    :class:`~windbreak.forecast.budget.ResearchBudget` refuses to spend: the
+    UTC day's cumulative research budget is exhausted, the UTC month's has no
+    room for another forecast, or one forecast's research cost strictly exceeds
+    the per-forecast ceiling. The halt is the durable audit record that research
+    stopped *and why*, so an operator can tell a budget halt apart from a quiet
+    loop. Like every concrete event its
     ``event_type`` is the literal class name ``"ResearchBudgetHalted"``, derived
     via :func:`_derive_typed_event`, and every payload leaf is int/str -- never
     a float, never ``None``.
 
     Attributes:
         market_ticker: The breaching forecast's market ticker for a
-            ``"per_forecast"`` halt, or ``""`` for a ``"per_day"`` halt, which
-            is not attributable to any single market -- never ``None``, matching
-            this module's inapplicable-string convention (see
-            :class:`ProviderVoteRecorded` ``failure_code``).
-        halt_kind: Which ceiling halted research: ``"per_day"`` or
-            ``"per_forecast"``.
+            ``"per_forecast"`` halt, or ``""`` for a ``"per_day"`` or
+            ``"per_month"`` halt, which is not attributable to any single market
+            -- never ``None``, matching this module's inapplicable-string
+            convention (see :class:`ProviderVoteRecorded` ``failure_code``).
+        halt_kind: Which ceiling halted research: ``"per_day"``,
+            ``"per_month"`` or ``"per_forecast"``.
         utc_day: The halt's UTC calendar day, as an ISO ``YYYY-MM-DD`` string;
             the same key the budget buckets spend under.
-        spent_micros: For a ``"per_day"`` halt, the day's cumulative spend at
-            the halt; for a ``"per_forecast"`` halt, the single breaching
-            forecast's research cost. In micros.
+        spent_micros: For a ``"per_day"`` or ``"per_month"`` halt, that day's or
+            month's cumulative spend at the halt; for a ``"per_forecast"`` halt,
+            the single breaching forecast's research cost. In micros.
         budget_micros: The ceiling that was breached, in micros.
     """
 

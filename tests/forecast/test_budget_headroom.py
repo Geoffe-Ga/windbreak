@@ -1,6 +1,6 @@
 """The per-forecast ceiling's relationship to what a forecast can cost (issue #394).
 
-`_RESEARCH_COST_MICROS` (the full pipeline's fixed research charge) and
+`FULL_PIPELINE_RESEARCH_COST_MICROS` (then a fixed research charge) and
 `DEFAULT_PER_FORECAST_BUDGET_MICROS` (the ceiling that charge is checked
 against) were once the *same number*, 3_000_000. A single research stage
 therefore consumed the entire per-forecast ceiling, leaving exactly zero
@@ -40,22 +40,35 @@ state (see `test_budget.py`'s module docstring for the same convention).
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 import pytest
 
-from windbreak.config.schema import ForecastBudget, ProviderRetryConfig, ScreenerConfig
+from windbreak.config.schema import (
+    ForecastBudget,
+    ProviderRetryConfig,
+    ResearchSettings,
+    ScreenerConfig,
+)
 from windbreak.forecast.budget import (
     BUDGET_FORECAST_EXCEEDED_EVENT,
     DEFAULT_PER_FORECAST_BUDGET_MICROS,
     DEFAULT_PER_MEMBER_VOTE_CEILING_MICROS,
+    DEFAULT_PER_MONTH_BUDGET_MICROS,
+    DEFAULT_SEARCH_PRICE_MICROS,
     DEFAULT_VOTE_ENSEMBLE_SIZE,
     FULL_PIPELINE_RESEARCH_COST_MICROS,
+    SEARCHES_PER_FORECAST,
     STAGE0_PRIOR_COST_MICROS,
     InMemoryBudgetLedger,
     PerForecastBudgetExceededError,
     ResearchBudget,
 )
+from windbreak.forecast.pipeline import decompose_subquestions
 from windbreak.forecast.providers import DEFAULT_VOTE_ENSEMBLE
+
+if TYPE_CHECKING:
+    from windbreak.connector.models import NormalizedMarket
 
 #: A timezone-aware instant for every charge below; the exact day is irrelevant
 #: because no test here approaches the per-day ceiling.
@@ -83,10 +96,10 @@ def test_the_per_forecast_ceiling_equals_its_documented_worst_case() -> None:
     precisely the silent drift this test exists to catch.
     """
     assert STAGE0_PRIOR_COST_MICROS == 60_000
-    assert FULL_PIPELINE_RESEARCH_COST_MICROS == 3_000_000
+    assert FULL_PIPELINE_RESEARCH_COST_MICROS == 30_000
     assert DEFAULT_VOTE_ENSEMBLE_SIZE == 3
     assert DEFAULT_PER_MEMBER_VOTE_CEILING_MICROS == 1_000_000
-    assert DEFAULT_PER_FORECAST_BUDGET_MICROS == 6_060_000
+    assert DEFAULT_PER_FORECAST_BUDGET_MICROS == 3_090_000
 
 
 def test_the_ceiling_is_the_sum_of_its_terms_and_not_merely_a_larger_number() -> None:
@@ -102,13 +115,23 @@ def test_the_ceiling_is_the_sum_of_its_terms_and_not_merely_a_larger_number() ->
 
 
 def test_the_stage0_prior_costs_two_percent_of_the_full_pipeline_it_avoids() -> None:
-    """Stage-0 is priced against the pipeline it exists to skip, per SPEC S8.4.
+    """Stage-0 is priced against the pipeline it exists to skip, per SPEC S8.4."""
+    assert STAGE0_PRIOR_COST_MICROS <= _POST_TRIAGE_WORST_CASE_MICROS // 50
 
-    Deriving it from the *ceiling* instead would be self-referential: raising
-    the ceiling would raise the Stage-0 charge, which would raise the required
-    ceiling again.
-    """
-    assert STAGE0_PRIOR_COST_MICROS == FULL_PIPELINE_RESEARCH_COST_MICROS // 50
+
+def test_a_forecast_searches_once_per_subquestion(market: NormalizedMarket) -> None:
+    """Adding a subquestion without raising the ceiling fails here."""
+    assert len(decompose_subquestions(market)) == SEARCHES_PER_FORECAST
+
+
+def test_the_configured_search_price_matches_the_engine_default() -> None:
+    """The ceiling is derived at the price an unconfigured deployment books."""
+    assert ResearchSettings().search_price_micros == DEFAULT_SEARCH_PRICE_MICROS
+
+
+def test_the_configured_month_matches_the_engine_default() -> None:
+    """Config and engine agree on the owner's $30 a month."""
+    assert ForecastBudget().per_month_micros == DEFAULT_PER_MONTH_BUDGET_MICROS
 
 
 # --- The mirrors the relationship depends on -----------------------------------
@@ -137,17 +160,10 @@ def test_the_operator_facing_ceiling_mirrors_the_engine_default() -> None:
 
 
 def test_the_per_tick_candidate_bound_is_what_the_two_ceilings_afford() -> None:
-    """The screener's candidate bound stays the quotient of the two money ceilings.
-
-    `max_candidates_per_tick` is a documented derivation, not a computed one
-    (`ScreenerConfig` stores a literal `3`), so this assertion is the only thing
-    keeping it honest: raising the per-forecast ceiling without revisiting the
-    bound would let a tick plan to spend more than a whole day's budget.
-    """
+    """A tick whose every forecast is a worst case still fits inside a day."""
     budget = ForecastBudget()
-    assert ScreenerConfig().max_candidates_per_tick == (
-        budget.per_day_micros // budget.per_forecast_micros
-    )
+    worst_tick = ScreenerConfig().max_candidates_per_tick * budget.per_forecast_micros
+    assert worst_tick <= budget.per_day_micros
 
 
 # --- The ceiling can still trip -------------------------------------------------

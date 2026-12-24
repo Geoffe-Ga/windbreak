@@ -61,7 +61,7 @@ def _fixed_clock() -> int:
 #: The fixed research cost one forecast charges on this offline path, mirroring
 #: `test_paper_budget.py::_EXPECTED_RESEARCH_COST_MICROS`. A per-day ceiling of
 #: exactly this admits the first market's forecast and halts the second.
-_RESEARCH_COST_MICROS = 3_000_000
+_RESEARCH_COST_MICROS = 30_000
 
 #: The `two_ticker_isolation` fixture's opening available cash, in micros.
 _OPENING_CAPITAL_MICROS = 100_000_000

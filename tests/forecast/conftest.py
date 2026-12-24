@@ -358,6 +358,7 @@ def research_budget() -> ResearchBudget:
     return ResearchBudget(
         per_forecast_micros=100_000_000,
         per_day_micros=1_000_000_000,
+        per_month_micros=1_000_000_000,
         ledger=InMemoryBudgetLedger(),
     )
 

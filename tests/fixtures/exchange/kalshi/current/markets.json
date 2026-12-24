@@ -37,7 +37,7 @@
       "expiration_value": "",
       "strike_type": "custom",
       "rules_primary": "Resolves YES if the FOMC lowers the federal funds target range at its March 2027 meeting.",
-      "rules_secondary": "",
+      "rules_secondary": "If the meeting is moved, the rescheduled meeting counts.\n\nAn emergency cut before the meeting does not resolve this market to YES.",
       "price_level_structure": "tapered_deci_cent",
       "price_ranges": [
         {"start": "0.0000", "end": "0.1000", "step": "0.0010"},

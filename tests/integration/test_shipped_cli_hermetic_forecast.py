@@ -91,7 +91,6 @@ from windbreak.config.schema import (
     ScreenerConfig,
     WindbreakConfig,
 )
-from windbreak.forecast.budget import FULL_PIPELINE_RESEARCH_COST_MICROS
 from windbreak.forecast.corpus import (
     CORPUS_RESEARCH_FILENAME,
     CORPUS_VOTES_FILENAME,
@@ -447,8 +446,8 @@ def test_the_shipped_cli_ledgers_a_forecast_and_an_approved_intent(
     Every value is pinned exactly, and the two that could be reached by
     accident are pinned as identities against their sources:
 
-    * ``research_cost_micros`` is compared to the production constant, so this
-      cannot be a run that reached an intent by cheapening the charge;
+    * ``research_cost_micros`` is zero, because a replayed search and a replayed
+      vote cost nothing and no flat charge stands in for them (issue #657);
     * ``probability_ppm`` equals the **lowest** recorded corpus vote, read from
       the committed file. That is the pipeline's own arithmetic and not a
       coincidence: the ensemble median is shrunk toward the market's own
@@ -481,7 +480,7 @@ def test_the_shipped_cli_ledgers_a_forecast_and_an_approved_intent(
     assert forecast["market_ticker"] == TICKER
     assert forecast["eligible_for_live"] is True
     assert forecast["market_price_baseline_pips"] == DEMO_ASK_PIPS
-    assert forecast["research_cost_micros"] == FULL_PIPELINE_RESEARCH_COST_MICROS
+    assert forecast["research_cost_micros"] == 0
     assert forecast["probability_ppm"] == min(recorded.values())
     assert forecast["probability_ppm"] != DEMO_ASK_PIPS * PPM_PER_PIP
     votes = _rows_of(rows, "ProviderVoteRecorded")

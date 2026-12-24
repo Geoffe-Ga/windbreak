@@ -254,12 +254,12 @@ def test_two_real_kernel_ticks_are_content_deterministic(
     assert pairs_a == pairs_b
 
 
-#: `windbreak.forecast.pipeline`'s private `_RESEARCH_COST_MICROS` stub cost
+#: What three web searches cost at the default price: the cost before any vote
 #: for every forecast the offline pipeline produces (triage-only, full, or
 #: abstained alike) -- mirrored locally rather than imported, matching
 #: `tests/forecast/test_budget.py::_FULL_RUN_RESEARCH_COST_MICROS`'s own
 #: established convention for pinning this private constant's value.
-_EXPECTED_RESEARCH_COST_MICROS = 3_000_000
+_EXPECTED_RESEARCH_COST_MICROS = 30_000
 
 
 def test_run_single_tick_weekly_report_wires_live_forecast(

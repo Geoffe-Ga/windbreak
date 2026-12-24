@@ -80,12 +80,12 @@ if TYPE_CHECKING:
 
 # --- Pinned figures ---------------------------------------------------------------
 
-#: `windbreak.forecast.pipeline`'s private `_RESEARCH_COST_MICROS` stub cost for
+#: What three web searches cost at the default price: the cost before any vote of
 #: a full run -- named locally (it is private), mirroring the identical
 #: convention in `tests/forecast/test_budget.py` and
 #: `tests/forecast/test_provider_failures.py`, so every exact-charge assertion
 #: below reads against the same known figure.
-_FULL_RUN_RESEARCH_COST_MICROS = 3_000_000
+_FULL_RUN_RESEARCH_COST_MICROS = 30_000
 
 #: Per-attempt list price for the two default-ensemble OpenAI members.
 _OPENAI_PRICE_MICROS = 500_000
@@ -602,11 +602,12 @@ def test_a_run_of_successful_votes_books_more_than_the_research_stub(
     )
     budget = ResearchBudget(
         per_forecast_micros=_PERMISSIVE_PER_FORECAST_MICROS,
+        per_month_micros=2 * _PERMISSIVE_PER_FORECAST_MICROS,
         per_day_micros=expected_charge,
         ledger=InMemoryBudgetLedger(),
     )
 
-    run_pipeline(
+    record = run_pipeline(
         market,
         baseline,
         transport=ForbiddenLiveTransport(),
@@ -616,6 +617,7 @@ def test_a_run_of_successful_votes_books_more_than_the_research_stub(
         provider_factory=_live_factory(_all_success_routes()),
     )
 
+    assert record.research_cost_micros == expected_charge
     with pytest.raises(DailyBudgetExhaustedError) as excinfo:
         budget.ensure_day_open(at=created_at)
     assert excinfo.value.spent_micros == expected_charge
@@ -646,6 +648,7 @@ def test_the_day_bucket_totals_actual_charges_across_a_mixed_run(
     expected_total = _FULL_RUN_RESEARCH_COST_MICROS + successes_micros + failure_micros
     budget = ResearchBudget(
         per_forecast_micros=_PERMISSIVE_PER_FORECAST_MICROS,
+        per_month_micros=2 * _PERMISSIVE_PER_FORECAST_MICROS,
         per_day_micros=expected_total,
         ledger=InMemoryBudgetLedger(),
     )
@@ -660,6 +663,7 @@ def test_the_day_bucket_totals_actual_charges_across_a_mixed_run(
         provider_factory=_live_factory(_mixed_routes()),
     )
 
+    assert record.research_cost_micros == expected_total
     assert record.abstention_reason is None
     assert len(record.model_votes) == _MIXED_RUN_SURVIVORS
     with pytest.raises(DailyBudgetExhaustedError) as excinfo:

@@ -618,7 +618,7 @@ def test_a_clean_ticker_still_ledgers_byte_identically(
             "probability_ppm": 440_000,
             "eligible_for_live": False,
             "abstention_reason": "no_verified_citations",
-            "research_cost_micros": 3_000_000,
+            "research_cost_micros": 30_000,
             "market_price_baseline_pips": 4_400,
         },
         {
@@ -627,7 +627,7 @@ def test_a_clean_ticker_still_ledgers_byte_identically(
             "probability_ppm": 340_000,
             "eligible_for_live": False,
             "abstention_reason": "no_verified_citations",
-            "research_cost_micros": 3_000_000,
+            "research_cost_micros": 30_000,
             "market_price_baseline_pips": 3_400,
         },
     ]

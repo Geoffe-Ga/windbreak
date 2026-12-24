@@ -61,12 +61,12 @@ from windbreak.config.schema import (
 if TYPE_CHECKING:
     from pathlib import Path
 
-#: The fixed per-forecast research charge the offline PAPER tick always incurs.
+#: What the PAPER tick's three searches cost at the default price.
 #: Mirrored locally rather than imported: `_RESEARCH_COST_MICROS` is private to
 #: `windbreak.forecast.pipeline` (pipeline.py:103), and this suite's house rule
 #: is to pin the expected value independently so a change to the constant
 #: surfaces as a failing assertion rather than silently re-deriving itself.
-_EXPECTED_RESEARCH_COST_MICROS = 3_000_000
+_EXPECTED_RESEARCH_COST_MICROS = 30_000
 
 #: The UTC calendar day `FIXED_NOW_EPOCH_S` (1_735_000_000) falls on. Verified:
 #: `datetime.fromtimestamp(1_735_000_000, UTC).date().isoformat()`.
@@ -458,6 +458,7 @@ def test_unexhausted_budget_leaves_the_tick_ledger_payloads_byte_identical(
         _budgeted_config(
             per_forecast_micros=1_000_000_000,
             per_day_micros=1_000_000_000,
+            per_month_micros=1_000_000_000,
             max_pages=20,
         ),
         _budgeted_config(
@@ -534,14 +535,14 @@ def test_a_per_forecast_ceiling_breach_halts_the_tick_and_ledgers_per_forecast(
     """A per-forecast breach halts the tick and ledgers the per-forecast kind.
 
     Uses the repo's established ceiling trick: set the ceiling one micro below
-    the fixed charge, so the offline tick's 3,000,000-micro cost strictly
+    the searches' cost, so the tick's 30,000-micro cost strictly
     exceeds it. Unlike the per-day halt, `market_ticker` is populated here,
     because `BUDGET_FORECAST_EXCEEDED`'s payload carries it (budget.py:396-401).
 
     Without this test the `PerForecastBudgetExceededError` arm of the except
     tuple and the per-forecast branch of the ledger writer are unreachable from
     the other integration tests: the offline fixture providers report
-    `cost_micros == 0`, so a stock-config tick charges only the fixed 3,000,000
+    `cost_micros == 0`, so a stock-config tick charges only the searches' 30,000
     against a 6,060,000 ceiling and cannot breach it from the cost side. The
     ceiling knob is what makes the guard observable here; the cost side of the
     same boundary is pinned in `tests/forecast/test_budget_headroom.py`, which
@@ -632,3 +633,55 @@ def test_a_negative_ceiling_aborts_composition_rather_than_running_unbudgeted(
             config=_budgeted_config(per_day_micros=-1),
             research_tools=research_tools_factory(),
         )
+
+
+def test_at_the_months_limit_forecasts_stop_and_the_loop_keeps_beating(
+    books_dir: Path,
+    cassette_path: Path,
+    report_dir: Path,
+    research_tools_factory,
+    tmp_path: Path,
+) -> None:
+    """Issue #657's last criterion: only the forecasts stop, and they stay stopped.
+
+    The month has room for one forecast at its worst case and not for a second.
+    The second and third processes open on the first one's ledger, the third on
+    the next day, and neither forecasts. Every one still beats, samples equity
+    and leaves a chain that verifies.
+    """
+    from windbreak.scheduler.loop import run_single_tick
+
+    epoch = [FIXED_NOW_EPOCH_S]
+    limit = 2 * _EXPECTED_RESEARCH_COST_MICROS - 1
+    halted = []
+    for beat, day in ((1, 0), (2, 0), (3, 1)):
+        epoch[0] = FIXED_NOW_EPOCH_S + day * 86_400
+        deps = _build_deps(
+            books_dir=books_dir,
+            cassette_path=cassette_path,
+            ledger_path=ledger_path_for(tmp_path),
+            report_dir=report_dir,
+            config=_budgeted_config(
+                per_forecast_micros=_EXPECTED_RESEARCH_COST_MICROS,
+                per_month_micros=limit,
+            ),
+            research_tools=research_tools_factory(),
+            clock=lambda: epoch[0],
+        )
+        halted.append(run_single_tick(deps, beat=beat).research_halted)
+
+    assert halted == [False, True, True]
+    assert len(_payloads_of(deps, "ForecastCreated")) == 1
+    assert len(_payloads_of(deps, "ModeHeartbeat")) == 3
+    assert len(_payloads_of(deps, "EquitySampled")) == 3
+    assert _payloads_of(deps, _HALT_EVENT_TYPE) == [
+        {
+            "market_ticker": "",
+            "halt_kind": "per_month",
+            "utc_day": utc_day,
+            "spent_micros": _EXPECTED_RESEARCH_COST_MICROS,
+            "budget_micros": limit,
+        }
+        for utc_day in (_FIXED_UTC_DAY, "2024-12-25")
+    ]
+    deps.store.verify_chain()
