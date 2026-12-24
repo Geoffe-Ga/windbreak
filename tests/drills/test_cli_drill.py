@@ -36,7 +36,7 @@ if TYPE_CHECKING:
 
 #: The registered drill name every single-drill test below exercises;
 #: alphabetically first so the choice is stable across runs.
-_A_DRILL_NAME = sorted(DRILLS)[0]
+_A_DRILL_NAME = min(DRILLS)
 
 
 def _default_dirs(tmp_path: Path) -> tuple[Path, Path]:

@@ -288,7 +288,7 @@ class KalshiClient:
         *,
         timeout: int = DEFAULT_TIMEOUT_SECONDS,
         session: Session | None = None,
-        resilience: ResilientCaller | None | _Unset = _DEFAULT_RESILIENCE,
+        resilience: ResilientCaller | _Unset | None = _DEFAULT_RESILIENCE,
         resilience_policy: ResiliencePolicy | None = None,
         validator: SchemaValidator | None = None,
         allowlist: OutboundAllowlist | None = None,

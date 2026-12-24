@@ -20,15 +20,15 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
 ]
 dependencies = [
-    "PyYAML>=6.0.1",
-    "requests>=2.33.0",
+    "PyYAML>=6.0.5",
+    "requests>=2.34.2",
 ]
 
 [project.scripts]
 windbreak = "windbreak.main:main"
 
 [build-system]
-requires = ["setuptools>=68.0", "wheel"]
+requires = ["setuptools>=84.2.1", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
@@ -121,6 +121,11 @@ disallow_untyped_defs = false
 [tool.ruff]
 line-length = 88
 target-version = "py311"
+
+[tool.ruff.format]
+# Ruff also formats the code inside Markdown since 0.16. The examples in the plans
+# and guides are often half a function, laid out by hand to be read.
+exclude = ["*.md"]
 
 [tool.ruff.lint]
 select = [

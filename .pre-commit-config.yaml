@@ -33,14 +33,14 @@ repos:
     - --branch
     - main
 - repo: https://github.com/astral-sh/ruff-pre-commit
-  rev: v0.15.1
+  rev: v0.17.8
   hooks:
   - id: ruff-check
     args:
     - --fix
   - id: ruff-format
 - repo: https://github.com/pre-commit/mirrors-mypy
-  rev: v2.3.0
+  rev: v2.5.0
   hooks:
   - id: mypy
     files: ^(windbreak|scripts)/.*\.py$
@@ -50,10 +50,10 @@ repos:
     - windbreak/
     - scripts/
     additional_dependencies:
-    - types-PyYAML==6.0.12.20250915
-    - types-requests==2.33.0.20260518
+    - types-PyYAML==6.0.12.20261217
+    - types-requests==2.33.0.20261030
 - repo: https://github.com/PyCQA/bandit
-  rev: 1.9.3
+  rev: 1.9.4
   hooks:
   - id: bandit
     files: ^(windbreak|scripts)/
@@ -63,7 +63,7 @@ repos:
     additional_dependencies:
     - bandit[toml]
 - repo: https://github.com/pypa/pip-audit
-  rev: v2.10.0
+  rev: v2.10.1
   hooks:
   - id: pip-audit
 - repo: https://github.com/compilerla/conventional-pre-commit
