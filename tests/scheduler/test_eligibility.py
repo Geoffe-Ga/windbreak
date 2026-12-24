@@ -18,6 +18,9 @@ contract's branch coverage and mutation strength live.
 
 from __future__ import annotations
 
+from dataclasses import replace
+from typing import Any
+
 import pytest
 
 from windbreak.config.schema import TradingPermission
@@ -164,15 +167,14 @@ def test_project_exchange_status_returns_none_for_untaught_value(raw: str) -> No
     assert project_exchange_status(raw) is None
 
 
-def _permission(**changes: object) -> TradingPermission:
+def _permission(**changes: Any) -> TradingPermission:
     """Build a complete statement, with the given leaves changed."""
-    leaves: dict[str, object] = {
-        "categories": ("Economics", "Climate and Weather"),
-        "stated_by": "owner",
-        "stated_at": "2027-01-01T09:00:00-08:00",
-        **changes,
-    }
-    return TradingPermission(**leaves)  # type: ignore[arg-type]
+    stated = TradingPermission(
+        categories=("Economics", "Climate and Weather"),
+        stated_by="owner",
+        stated_at="2027-01-01T09:00:00-08:00",
+    )
+    return replace(stated, **changes)
 
 
 @pytest.mark.parametrize(

@@ -40,11 +40,16 @@ import pytest
 from windbreak.config.schema import CorrelationConfig, CorrelationTagConfig
 from windbreak.numeric import MoneyMicros
 from windbreak.scheduler.exposure import (
+    ExposureProjection,
     HeldMarket,
     declared_correlation_tags,
     project_exposure,
 )
-from windbreak.selector.correlation import BUCKET_FED_POLICY, BUCKET_WEATHER
+from windbreak.selector.correlation import (
+    BUCKET_FED_POLICY,
+    BUCKET_WEATHER,
+    CorrelationTag,
+)
 
 #: A fixed, offset-aware instant for every declared tag in this module. Real,
 #: not `utcnow()`: `CorrelationTag.tagged_at` is provenance, and a test that
@@ -280,3 +285,49 @@ class TestProjectExposureArithmetic:
         assert projection.bucket_exposure == MoneyMicros(0)
         assert projection.total_exposure == MoneyMicros(0)
         assert projection.bucket_peers == ()
+
+
+class TestTheAiLabelsAMarket:
+    """The AI's stored labels stand in where the owner hasn't said (#669)."""
+
+    def _project(
+        self, correlation: CorrelationConfig, **ai: tuple[str, ...]
+    ) -> ExposureProjection | None:
+        """Project a bet on market A while B is held at 7 dollars."""
+        return project_exposure(
+            (HeldMarket("B", "B-EVENT", MoneyMicros(7_000_000)),),
+            target_ticker="A",
+            target_event_ticker="A-EVENT",
+            correlation=correlation,
+            ai_tags={
+                ticker: tuple(CorrelationTag(b, "llm", _TAGGED_AT_DT) for b in buckets)
+                for ticker, buckets in ai.items()
+            },
+        )
+
+    def test_two_markets_on_one_driver_count_as_one_risk(self) -> None:
+        """What is held on one is counted against the other."""
+        projection = self._project(
+            _correlation(), A=(BUCKET_WEATHER,), B=(BUCKET_WEATHER,)
+        )
+
+        assert projection is not None
+        assert projection.bucket_exposure == MoneyMicros(7_000_000)
+
+    def test_the_owners_label_wins(self) -> None:
+        """The owner says A is about the Fed, so B's weather risk isn't A's."""
+        projection = self._project(
+            _correlation(("A", (BUCKET_FED_POLICY,))),
+            A=(BUCKET_WEATHER,),
+            B=(BUCKET_WEATHER,),
+        )
+
+        assert projection is not None
+        assert projection.bucket_exposure == MoneyMicros(0)
+
+    @pytest.mark.parametrize("ai", [{"A": ()}, {}, {"A": (BUCKET_WEATHER,)}])
+    def test_a_market_with_no_label_is_refused(
+        self, ai: dict[str, tuple[str, ...]]
+    ) -> None:
+        """Whether it is the one being bet on or one already held."""
+        assert self._project(_correlation(), B=(), **ai) is None
