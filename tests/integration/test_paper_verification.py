@@ -51,13 +51,13 @@ from collections import Counter
 from typing import TYPE_CHECKING
 
 from tests.integration.conftest import ledger_path_for
+from tests.research_costs import RECORDED_RESEARCH_COST_MICROS
 from tests.riskkernel.conftest import DEFAULT_NOW_EPOCH_S, make_context, make_intent
 from tests.scheduler.conftest import (
     proven_flat_exposure,
     proven_idle_hour,
     proven_untraded_day,
 )
-from windbreak.forecast.budget import FULL_PIPELINE_RESEARCH_COST_MICROS
 from windbreak.numeric.types import ContractCentis
 from windbreak.riskkernel.modes import Mode
 
@@ -588,7 +588,7 @@ def test_a_halted_kernel_buys_no_research_on_the_tick_that_halted_it(
     )
 
     assert deps.kernel.mode is Mode.HALT
-    assert trading_beat_micros == FULL_PIPELINE_RESEARCH_COST_MICROS
+    assert trading_beat_micros == RECORDED_RESEARCH_COST_MICROS
     assert halting_beat_micros == 0
     assert after_the_halt_micros == 0
     assert _event_counts(deps)["ForecastCreated"] == 1

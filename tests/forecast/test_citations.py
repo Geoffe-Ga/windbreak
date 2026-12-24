@@ -43,6 +43,7 @@ from windbreak.forecast.citations import (
     CitationVerdict,
     content_hash_of,
     count_verified,
+    quote_is_on_page,
     verify_citation,
     verify_citations,
 )
@@ -594,3 +595,72 @@ def test_citation_verdict_verified_false_with_no_failure_raises_value_error() ->
 
     with pytest.raises(ValueError, match=r"verified|failure"):
         CitationVerdict(citation=citation, verified=False, failure=None)
+
+
+#: The words the quote checks below look for.
+_VOTE_QUOTE = "Officials said the vote is set for June 4"
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        "<p>Officials said the vote is set for June 4.</p>",
+        "Officials said\n   the vote is\nset for June 4.",
+        "<p>Officials said the <b>vote</b> is set for June&nbsp;4.</p>",
+        "<p>Officials s&#97;id the vo\u00adte is set for June 4.</p>",
+        "<table><td>Officials said</td><td>the vote is set for June 4</td></table>",
+    ],
+    ids=["plain", "wrapped", "marked-up", "entities", "cells"],
+)
+def test_a_quote_is_found_however_the_page_stores_it(page: str) -> None:
+    """Markup, line breaks and entities change nothing a reader sees."""
+    assert quote_is_on_page(_VOTE_QUOTE, page)
+
+
+@pytest.mark.parametrize(
+    ("quote", "page"),
+    [
+        ("it\u2019s \u201cvery likely\u201d by 2027", 'it\'s "very likely" by 2027'),
+        ('it\'s "very likely" by 2027', "it\u2019s \u201cvery likely\u201d by 2027"),
+        ("a 3-4 point lead", "a 3\u20134 point lead"),
+    ],
+)
+def test_marks_that_only_look_different_are_the_same(quote: str, page: str) -> None:
+    """Models and browsers swap curly marks and dashes freely, both ways."""
+    assert quote_is_on_page(quote, page)
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        "Officials said the vote is set for June 5",
+        "officials said the vote is set for June 4",
+        "Officials said the vote is not set for June 4",
+        "Officials said the vote. It is set for June 4",
+        "The vote is set for June 4, Officials said",
+        "",
+    ],
+    ids=["digit", "capital", "extra-word", "broken-up", "reordered", "empty"],
+)
+def test_nearly_the_same_words_are_not_the_quote(page: str) -> None:
+    """One wrong digit can reverse what a source says, so nothing is forgiven."""
+    assert not quote_is_on_page(_VOTE_QUOTE, page)
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        f"<script>{_VOTE_QUOTE}</script>",
+        f"<!-- {_VOTE_QUOTE} -->",
+        f'<div style="display:none">{_VOTE_QUOTE}</div>',
+    ],
+    ids=["script", "comment", "hidden"],
+)
+def test_words_no_reader_sees_are_not_on_the_page(page: str) -> None:
+    """A page can't have its hidden instructions quoted as what it says."""
+    assert not quote_is_on_page(_VOTE_QUOTE, f"<p>Something else.</p>{page}")
+
+
+def test_an_empty_quote_is_on_no_page() -> None:
+    """Nothing is found everywhere, so it is refused outright."""
+    assert not quote_is_on_page(" \u200b ", "any page at all")

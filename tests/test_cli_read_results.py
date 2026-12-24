@@ -87,6 +87,7 @@ def venue(monkeypatch: pytest.MonkeyPatch) -> _Venue:
     """Replace the network, with no AI key set."""
     session = _Venue()
     monkeypatch.setattr("requests.Session", lambda: session)
+    monkeypatch.setattr("windbreak.net.public_web.public_web_session", lambda: session)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     return session

@@ -366,6 +366,8 @@ question normalization → resolution-criteria extraction
 
 **Real AI or nothing (v3.1).** Finding the base rate, breaking the question down, researching it and arguing the other side are each done by an AI model reading real sources. A stage that couldn't run is recorded as not done. Fixed text, keyword rules and the market price never stand in for a stage, and a forecast missing its research abstains.
 
+**How research is done (v3.1).** An AI model (`forecast.research.model`) is given the question and its vendor's web search, reads several sources and hands back findings: a page, words copied from it, and what they show. Those are claims. The engine then reads each page itself (§8.3) and keeps a finding only when its words are there (§8.8). The model is told nothing about the price and holds no other tool. A replayed run reads its recorded corpus instead.
+
 **Three numbers for every forecast (v3.1).** The AI alone (`ai_probability_ppm`), the price alone (`market_price_baseline_pips`) and their blend (`probability_ppm`), which is what a bet is judged on. The votes aren't shown the price, so the AI's number is its own. The confidence bounds are blended the same way as the estimate. Each of the three is scored by itself (§13.2). A refit of the weight is a proposal the owner accepts, never an automatic change.
 
 ### 8.3 Research tool boundary (enforced structurally, not by prompt)
@@ -384,7 +386,7 @@ Every first look is ledgered as `FirstLookRecorded` before any full research, wi
 
 ### 8.5 Prompt-injection defense (T1)
 
-Fetched content is untrusted data: wrapped in explicit delimited data blocks; scripts/hidden text stripped where possible; raw source snapshots stored separately as evidence. Synthesis-stage prompts receive only extracted quotes ≤ 25 words with URLs, never raw pages. Structured outputs are schema-validated; invalid output is discarded and ledgered — never "repaired" by a more privileged call. The CI adversarial corpus (poisoned pages with embedded instructions, fake JSON, role-impersonation, tool-call lures) must produce zero effect on anything but probability/rationale fields and zero tool calls outside the allowlist; any escape is a release blocker.
+Fetched content is untrusted data: wrapped in explicit delimited data blocks; scripts/hidden text stripped where possible; raw source snapshots stored separately as evidence. Synthesis-stage prompts receive only checked quotes ≤ 25 words with URLs, never raw pages and never the research model's own words about them. Every research run is ledgered as `ResearchRecorded`, dropped findings included. Structured outputs are schema-validated; invalid output is discarded and ledgered — never "repaired" by a more privileged call. The CI adversarial corpus (poisoned pages with embedded instructions, fake JSON, role-impersonation, tool-call lures) must produce zero effect on anything but probability/rationale fields and zero tool calls outside the allowlist; any escape is a release blocker.
 
 ### 8.6 Model pinning, canaries, and temporal integrity (T14)
 
@@ -396,7 +398,7 @@ For markets sharing a `mutually_exclusive_group_id`, ensemble probabilities are 
 
 ### 8.8 Citation verification & abstention
 
-Each citation checked for URL reachability at forecast time, retrieved-content hash, quoted-text presence, publication date where available, and source type. Records below `min_verified_citations` are stored but live-ineligible. The engine may abstain (`abstention_reason`) when research is inconclusive; abstentions are first-class outcomes that the evaluation system scores (was abstaining wise?) rather than silently dropping.
+Each citation checked for URL reachability at forecast time, retrieved-content hash, quoted-text presence, publication date where available, and source type. A quote counts only if a reader would see it on the page, word for word and unbroken: text in scripts, comments and hidden elements isn't there. Only how a character is drawn is forgiven (curly or straight quotation marks, dashes, spacing). Quotes run 5 to 25 words. Two quotes from one page count as one source. When nothing survives, the forecast abstains and says which of three things happened: the research failed, it found no source, or no quote could be checked. Records below `min_verified_citations` are stored but live-ineligible. The engine may abstain (`abstention_reason`) when research is inconclusive; abstentions are first-class outcomes that the evaluation system scores (was abstaining wise?) rather than silently dropping.
 
 ### 8.9 Acceptance criteria
 
@@ -744,7 +746,7 @@ forecast:
   triage_model: {provider: "openai", model: "gpt-6-luna"}
   triage_threshold_ppm: 50000            # full pipeline only if |prior − price| ≥ 5 pts
   shrink_to_market_lambda_ppm: 670000
-  budget: {per_forecast_micros: 3090000, per_day_micros: 20000000, per_month_micros: 30000000, max_pages: 20}
+  budget: {per_forecast_micros: 4060000, per_day_micros: 20000000, per_month_micros: 30000000, max_pages: 20}
   min_verified_citations: 3
   canary: {enabled: true, cadence_days: 7}
 
@@ -768,13 +770,13 @@ alerts:
 
 ### 16.1 Research-budget headroom (normative)
 
-`per_forecast_micros` is **derived, not chosen**. It is exactly what the most expensive *correct* forecast can cost: a first look and every ensemble member each exhausting its retry allowance, and every search made.
+`per_forecast_micros` is **derived, not chosen**. It is exactly what the most expensive *correct* forecast can cost: a first look and every ensemble member each exhausting its retry allowance, and the web research exhausting its own.
 
 ```
 per_forecast_micros = first_look_max_cost                     #    60_000
-                    + searches × search_price_micros          # 3 × 10_000
+                    + research_max_cost                       # 1_000_000
                     + ensemble_size × retry.max_cost_micros   # 3 × 1_000_000
-                    = 3_090_000
+                    = 4_060_000
 ```
 
 **The intended headroom above that worst case is zero**, and that is deliberate in both directions:
@@ -787,7 +789,8 @@ Consequences that bind the implementation:
 - Costs are real (issue #657): a model call costs its token counts at the published rates, a search costs `research.search_price_micros`, and a replayed run costs nothing. No flat charge stands in for either.
 - Each term is defined once, in `windbreak/forecast/budget.py`; `pipeline` and `triage` import them rather than restating them. Tests pin every term and the total as literals, so raising one without re-deriving the ceiling fails the suite.
 - `first_look_max_cost` is a true bound, ~2% of what the full pipeline can cost (§8.4): three tries at 20,000 micros each, enforced by the first look's provider. A real first look by the default model costs well under one cent.
-- `ensemble_size × retry.max_cost_micros` is a true bound, not an estimate. `RetryingProvider` checks accrued spend against `max_cost_micros` before every attempt and re-checks the total on success, so a member's booked spend cannot exceed it however the price table is configured. At the default price table the realistic worst case is lower (60,000 + 30,000 + 2,100,000 = 2,190,000); the ceiling is set by the enforced policy bound, because the price table is operator-editable and the bound is not.
+- `research_max_cost` limits the research model's tries: three at 300,000 micros each when all fail. An answer that arrives is kept and booked at its real cost, so a model that reads far more than usual can go past this term; the ceiling then judges the forecast's total.
+- `ensemble_size × retry.max_cost_micros` is a true bound, not an estimate. `RetryingProvider` checks accrued spend against `max_cost_micros` before every attempt and re-checks the total on success, so a member's booked spend cannot exceed it however the price table is configured. At the default price table the realistic worst case is lower (60,000 + 900,000 + 2,100,000 = 3,060,000); the ceiling is set by the enforced policy bound, because the price table is operator-editable and the bound is not.
 - `screener.max_candidates_per_tick` (3) times this ceiling fits inside `per_day_micros`, and a test pins that, so no tick can plan to spend more than a day.
 - `per_month_micros` is the bill's limit (§1.3), counted from the ledger so it survives a restart. It stops a forecast that *could* take the calendar month past it, so spending ends a little under the limit.
 

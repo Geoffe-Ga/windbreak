@@ -54,7 +54,6 @@ from windbreak.forecast.sandbox import (
     build_research_tools,
 )
 from windbreak.scheduler.provider_wiring import (
-    LiveProviderHttp,
     build_live_research_tools,
 )
 
@@ -552,7 +551,7 @@ def test_the_configured_cap_reaches_the_live_cache(tmp_path: Path) -> None:
     """
     cache_dir = tmp_path / "research-cache"
     config = _config_with_cache_cap(120)
-    tools = build_live_research_tools(config, _live_provider_http("a" * 100), cache_dir)
+    tools = build_live_research_tools(config, _CannedHttp("a" * 100), cache_dir)
 
     tools.fetch("https://research.local/first")
     tools.fetch("https://research.local/second")
@@ -720,18 +719,6 @@ class _CannedHttp:
         return HttpResponse(status_code=200, body=self._body, content_type="text/html")
 
 
-def _live_provider_http(body: str) -> LiveProviderHttp:
-    """Return live seams whose search and fetch both answer from memory.
-
-    Args:
-        body: The body the fetch seam returns.
-
-    Returns:
-        A `LiveProviderHttp` with no LLM routes and canned research seams.
-    """
-    return LiveProviderHttp(llm={}, search=_CannedHttp(body), fetch=_CannedHttp(body))
-
-
 def _config_with_cache_cap(cap: int) -> WindbreakConfig:
     """Return the default config with the research cache cap replaced.
 
@@ -746,7 +733,6 @@ def _config_with_cache_cap(cap: int) -> WindbreakConfig:
     research = dataclasses.replace(
         base.forecast.research,
         allowed_research_hosts=("research.local",),
-        search_endpoint_url="https://research.local/search",
         cache_max_bytes=cap,
     )
     forecast = dataclasses.replace(base.forecast, research=research)

@@ -20,10 +20,13 @@ sits on the probability/money path guarded by ``scripts/lint_no_floats.py``.
 from __future__ import annotations
 
 import hashlib
+import html
+import unicodedata
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
 from windbreak.forecast.sandbox import EgressDeniedError
+from windbreak.forecast.sanitize import sanitize_content
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -49,6 +52,25 @@ FAILURE_PUBLICATION_DATE_INVALID: Final = "publication_date_invalid"
 
 #: Failure code: the source type is not one of the SPEC S8.8 recognized kinds.
 FAILURE_UNKNOWN_SOURCE_TYPE: Final = "unknown_source_type"
+
+#: Punctuation that is drawn differently but means the same, unified before a
+#: quote is looked for.
+_LOOKALIKES: Final = str.maketrans(
+    {
+        "\u2018": "'",
+        "\u2019": "'",
+        "\u201a": "'",
+        "\u201c": '"',
+        "\u201d": '"',
+        "\u201e": '"',
+        "\u2010": "-",
+        "\u2011": "-",
+        "\u2012": "-",
+        "\u2013": "-",
+        "\u2014": "-",
+        "\u2212": "-",
+    }
+)
 
 #: The closed set of source types SPEC S8.8 will verify (SPEC S8.8).
 KNOWN_SOURCE_TYPES: frozenset[str] = frozenset(
@@ -134,6 +156,62 @@ def _publication_date_invalid(
     if publication_date.utcoffset() is None:
         return True
     return publication_date > as_of
+
+
+def _plain(text: str) -> str:
+    """Reduce text to the characters two copies of one sentence share.
+
+    Browsers, copying and models all change how a sentence is stored without
+    changing what it says: a curly quote becomes a straight one, a space becomes
+    a non-breaking one or vanishes between two table cells. This drops those
+    differences and no others, so every letter, digit and sign still has to
+    match, in order.
+
+    Args:
+        text: Visible text, with any HTML entities decoded.
+
+    Returns:
+        ``text`` with look-alike punctuation unified and all spacing removed.
+    """
+    unified = unicodedata.normalize("NFKC", text).translate(_LOOKALIKES)
+    return "".join(
+        char
+        for char in unified
+        if not char.isspace() and unicodedata.category(char) != "Cf"
+    )
+
+
+def quote_is_on_page(quote: str, content: str) -> bool:
+    """Return whether a reader of the page would find ``quote`` on it.
+
+    Only what the page shows counts. Words inside a script, a hidden element or
+    a comment aren't on the page as far as this is concerned, which is what stops
+    a page from having its hidden instructions quoted.
+
+    Args:
+        quote: The words said to be on the page.
+        content: The page as fetched.
+
+    Returns:
+        ``True`` if the words appear in the visible text, unbroken and in order.
+    """
+    wanted = _plain(quote)
+    return bool(wanted) and wanted in _plain(html.unescape(sanitize_content(content)))
+
+
+def publication_date_is_usable(
+    publication_date: datetime | None, as_of: datetime
+) -> bool:
+    """Return whether a source's publication date can be trusted (SPEC S8.8).
+
+    Args:
+        publication_date: The date the page gives, or ``None``.
+        as_of: When the page was read, with a UTC offset.
+
+    Returns:
+        ``True`` for no date, or one with an offset that isn't in the future.
+    """
+    return not _publication_date_invalid(publication_date, as_of)
 
 
 def _first_failure(content: str, citation: Citation, as_of: datetime) -> str | None:

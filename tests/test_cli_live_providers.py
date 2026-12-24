@@ -29,6 +29,7 @@ import pytest
 from windbreak.config.schema import (
     PROVIDER_TRANSPORT_CASSETTE,
     PROVIDER_TRANSPORT_LIVE,
+    ModelRef,
     ProviderTransportConfig,
     WindbreakConfig,
 )
@@ -151,7 +152,7 @@ def _ensemble_config(*providers: str) -> WindbreakConfig:
     Returns:
         The configuration under test.
     """
-    from windbreak.config.schema import EnsembleMemberConfig, ModelRef
+    from windbreak.config.schema import EnsembleMemberConfig
 
     base = _config()
     forecast = dataclasses.replace(
@@ -169,8 +170,6 @@ def test_the_first_looks_provider_needs_its_key_too(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The first look is a paid live call, so a run can't start without its key."""
-    from windbreak.config.schema import ModelRef
-
     monkeypatch.setenv(_ANTHROPIC_ENV, _ANTHROPIC_CANARY)
     monkeypatch.delenv(_OPENAI_ENV, raising=False)
     config = _ensemble_config("anthropic")
@@ -228,25 +227,14 @@ def test_a_repeated_provider_builds_one_transport() -> None:
 
 
 @pytest.mark.usefixtures("_keys")
-def test_live_page_reads_carry_no_key_and_keep_to_the_public_web(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_live_page_reads_carry_no_key_and_keep_to_the_public_web() -> None:
     """The shipped page reader is the public-web one (issue #651): it holds no
     credential, and it won't dial this machine whatever a name leads to.
     """
     from windbreak.forecast.providers.http_cassettes import HttpRequest
     from windbreak.net.public_web import NonPublicAddressError, PublicWebTransport
 
-    monkeypatch.setenv("RESEARCH_SEARCH_API_KEY", _ANTHROPIC_CANARY)
-    base = _ensemble_config("anthropic")
-    research = dataclasses.replace(
-        base.forecast.research, search_endpoint_url="https://api.anthropic.com/search"
-    )
-    config = dataclasses.replace(
-        base, forecast=dataclasses.replace(base.forecast, research=research)
-    )
-
-    resolved = _resolve_provider_http(config)
+    resolved = _resolve_provider_http(_ensemble_config("anthropic"))
 
     assert resolved is not None
     assert isinstance(resolved.fetch, PublicWebTransport)
@@ -254,6 +242,18 @@ def test_live_page_reads_carry_no_key_and_keep_to_the_public_web(
     assert _ANTHROPIC_CANARY not in str(session.headers)
     with pytest.raises(NonPublicAddressError):
         resolved.fetch.send(HttpRequest(method="GET", url="http://127.0.0.1/", body=""))
+
+
+def _config_naming_no_anthropic_model() -> WindbreakConfig:
+    """Return a configuration whose allowlist leaves Anthropic's host out."""
+    base = _config()
+    research = dataclasses.replace(
+        base.forecast.research, model=ModelRef("openai", "model-x")
+    )
+    forecast = dataclasses.replace(
+        base.forecast, vote_ensemble=(), ensemble=(), research=research
+    )
+    return dataclasses.replace(base, forecast=forecast)
 
 
 def test_an_undeclared_provider_host_refuses_to_start() -> None:
@@ -268,9 +268,7 @@ def test_an_undeclared_provider_host_refuses_to_start() -> None:
     """
     from windbreak.main import _live_http_for
 
-    base = _config()
-    forecast = dataclasses.replace(base.forecast, vote_ensemble=(), ensemble=())
-    config = dataclasses.replace(base, forecast=forecast)
+    config = _config_naming_no_anthropic_model()
 
     with pytest.raises(ValueError, match="allowlist"):
         _live_http_for(
@@ -282,9 +280,7 @@ def test_the_undeclared_host_refusal_names_the_host() -> None:
     """An operator needs to know which host was not declared."""
     from windbreak.main import _live_http_for
 
-    base = _config()
-    forecast = dataclasses.replace(base.forecast, vote_ensemble=(), ensemble=())
-    config = dataclasses.replace(base, forecast=forecast)
+    config = _config_naming_no_anthropic_model()
 
     with pytest.raises(ValueError) as excinfo:
         _live_http_for(
@@ -292,3 +288,36 @@ def test_the_undeclared_host_refusal_names_the_host() -> None:
         )
 
     assert "api.anthropic.com" in str(excinfo.value)
+
+
+def test_the_research_models_provider_needs_its_key_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Research is a paid live call, so a run can't start without its key."""
+    monkeypatch.setenv(_ANTHROPIC_ENV, _ANTHROPIC_CANARY)
+    monkeypatch.delenv(_OPENAI_ENV, raising=False)
+    base = _ensemble_config("anthropic")
+    research = dataclasses.replace(
+        base.forecast.research, model=ModelRef("openai", "model-x")
+    )
+    config = dataclasses.replace(
+        base, forecast=dataclasses.replace(base.forecast, research=research)
+    )
+
+    with pytest.raises(ValueError, match=_OPENAI_ENV):
+        _resolve_provider_http(config)
+
+
+@pytest.mark.usefixtures("_keys")
+def test_research_gets_longer_to_answer_than_a_vote() -> None:
+    """The model reads several pages first, so a vote's time limit would cut it
+    off after the money was spent.
+    """
+    resolved = _resolve_provider_http(_config())
+
+    assert resolved is not None
+    waits = [
+        vars(transport)["_timeout_seconds"]
+        for transport in (resolved.llm["anthropic"], resolved.research)
+    ]
+    assert waits == [120, 300]
