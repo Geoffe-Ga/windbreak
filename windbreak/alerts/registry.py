@@ -235,9 +235,9 @@ ALERT_REGISTRY: Final[Mapping[AlertType, AlertRegistration]] = MappingProxyType(
         ),
         AlertType.OUTAGE: AlertRegistration(
             AlertSeverity.WARNING,
-            "The exchange or the account can't be reached.",
-            "Nothing, if it's short: the bot carries on by itself when it's over. If "
-            "it lasts, check your internet connection and the exchange's status page.",
+            "The exchange or the account couldn't be reached for an hour.",
+            "Check your internet connection and the exchange's status page. The bot "
+            "carries on by itself when it's over.",
         ),
     }
 )

@@ -147,11 +147,8 @@ class VerificationOutcome(enum.Enum):
     UNREADABLE = enum.auto()
 
 
-#: The outcomes the operator hears about, and as what.
-_ALERT_BY_PROBLEM = {
-    VerificationOutcome.BREACH: AlertType.RECONCILIATION_MISMATCH,
-    VerificationOutcome.UNREADABLE: AlertType.OUTAGE,
-}
+#: What the dispatcher calls an account that can't be read (issue #734).
+_OUTAGE_SOURCE = "account"
 
 
 @dataclass(frozen=True, slots=True)
@@ -1344,18 +1341,22 @@ class ReadOnlyVerifier:
         """Record one cycle, and say so when it's the start of a problem.
 
         The event lands before any alert, so an alert that fails can't lose it.
-        A problem that lasts is alerted once, not on every beat.
+        A mismatch that lasts is alerted once, not on every beat. An account that
+        can't be read is an outage, which the dispatcher follows from beat to beat.
 
         Args:
             snapshot: The cycle's result.
             message: What to tell the operator if it's a problem.
         """
         self._record(snapshot)
+        if snapshot.outcome is VerificationOutcome.UNREADABLE:
+            self._dispatcher.trouble(_OUTAGE_SOURCE, message)
+        else:
+            self._dispatcher.over(_OUTAGE_SOURCE)
         started = snapshot.outcome is not self._last_outcome
         self._last_outcome = snapshot.outcome
-        alert = _ALERT_BY_PROBLEM.get(snapshot.outcome)
-        if started and alert is not None:
-            self._dispatcher.dispatch(alert, message)
+        if started and snapshot.outcome is VerificationOutcome.BREACH:
+            self._dispatcher.dispatch(AlertType.RECONCILIATION_MISMATCH, message)
 
     def _cash_drift(
         self, observed_cash: MoneyMicros, expectations: LedgerExpectations

@@ -816,8 +816,8 @@ resumes on the first beat after it ends:
 
 | What went wrong | What happens meanwhile |
 | --- | --- |
-| The internet or the exchange can't be reached | The beat fails (`mode=TICK_FAILED`), one `outage` alert, and the next beat tries again |
-| The account can't be read | `VerificationUnreadable`, one `outage` alert, and every bet is refused |
+| The internet or the exchange can't be reached | The beat fails (`mode=TICK_FAILED`), an `outage` alert if it lasts an hour, and the next beat tries again |
+| The account can't be read | `VerificationUnreadable`, an `outage` alert if it lasts an hour, and every bet is refused |
 | The exchange has paused or closed | Every bet is refused as "exchange not open for trading" |
 | The AI doesn't answer | The market is asked about again an hour later |
 | The disk is nearly full | The beat does nothing (`mode=DISK_FULL`), and one `disk halt` alert says how much room it needs |
@@ -1613,8 +1613,11 @@ it.
   nothing failed, it was never meant for you.
 - **A message that no sink took** isn't counted as sent. A stop goes out with its
   next alarm, and a reminder or a statement is tried again an hour later.
-- **An outage is the one message that may need nothing from you.** It is sent once,
-  as `outage`, and the bot carries on when it's over (issue #673).
+- **An outage is sent once it has lasted an hour,** as one `outage` message, and the
+  bot carries on when it's over. A shorter one is only logged and recorded. The
+  ledger's `OutageNoted` rows say when each began, when you were told and when it
+  ended, so a restart in the middle neither starts the hour again nor sends a
+  second message. If the internet itself is down, the message is tried every hour.
 - `OwnerMessageSent` rows on the ledger are why a restart repeats nothing.
   Without a sink the log counts as sent, so set one up before the first payday: what
   was already logged isn't sent again.

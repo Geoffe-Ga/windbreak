@@ -71,7 +71,9 @@ class _Run:
             clock: The clock every stage reads.
             phone: The owner's phone.
         """
-        alerts = QuietDispatcher([phone], ledger_writer=LoggingLedgerWriter())
+        alerts = QuietDispatcher(
+            [phone], ledger_writer=LoggingLedgerWriter(), clock=clock
+        )
         books = folder / "books"
         _empty_account(books)
         self.deps: PaperTickDeps = build_story(
@@ -180,19 +182,22 @@ def _lose_the_account(run: _Run) -> None:
 
 
 @pytest.mark.parametrize("outage", [_lose_the_connection, _lose_the_account])
-def test_an_outage_is_one_message_that_asks_for_nothing(
+def test_an_outage_that_lasts_is_one_message(
     tmp_path: Path, phone: _Phone, outage: Callable[[_Run], None]
 ) -> None:
-    """It never says to restart, and a real stop right after it is still sent."""
-    run = _Run(tmp_path, StoryClock(), phone)
+    """Nobody is told of a short one, and a real stop right after is still sent."""
+    clock = StoryClock()
+    run = _Run(tmp_path, clock, phone)
     run.beat()
 
     outage(run)
+    run.beat()
+    assert phone.received == []
     for _ in range(3):
         run.beat()
     [(kind, words)] = phone.received
     assert kind is AlertType.OUTAGE
-    assert "What to do: Nothing, if it's short" in words
+    assert "carries on by itself when it's over" in words
     assert "start the bot again" not in words
 
     _break_the_ledger(run, tmp_path)

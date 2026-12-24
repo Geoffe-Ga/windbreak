@@ -32,6 +32,7 @@ reads every beat as a transition and pages every beat, which at the issues' own
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import logging
 import signal
@@ -71,6 +72,7 @@ from windbreak.main import (
     _build_beat_supervisor,
     _build_dashboard_status_source,
     _build_paper_on_beat,
+    _resolve_on_beat,
     main,
     run_loop,
 )
@@ -1503,6 +1505,65 @@ def test_only_an_outage_is_told_as_one(error: Exception, alert_type: AlertType) 
     told = [delivered[0] for delivered in sink.delivered]
     later = [AlertType.HALT_KILL] if alert_type is AlertType.OUTAGE else []
     assert told == [alert_type, *later]
+
+
+def test_an_outage_is_followed_on_the_ledger_across_a_restart(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Told once it has lasted an hour, whichever run it began in (issue #734)."""
+    sink = _RecordingSink()
+    now = [1_800_000_000]
+    monkeypatch.setattr("windbreak.main.build_sinks", lambda *_a, **_k: [sink])
+    monkeypatch.setattr("windbreak.alerts.quiet.time.time", lambda: now[0])
+    ledger_path = tmp_path / "ledger.db"
+    args = argparse.Namespace(ledger_path=ledger_path, process="pipeline")
+
+    def _out(seq: int) -> BeatReport | None:
+        """Fail to reach the exchange."""
+        raise requests.ConnectionError("reset")
+
+    for _ in range(4):
+        _composed_supervisor(args).observe(1, _out)
+        now[0] += 1_800
+    back = _composed_supervisor(args)
+    back.observe(1, lambda _: BeatReport(mode="PAPER"))
+
+    [(kind, _, message)] = sink.delivered
+    assert kind is AlertType.OUTAGE
+    assert message.startswith("For over an hour: beat seq=1 failed: ConnectionError")
+    with contextlib.closing(SqliteLedgerStore(ledger_path)) as store:
+        stages = [
+            json.loads(record.payload_json)["data"]["stage"]
+            for record in store.read_all()
+            if record.event_type == "OutageNoted"
+        ]
+    assert stages == ["started", "told", "over"]
+
+
+def test_a_run_that_can_t_start_for_an_outage_counts_towards_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It still ends, so that whatever runs it tries again."""
+    said: list[tuple[str, str]] = []
+
+    class _Alerts:
+        """Keeps what it is told."""
+
+        def trouble(self, source: str, message: str) -> None:
+            """Keep it."""
+            said.append((source, message))
+
+    def _refuse(*_: object, **__: object) -> None:
+        """Fail the way an unreachable exchange does."""
+        raise requests.ConnectionError("reset")
+
+    monkeypatch.setattr("windbreak.main._paper_activated", lambda *_: True)
+    monkeypatch.setattr("windbreak.main._build_paper_on_beat", _refuse)
+
+    with pytest.raises(requests.ConnectionError):
+        _resolve_on_beat(argparse.Namespace(), WindbreakConfig(), alert_root=_Alerts)
+
+    assert said == [("exchange", "can't start: ConnectionError: reset")]
 
 
 def test_the_composed_supervisor_ledgers_to_the_configured_ledger_path(

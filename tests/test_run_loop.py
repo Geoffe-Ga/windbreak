@@ -27,12 +27,10 @@ import logging
 import signal
 import threading
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+
+import pytest
 
 from windbreak.main import ShutdownState, _install_signal_handlers, run_loop
-
-if TYPE_CHECKING:
-    import pytest
 
 
 @dataclass
@@ -270,3 +268,22 @@ def test_install_signal_handlers_sigterm_sets_event_and_records_reason() -> None
 
     assert state.stop_event.is_set()
     assert state.reason == "SIGTERM"
+
+
+@pytest.mark.parametrize(
+    ("stopped", "reason", "expected"),
+    [
+        (True, "SIGTERM", "SIGTERM"),
+        (True, None, "signal"),
+        (False, None, "max_beats"),
+    ],
+)
+def test_a_finished_process_says_why_it_stopped(
+    stopped: bool, reason: str | None, expected: str
+) -> None:
+    """The recorded signal wins; a process nobody stopped used up its beats."""
+    state = ShutdownState(reason=reason)
+    if stopped:
+        state.stop_event.set()
+
+    assert state.why() == expected

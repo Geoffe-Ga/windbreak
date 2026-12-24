@@ -51,6 +51,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 import threading
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -73,6 +74,7 @@ from windbreak.ledger.store import (
     LedgerLockedError,
     SqliteLedgerStore,
 )
+from windbreak.main import main
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -509,3 +511,43 @@ def test_a_negative_busy_timeout_is_refused_before_anything_is_opened(
         "ledger"
     )
     assert not db_path.exists()
+
+
+@pytest.mark.parametrize("verb", ["set-research-budget", "run"])
+def test_a_locked_ledger_ends_the_command_with_one_line(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    verb: str,
+) -> None:
+    """The reason is on the log, and no traceback follows it (issue #518)."""
+    db_path = tmp_path / "ledger.db"
+    holder = _held_write_lock(db_path, in_wal=True)
+    monkeypatch.setattr(
+        "windbreak.main.SqliteLedgerStore",
+        partial(SqliteLedgerStore, busy_timeout_millis=NO_WAIT_MILLIS),
+    )
+    argv = {
+        "set-research-budget": ["--per-day-micros", "0", "--note", "stop"],
+        "run": ["--max-beats", "1", "--heartbeat-interval", "0"],
+    }[verb]
+    try:
+        exit_code = main([verb, "--ledger-path", str(db_path), *argv])
+    finally:
+        holder.rollback()
+        holder.close()
+
+    logged = capsys.readouterr().err
+    assert exit_code == 1
+    assert logged.count("FATAL: cannot open the ledger") == 1
+    assert "Traceback" not in logged
+
+
+def test_a_ledger_that_can_t_be_opened_for_another_reason_still_says_where(
+    tmp_path: Path,
+) -> None:
+    """Only a held lock has been explained already. The rest is a fault to trace."""
+    unopenable = tmp_path / "no" / "such" / "folder" / "ledger.db"
+
+    with pytest.raises(sqlite3.OperationalError, match="unable to open"):
+        main(["run", "--max-beats", "1", "--ledger-path", str(unopenable)])
