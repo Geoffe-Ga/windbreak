@@ -860,9 +860,12 @@ def test_an_induced_report_volume_fault_is_survived_and_stays_loud(
 
     Issue #473's item 3, and the outside view of PR #460. The fault is induced
     from the filesystem, not from a patched object: the run's ``--report-dir``
-    is replaced by a regular *file* mid-run, which is what a bind mount that
-    came back wrong looks like. ``run_single_tick`` writes this ISO week's
-    report on every tick, and that write over a non-directory raises
+    turns into a regular *file* mid-run, which is what a bind mount that came
+    back wrong looks like. It is a link, and :func:`_mount` changes what it
+    points at in one step, so no tick can find the path missing. Deleting the
+    directory and then writing a file in its place left a gap in which a tick
+    failed with ``FileNotFoundError``, a different fault. ``run_single_tick``
+    writes this ISO week's report on every tick, and that write over a non-directory raises
     :class:`~windbreak.reports.WeeklyReportDirectoryError` -- one diagnosis for
     the one fault, whichever of its two syscalls notices (#551), which is what
     makes the derived expectation below a fact rather than a coin flip (#550).
@@ -893,8 +896,13 @@ def test_an_induced_report_volume_fault_is_survived_and_stays_loud(
         tmp_path: pytest's per-test temporary directory.
     """
     config = _prepared_run(run_root)
+    healthy, repaired = tmp_path / "healthy", tmp_path / "repaired"
+    place_track_records(healthy)
+    place_track_records(repaired)
+    broken = tmp_path / "broken"
+    broken.write_text("", encoding="utf-8")
     report_dir = tmp_path / "reports"
-    place_track_records(report_dir)
+    _mount(healthy, at=report_dir)
     running = _spawn_phase(
         launcher, run_root, config, name="fault", report_dir=report_dir
     )
@@ -907,8 +915,7 @@ def test_an_induced_report_volume_fault_is_survived_and_stays_loud(
     )
     clean_beats = _modes(run_root.ledger_path)
 
-    shutil.rmtree(report_dir)
-    report_dir.write_text("", encoding="utf-8")
+    _mount(broken, at=report_dir)
     _await_condition(
         lambda: any(
             mode == MODE_TICK_FAILED for _, mode in _modes(run_root.ledger_path)
@@ -919,8 +926,7 @@ def test_an_induced_report_volume_fault_is_survived_and_stays_loud(
     alive_during_the_fault = running.is_running()
     raised = _induced_failure_text(report_dir)
 
-    report_dir.unlink()
-    place_track_records(report_dir)
+    _mount(repaired, at=report_dir)
     failed_beat = max(
         beat for beat, mode in _modes(run_root.ledger_path) if mode == MODE_TICK_FAILED
     )
@@ -955,6 +961,21 @@ def test_an_induced_report_volume_fault_is_survived_and_stays_loud(
     verify_ledger_chain(run_root.ledger_path)
 
 
+def _mount(volume: Path, *, at: Path) -> None:
+    """Point ``at`` to ``volume`` in one step, replacing what it pointed to.
+
+    A rename over an existing link is atomic, so another process reading ``at``
+    sees the old volume or the new one and never neither.
+
+    Args:
+        volume: What the path should lead to.
+        at: The path to repoint.
+    """
+    incoming = at.with_name(f"{at.name}.incoming")
+    incoming.symlink_to(volume)
+    incoming.replace(at)
+
+
 def _induced_failure_text(report_dir: Path) -> str:
     """Return the ``Type: message`` text the induced report-volume fault raises.
 
@@ -967,8 +988,8 @@ def _induced_failure_text(report_dir: Path) -> str:
 
     Since issue #551 that call fails **one** way for this one fault, whichever
     of its two syscalls notices, so the derivation no longer depends on which
-    side of a 0.188ms window the parent's ``write_text`` landed on -- which is
-    what made this assertion a coin flip (#550). It is also now the real write
+    of them the parent's change landed between -- which is what made this
+    assertion a coin flip (#550). It is also now the real write
     call rather than a hand-reproduced ``mkdir``, so a future change to how the
     report write diagnoses this fault moves the expectation with it.
 
