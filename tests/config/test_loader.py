@@ -314,6 +314,44 @@ def test_a_fill_can_never_be_allowed_more_than_the_whole_book(
         load_config(write_config(tmp_path, mapping))
 
 
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [
+        ("live_slippage_ratio_limit_ppm", 0),
+        ("live_slippage_ratio_limit_ppm", -1),
+        ("live_brier_degradation_band_ppm", -1),
+        ("live_brier_degradation_band_ppm", 1_000_001),
+    ],
+)
+def test_a_live_limit_that_can_t_be_meant_is_refused(
+    spec16_dict: dict[str, Any],
+    tmp_path: Path,
+    write_config: Callable[[Path, dict[str, Any]], Path],
+    setting: str,
+    value: int,
+) -> None:
+    """A slip here would demote the bot on every sample, or never (issue #200)."""
+    mapping = copy.deepcopy(spec16_dict)
+    mapping["evaluation"][setting] = value
+
+    with pytest.raises(ConfigError, match=rf"evaluation\.{setting}"):
+        load_config(write_config(tmp_path, mapping))
+
+
+def test_no_live_degradation_at_all_can_be_asked_for(
+    spec16_dict: dict[str, Any],
+    tmp_path: Path,
+    write_config: Callable[[Path, dict[str, Any]], Path],
+) -> None:
+    """Zero is strict, not a mistake."""
+    mapping = copy.deepcopy(spec16_dict)
+    mapping["evaluation"]["live_brier_degradation_band_ppm"] = 0
+
+    config = load_config(write_config(tmp_path, mapping))
+
+    assert config.evaluation.live_brier_degradation_band_ppm == 0
+
+
 def test_bootstrap_confidence_rejects_negative(
     spec16_dict: dict[str, Any],
     tmp_path: Path,

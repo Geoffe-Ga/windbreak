@@ -491,13 +491,13 @@ class Sweeper:
         observed = quote.best_bids.get(order.side)
         if baseline is None or observed is None:
             return None
-        threshold = self._move_ticks(meta) * quote.price_tick_pips
-        if abs(observed - baseline) > threshold:
+        limit = self._move_ticks(meta)
+        if abs(observed - baseline) > limit * quote.price_tick_pips:
             return _MoveBreach(
                 baseline_price_pips=baseline,
                 observed_price_pips=observed,
                 price_tick_pips=quote.price_tick_pips,
-                threshold_ticks=self._move_ticks(meta),
+                threshold_ticks=limit,
             )
         return None
 

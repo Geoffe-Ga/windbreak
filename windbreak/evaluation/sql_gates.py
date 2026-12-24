@@ -37,8 +37,9 @@ Two numeric hazards drive the architecture:
   exactly rather than merely within the crosscheck's ``+/-1`` safety tolerance.
 
 Unresolved markets are excluded exactly as the Python path excludes them: every
-query is an ``INNER JOIN`` of ``forecasts`` against ``resolutions``, so a
-forecast whose market never resolved contributes to no metric.
+query is an ``INNER JOIN`` of ``ranked_forecasts`` against ``resolutions``, so a
+forecast whose market never resolved contributes to no metric. That view is also
+where a market forecast more than once is narrowed to the one forecast that counts.
 """
 
 from __future__ import annotations
@@ -357,12 +358,11 @@ def _hk_sharpness(count: int, sum_p: int, sum_pp: int) -> int:
         sum_pp: ``sum(p^2)``, in ppm^2.
 
     Returns:
-        ``floor(variance_numerator / (n^2 * PPM_SCALE))``.
-
-    Raises:
-        ValueError: If the forecast variance is zero.
+        ``floor(variance_numerator / (n^2 * PPM_SCALE))``. Forecasts that are all
+        the same have a sharpness of ``0``; only a calibration fit needs them to
+        differ.
     """
-    variance_numerator = _variance_numerator(count, sum_p, sum_pp)
+    variance_numerator = count * sum_pp - sum_p * sum_p
     return _local_floor_div(variance_numerator, count * count * _PPM_SCALE)
 
 
@@ -477,6 +477,23 @@ _CREATE_FORECASTS_SQL = (
     ")"
 )
 
+#: DDL for the view the queries read forecasts through (issue #200). A market can
+#: be forecast more than once, and only its latest forecast is scored: the latest
+#: of all, of those traded or skipped, or of those live or on paper, depending on
+#: what a metric compares. Each rank is 1 for that one. The ledger never gives two
+#: forecasts the same sequence; if it did, the first one recorded would win, as it
+#: does on the Python path.
+_CREATE_RANKED_FORECASTS_SQL = (
+    "CREATE VIEW ranked_forecasts AS SELECT *, "
+    "ROW_NUMBER() OVER (PARTITION BY market_ticker "
+    "ORDER BY created_sequence DESC, rowid) AS rank_in_market, "
+    "ROW_NUMBER() OVER (PARTITION BY market_ticker, traded "
+    "ORDER BY created_sequence DESC, rowid) AS rank_in_traded, "
+    "ROW_NUMBER() OVER (PARTITION BY market_ticker, live "
+    "ORDER BY created_sequence DESC, rowid) AS rank_in_track "
+    "FROM forecasts"
+)
+
 #: DDL for the projected ``resolutions`` table (one row per resolved market).
 _CREATE_RESOLUTIONS_SQL = (
     "CREATE TABLE resolutions ("
@@ -584,6 +601,7 @@ def create_gate_database(inputs: EvaluationInputs) -> sqlite3.Connection:
     conn = sqlite3.connect(":memory:")
     _register_udfs(conn)
     conn.execute(_CREATE_FORECASTS_SQL)
+    conn.execute(_CREATE_RANKED_FORECASTS_SQL)
     conn.execute(_CREATE_RESOLUTIONS_SQL)
     conn.execute(_CREATE_EXECUTION_RECORDS_SQL)
     forecast_rows = [_forecast_row(forecast) for forecast in inputs.forecasts]
@@ -612,8 +630,9 @@ SELECT hk_ceil_div(
   SUM((f.probability_ppm - r.outcome_ppm)
       * (f.probability_ppm - r.outcome_ppm)),
   COUNT(*) * 1000000)
-FROM forecasts AS f
+FROM ranked_forecasts AS f
 JOIN resolutions AS r ON f.market_ticker = r.market_ticker
+WHERE f.rank_in_market = 1
 """,
     "brier_skill_vs_executable_price": """
 SELECT hk_skill(
@@ -621,29 +640,33 @@ SELECT hk_skill(
       * (f.probability_ppm - r.outcome_ppm)),
   SUM((f.baseline_ppm - r.outcome_ppm)
       * (f.baseline_ppm - r.outcome_ppm)))
-FROM forecasts AS f
+FROM ranked_forecasts AS f
 JOIN resolutions AS r ON f.market_ticker = r.market_ticker
+WHERE f.rank_in_market = 1
 """,
     "log_score": """
 SELECT hk_ceil_div(
   SUM(hk_surprisal(f.probability_ppm, r.outcome_ppm)),
   COUNT(*))
-FROM forecasts AS f
+FROM ranked_forecasts AS f
 JOIN resolutions AS r ON f.market_ticker = r.market_ticker
+WHERE f.rank_in_market = 1
 """,
     "expected_calibration_error": """
 SELECT hk_ceil_div(
   SUM(bin_deviation),
   (SELECT COUNT(*)
-   FROM forecasts AS f
-   JOIN resolutions AS r ON f.market_ticker = r.market_ticker))
+   FROM ranked_forecasts AS f
+   JOIN resolutions AS r ON f.market_ticker = r.market_ticker
+   WHERE f.rank_in_market = 1))
 FROM (
   SELECT ABS(
     SUM(f.probability_ppm)
     - SUM(CASE WHEN r.outcome_ppm = 1000000 THEN 1 ELSE 0 END) * 1000000
   ) AS bin_deviation
-  FROM forecasts AS f
+  FROM ranked_forecasts AS f
   JOIN resolutions AS r ON f.market_ticker = r.market_ticker
+  WHERE f.rank_in_market = 1
   GROUP BY MIN(f.probability_ppm / 100000, 9)
 )
 """,
@@ -656,8 +679,9 @@ FROM (
     SUM(r.outcome_ppm) AS sum_o,
     SUM(f.probability_ppm * f.probability_ppm) AS sum_pp,
     SUM(f.probability_ppm * r.outcome_ppm) AS sum_po
-  FROM forecasts AS f
+  FROM ranked_forecasts AS f
   JOIN resolutions AS r ON f.market_ticker = r.market_ticker
+  WHERE f.rank_in_market = 1
 )
 """,
     "calibration_intercept": """
@@ -669,8 +693,9 @@ FROM (
     SUM(r.outcome_ppm) AS sum_o,
     SUM(f.probability_ppm * f.probability_ppm) AS sum_pp,
     SUM(f.probability_ppm * r.outcome_ppm) AS sum_po
-  FROM forecasts AS f
+  FROM ranked_forecasts AS f
   JOIN resolutions AS r ON f.market_ticker = r.market_ticker
+  WHERE f.rank_in_market = 1
 )
 """,
     "sharpness": """
@@ -680,77 +705,62 @@ FROM (
     COUNT(*) AS n,
     SUM(f.probability_ppm) AS sum_p,
     SUM(f.probability_ppm * f.probability_ppm) AS sum_pp
-  FROM forecasts AS f
+  FROM ranked_forecasts AS f
   JOIN resolutions AS r ON f.market_ticker = r.market_ticker
+  WHERE f.rank_in_market = 1
 )
 """,
     "traded_vs_skipped_brier_delta": """
 SELECT hk_delta(
   (SELECT SUM((f.probability_ppm - r.outcome_ppm)
               * (f.probability_ppm - r.outcome_ppm))
-   FROM forecasts AS f
+   FROM ranked_forecasts AS f
    JOIN resolutions AS r ON f.market_ticker = r.market_ticker
-   WHERE f.traded = 0),
+   WHERE f.traded = 0 AND f.rank_in_traded = 1),
   (SELECT COUNT(*)
-   FROM forecasts AS f
+   FROM ranked_forecasts AS f
    JOIN resolutions AS r ON f.market_ticker = r.market_ticker
-   WHERE f.traded = 0),
+   WHERE f.traded = 0 AND f.rank_in_traded = 1),
   (SELECT SUM((f.probability_ppm - r.outcome_ppm)
               * (f.probability_ppm - r.outcome_ppm))
-   FROM forecasts AS f
+   FROM ranked_forecasts AS f
    JOIN resolutions AS r ON f.market_ticker = r.market_ticker
-   WHERE f.traded = 1),
+   WHERE f.traded = 1 AND f.rank_in_traded = 1),
   (SELECT COUNT(*)
-   FROM forecasts AS f
+   FROM ranked_forecasts AS f
    JOIN resolutions AS r ON f.market_ticker = r.market_ticker
-   WHERE f.traded = 1))
+   WHERE f.traded = 1 AND f.rank_in_traded = 1))
 """,
     "live_slippage_ratio": """
 SELECT hk_ratio(SUM(actual_cost_micros), SUM(modeled_cost_micros))
 FROM (
   SELECT actual_cost_micros, modeled_cost_micros
   FROM execution_records
-  ORDER BY created_sequence DESC
+  ORDER BY created_sequence DESC, rowid
   LIMIT ?
 )
 """,
     "live_brier_degradation": """
-WITH live_latest AS (
-  SELECT f.probability_ppm AS probability_ppm, r.outcome_ppm AS outcome_ppm,
-         f.created_sequence AS created_sequence
-  FROM forecasts AS f
+WITH scored AS (
+  SELECT f.live AS live, f.market_ticker AS market_ticker,
+         f.created_sequence AS created_sequence,
+         (f.probability_ppm - r.outcome_ppm)
+         * (f.probability_ppm - r.outcome_ppm) AS term
+  FROM ranked_forecasts AS f
   JOIN resolutions AS r ON f.market_ticker = r.market_ticker
-  WHERE f.live = 1
-    AND f.created_sequence = (
-      SELECT MAX(f2.created_sequence) FROM forecasts AS f2
-      JOIN resolutions AS r2 ON f2.market_ticker = r2.market_ticker
-      WHERE f2.market_ticker = f.market_ticker AND f2.live = 1)
+  WHERE f.rank_in_track = 1
 ),
 live_windowed AS (
-  SELECT probability_ppm, outcome_ppm FROM live_latest
-  ORDER BY created_sequence DESC
+  SELECT term FROM scored
+  WHERE live = 1
+  ORDER BY created_sequence DESC, market_ticker
   LIMIT ?
-),
-paper_latest AS (
-  SELECT f.probability_ppm AS probability_ppm, r.outcome_ppm AS outcome_ppm
-  FROM forecasts AS f
-  JOIN resolutions AS r ON f.market_ticker = r.market_ticker
-  WHERE f.live = 0
-    AND f.created_sequence = (
-      SELECT MAX(f2.created_sequence) FROM forecasts AS f2
-      JOIN resolutions AS r2 ON f2.market_ticker = r2.market_ticker
-      WHERE f2.market_ticker = f.market_ticker AND f2.live = 0)
-),
-paper_resolved AS (
-  SELECT probability_ppm, outcome_ppm FROM paper_latest
 )
 SELECT hk_degradation(
-  (SELECT SUM((probability_ppm - outcome_ppm) * (probability_ppm - outcome_ppm))
-   FROM live_windowed),
+  (SELECT SUM(term) FROM live_windowed),
   (SELECT COUNT(*) FROM live_windowed),
-  (SELECT SUM((probability_ppm - outcome_ppm) * (probability_ppm - outcome_ppm))
-   FROM paper_resolved),
-  (SELECT COUNT(*) FROM paper_resolved))
+  (SELECT SUM(term) FROM scored WHERE live = 0),
+  (SELECT COUNT(*) FROM scored WHERE live = 0))
 """,
 }
 

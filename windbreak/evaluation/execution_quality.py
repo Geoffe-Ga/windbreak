@@ -15,10 +15,7 @@ record set is empty-but-valid and returns the
 mirroring ``traded_vs_skipped_brier_delta``'s empty-cohort handling.
 
 :class:`ExecutionQualityRecorded` is the ledger event carrying one record's full
-shape; it derives its base :class:`~windbreak.ledger.events.Event` fields through
-a LOCAL :func:`_derive_typed_event` (the deliberate house pattern used in
-:mod:`windbreak.evaluation.preregistration` / :mod:`windbreak.evaluation.crosscheck`),
-so this issue never touches the ledger's central ``EVENT_TYPES`` map.
+shape.
 
 Every division routes through the sanctioned
 :func:`windbreak.numeric.rounding.divide` with an explicit
@@ -33,7 +30,7 @@ from typing import TYPE_CHECKING, Protocol
 
 from windbreak.connector.fills import walk_taker_fill
 from windbreak.evaluation.cohorts import UNDEFINED, UndefinedBrier
-from windbreak.ledger.events import Event
+from windbreak.ledger.events import Event, derive_typed_event
 from windbreak.numeric.rounding import RoundingDirection, divide
 
 if TYPE_CHECKING:
@@ -46,12 +43,6 @@ if TYPE_CHECKING:
 #: One whole ratio expressed in ppm (1.0 == 1_000_000 ppm), and the scaling
 #: factor lifting a cost ratio into ppm space.
 _PPM_SCALE = 1_000_000
-
-#: Payload schema version stamped on this module's events. Replicated locally
-#: (rather than imported from :mod:`windbreak.ledger.events`'s private copy, out
-#: of this issue's scope) so a payload-shape change here can be versioned
-#: without reaching across the package boundary.
-_SCHEMA_VERSION = 1
 
 #: The integer record fields that must reject a ``bool`` masquerading as an int,
 #: mirroring ``FixtureForecast.__post_init__``'s guard.
@@ -281,24 +272,6 @@ def require_model_version(
             )
 
 
-def _derive_typed_event(event: Event, payload: dict[str, object]) -> None:
-    """Populate the derived :class:`~windbreak.ledger.events.Event` fields.
-
-    Replicates :mod:`windbreak.ledger.events`'s private derivation locally (that
-    module's ``EVENT_TYPES`` map is out of this issue's scope): sets
-    ``event_type`` to the concrete class name, ``payload_schema_version`` to this
-    module's schema version, and ``payload`` to the assembled dict, via
-    ``object.__setattr__`` because the events are frozen.
-
-    Args:
-        event: The freshly constructed typed event to populate.
-        payload: The type-specific payload assembled by the subclass.
-    """
-    object.__setattr__(event, "event_type", type(event).__name__)
-    object.__setattr__(event, "payload_schema_version", _SCHEMA_VERSION)
-    object.__setattr__(event, "payload", payload)
-
-
 @dataclass(frozen=True)
 class ExecutionQualityRecorded(Event):
     """Records one execution-quality comparison into the ledger.
@@ -327,4 +300,4 @@ class ExecutionQualityRecorded(Event):
             "model_version": self.record.model_version,
             "created_sequence": self.record.created_sequence,
         }
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)

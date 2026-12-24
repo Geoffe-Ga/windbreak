@@ -61,11 +61,7 @@ halt says so, and the rest of the tick keeps running. That is the fail-closed br
 module is for, applied to the thing that spends money rather than to the
 process that watches the kill file.
 
-Both events derive their base :class:`~windbreak.ledger.events.Event` fields
-through a LOCAL ``_derive_typed_event``, the house pattern from
-:mod:`windbreak.evaluation.ingest` and :mod:`windbreak.evaluation.crosscheck`,
-so this change never touches the ledger's central ``EVENT_TYPES`` map. Money is
-integer micros throughout and no float appears.
+Money is integer micros throughout and no float appears.
 """
 
 from __future__ import annotations
@@ -79,7 +75,7 @@ if TYPE_CHECKING:
 
     from windbreak.ledger.store import LedgerRecord
 
-from windbreak.ledger.events import Event
+from windbreak.ledger.events import Event, derive_typed_event
 
 #: The immutable event-type token every recorded research charge is ledgered
 #: under. Equal to :class:`ResearchSpendRecorded`'s class name by construction,
@@ -114,24 +110,6 @@ _MARKET_TICKER_KEY: Final = "market_ticker"
 _PER_DAY_MICROS_KEY: Final = "per_day_micros"
 #: Payload key carrying the operator's free-text note on a cap change.
 _NOTE_KEY: Final = "note"
-
-
-def _derive_typed_event(event: Event, payload: dict[str, object]) -> None:
-    """Populate the derived :class:`~windbreak.ledger.events.Event` fields.
-
-    Replicates the ledger module's private derivation locally (its
-    ``EVENT_TYPES`` map is out of this issue's scope): sets ``event_type`` to
-    the concrete class name, ``payload_schema_version`` to this module's schema
-    version, and ``payload`` to the assembled dict, via ``object.__setattr__``
-    because the event is frozen.
-
-    Args:
-        event: The freshly constructed typed event to populate.
-        payload: The type-specific payload assembled by the subclass.
-    """
-    object.__setattr__(event, "event_type", type(event).__name__)
-    object.__setattr__(event, "payload_schema_version", _SCHEMA_VERSION)
-    object.__setattr__(event, "payload", payload)
 
 
 def _require_non_negative_micros(value: int, field_name: str) -> None:
@@ -205,7 +183,7 @@ class ResearchSpendRecorded(Event):
             _MARKET_TICKER_KEY: self.market_ticker,
             _COST_MICROS_KEY: self.cost_micros,
         }
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload, schema_version=_SCHEMA_VERSION)
 
 
 @dataclass(frozen=True)
@@ -248,7 +226,7 @@ class ResearchBudgetCapSet(Event):
             _PER_DAY_MICROS_KEY: self.per_day_micros,
             _NOTE_KEY: self.note,
         }
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload, schema_version=_SCHEMA_VERSION)
 
 
 def _payload_of(record: LedgerRecord) -> dict[str, Any]:

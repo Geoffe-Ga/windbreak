@@ -126,7 +126,7 @@ def test_forecast_created_populates_event_type_and_payload() -> None:
 def test_forecast_created_schema_version_three_sibling_stays_one() -> None:
     """`ForecastCreated` is stamped `payload_schema_version == 3`; a
     sibling PAPER-loop event (`SelectorDecisionRecorded`) stays on the module-wide `1`
-    (issue #188): `_derive_typed_event` gains an optional `schema_version`
+    (issue #188): `derive_typed_event` gains an optional `schema_version`
     override, so an event that doesn't supply one keeps stamping the shared
     default.
     """

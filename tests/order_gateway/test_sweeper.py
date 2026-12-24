@@ -27,7 +27,7 @@ sketch -- flagged for the implementer where the sketch leaves a choice open):
       (never `"MARKET_FREEZE"`) -- the issue sketch spells the *concept* in
       shouty-snake-case, but every other concrete `Event` subtype in
       `windbreak.ledger.events` derives `event_type` from `type(self).__name__`
-      via `_derive_typed_event`, and nothing in the issue asks `MarketFreeze`
+      via `derive_typed_event`, and nothing in the issue asks `MarketFreeze`
       to special-case that.
     * The move-breach reference price is the best bid for the order's own side
       at sweep time -- `yes_bids[0].price` for a `"yes"` resting order, what
