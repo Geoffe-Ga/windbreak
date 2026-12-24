@@ -55,6 +55,7 @@ Pinned contract details not fully specified by the architect's design:
 from __future__ import annotations
 
 import dataclasses
+import logging
 import random
 from datetime import UTC, datetime
 
@@ -73,7 +74,7 @@ from windbreak.connector.resilience import (
     TokenBucket,
     build_default_resilient_caller,
 )
-from windbreak.connector.snapshot import InMemoryEventLedgerWriter
+from windbreak.connector.snapshot import ConnectorEvent, InMemoryEventLedgerWriter
 
 #: The fixed wall-clock datetime every `ResilientCaller` in this module uses;
 #: never wall-clock time, so `CONNECTOR_HALT` event timestamps are exact.
@@ -650,6 +651,43 @@ def test_second_consecutive_call_failure_trips_the_breaker_and_ledgers_once(
 
     assert call_count["n"] == calls_before_third  # fn() never invoked: no transport
     assert ledger.events_by_type(CONNECTOR_HALT_EVENT) == halts  # still exactly one
+
+
+def test_a_broken_ledger_does_not_stop_the_breaker_opening(
+    fake_int_clock: _FakeIntClock,
+    recording_sleeper: _RecordingSleeper,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The breaker still opens, and warns, when its halt can't be recorded."""
+
+    class _BrokenLedger:
+        """A ledger whose disk is full."""
+
+        def record(self, event: ConnectorEvent) -> None:
+            """Refuse every event."""
+            raise OSError("ledger volume full")
+
+    caller = ResilientCaller(
+        _policy(max_attempts=1, failure_threshold=1, cooldown_seconds=60),
+        _BrokenLedger(),
+        clock=fake_int_clock,
+        sleeper=recording_sleeper,
+        rng=random.Random(1),
+        wall_clock=_wall_clock,
+    )
+
+    def always_fails() -> None:
+        raise KalshiApiError(500)
+
+    with (
+        caplog.at_level(logging.WARNING),
+        pytest.raises(KalshiApiError),
+    ):
+        caller.call(always_fails)
+
+    assert "ledger volume full" in caplog.text
+    with pytest.raises(ConnectorHaltError):
+        caller.call(always_fails)
 
 
 def test_cooldown_elapsed_half_open_probe_success_closes_the_breaker(

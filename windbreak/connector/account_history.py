@@ -23,9 +23,10 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Final, Literal, cast
 
-from windbreak.connector.fake import _parse_dt, _read_json
+from windbreak.connector.fake import _read_json
 from windbreak.connector.models import CASH_MOVEMENT_KINDS, CashMovement
 from windbreak.numeric import PIPS_PER_DOLLAR, MoneyMicros, PricePips
+from windbreak.timekeeping import parse_instant
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -66,7 +67,7 @@ def _cash_movement(entry: Mapping[str, Any]) -> CashMovement:
     if amount.value == 0 or (kind in _ONLY_IN and amount.value < 0):
         raise ValueError(f"{entry['id']!r} is a {kind} of {amount.value}")
     return CashMovement(
-        id=entry["id"], kind=kind, amount=amount, ts=_parse_dt(entry["at"], field="at")
+        id=entry["id"], kind=kind, amount=amount, ts=parse_instant(entry["at"], "at")
     )
 
 
@@ -187,7 +188,7 @@ def load_account_history(directory: Path) -> AccountHistory:
             settled_as(
                 entry["ticker"],
                 entry["result"],
-                _parse_dt(entry["at"], field="at"),
+                parse_instant(entry["at"], "at"),
                 entry.get("yes_pays"),
             )
             for entry in data["results"]

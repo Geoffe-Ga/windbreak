@@ -23,9 +23,13 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from windbreak.connector.interface import UnknownMarketError
-from windbreak.connector.kalshi.adapter import KalshiConnector
+from windbreak.connector.kalshi.adapter import DEFAULT_STATUS_TTL, KalshiConnector
 from windbreak.connector.kalshi.client import KalshiClient
-from windbreak.connector.kalshi.normalize import normalize_market, normalize_order_book
+from windbreak.connector.kalshi.normalize import (
+    MARKET_MALFORMED_EVENT,
+    normalize_market,
+    normalize_order_book,
+)
 from windbreak.connector.snapshot import InMemoryEventLedgerWriter
 from windbreak.connector.validation import SchemaAnomalyHaltError
 from windbreak.forecast.providers.base import build_vote_prompt
@@ -33,7 +37,7 @@ from windbreak.forecast.records import BaselineQuoteSnapshot
 from windbreak.net.allowlist import OutboundAllowlist
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
 _CURRENT_DIR = (
     Path(__file__).resolve().parents[2] / "fixtures" / "exchange" / "kalshi" / "current"
@@ -137,12 +141,31 @@ def session() -> _CurrentSession:
 @pytest.fixture
 def connector(session: _CurrentSession) -> KalshiConnector:
     """Provide a connector over the current-shape session."""
+    return _connector(session, InMemoryEventLedgerWriter())
+
+
+def _connector(
+    session: _CurrentSession,
+    writer: InMemoryEventLedgerWriter,
+    *,
+    clock: Callable[[], datetime] = lambda: _NOW,
+) -> KalshiConnector:
+    """Return a connector over one session.
+
+    Args:
+        session: The replies to serve.
+        writer: Where its events go.
+        clock: What it takes for now.
+
+    Returns:
+        The connector.
+    """
     client = KalshiClient(
         "https://kalshi.test/v2",
         session=session,
         allowlist=OutboundAllowlist(frozenset({"kalshi.test"})),
     )
-    return KalshiConnector(client, InMemoryEventLedgerWriter(), clock=lambda: _NOW)
+    return KalshiConnector(client, writer, clock=clock)
 
 
 def _raw_market(**overrides: object) -> dict[str, Any]:
@@ -350,3 +373,168 @@ def test_secondary_rules_that_are_not_text_refuse_the_market() -> None:
 
     with pytest.raises(TypeError, match="rules_secondary"):
         normalize_market(raw, _read("events.json")["events"][0])
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        {},
+        {"orderbook_fp": None},
+        {"orderbook": None},
+        {"orderbook_fp": []},
+        {"orderbook": "empty"},
+        {"orderbook_fp": {"yes_dollars": "0.4500", "no_dollars": []}},
+        {"orderbook_fp": {"yes_dollars": {}, "no_dollars": []}},
+        {"orderbook_fp": {"yes_dollars": ["0.4500"], "no_dollars": []}},
+        {"orderbook_fp": {"yes_dollars": [["0.4500"]], "no_dollars": []}},
+        {"orderbook": {"yes": [[45, 100, 7]], "no": []}},
+    ],
+)
+def test_a_book_that_is_missing_or_misshapen_is_not_an_empty_one(raw: Any) -> None:
+    """Read as empty, it would say the market has no price (issue #699)."""
+    with pytest.raises((TypeError, ValueError), match="book"):
+        normalize_order_book(_TICKER, raw, _NOW)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        {"orderbook_fp": {"yes_dollars": [], "no_dollars": []}},
+        {"orderbook_fp": {"yes_dollars": None, "no_dollars": None}},
+        {"orderbook": {}},
+    ],
+)
+def test_a_truly_empty_book_still_reads_as_empty(raw: Any) -> None:
+    """Nobody waiting on either side is a real answer."""
+    book = normalize_order_book(_TICKER, raw, _NOW)
+
+    assert (book.yes_bids, book.yes_asks) == ((), ())
+
+
+@pytest.mark.parametrize("side", ["yes", "no"])
+@pytest.mark.parametrize(
+    ("dollars", "contracts"),
+    [
+        ("1.2500", "5.00"),
+        ("1.0100", "5.00"),
+        ("-0.0100", "5.00"),
+        ("0.4500", "-5.00"),
+        ("0.4500", "0.00"),
+    ],
+)
+def test_a_price_or_count_that_cannot_be_is_refused(
+    side: str, dollars: str, contracts: str
+) -> None:
+    """In both shapes, on both sides (issue #699)."""
+    current = {"yes_dollars": [], "no_dollars": []}
+    older: dict[str, Any] = {"yes": [], "no": []}
+    cents = int(dollars.replace(".", "")) // 100
+    raw_books: tuple[dict[str, Any], ...] = (
+        {"orderbook_fp": {**current, f"{side}_dollars": [[dollars, contracts]]}},
+        {
+            "orderbook": {
+                **older,
+                side: [[cents, int(contracts.partition(".")[0])]],
+            }
+        },
+    )
+    for raw in raw_books:
+        with pytest.raises(ValueError, match="book"):
+            normalize_order_book(_TICKER, raw, _NOW)
+
+
+@pytest.mark.parametrize("dollars", ["0.0000", "1.0000"])
+def test_the_ends_of_the_price_range_are_still_prices(dollars: str) -> None:
+    """Zero and one dollar are inside the range."""
+    raw = {"orderbook_fp": {"yes_dollars": [[dollars, "1.00"]], "no_dollars": []}}
+
+    assert len(normalize_order_book(_TICKER, raw, _NOW).yes_bids) == 1
+
+
+def test_a_book_that_cannot_be_right_stops_the_read_and_is_recorded(
+    session: _CurrentSession,
+) -> None:
+    """The caller hears "no such market", as for a malformed listing."""
+    writer = InMemoryEventLedgerWriter()
+    connector = _connector(session, writer)
+    session.book = {"orderbook_fp": None}
+
+    with pytest.raises(UnknownMarketError):
+        connector.get_order_book(_TICKER)
+
+    [event] = writer.events_by_type(MARKET_MALFORMED_EVENT)
+    assert event.payload["ticker"] == _TICKER
+    assert "book" in str(event.payload["reason"])
+
+
+@pytest.mark.parametrize("override", ["fee_type_override", "fee_multiplier_override"])
+def test_an_event_with_its_own_fees_refuses_its_markets(override: str) -> None:
+    """The fee sums use the series' schedule, so they'd be wrong (issue #699)."""
+    event = {**_raw_event(), override: "2.0"}
+
+    with pytest.raises(ValueError, match=override):
+        normalize_market(_raw_market(), event)
+
+
+@pytest.mark.parametrize("notional", ["0.0100", "10.0000", 1])
+def test_a_contract_that_is_not_worth_a_dollar_is_refused(notional: object) -> None:
+    """Every sum in the program says a contract pays a dollar (issue #699)."""
+    raw = _raw_market(notional_value_dollars=notional)
+
+    with pytest.raises((TypeError, ValueError), match="notional_value_dollars"):
+        normalize_market(raw, _raw_event())
+
+
+def _shard(
+    index: int, *, exchange: bool = True, trading: bool = True
+) -> dict[str, Any]:
+    """Return the status of one of Kalshi's exchanges."""
+    return {
+        "exchange_index": index,
+        "exchange_active": exchange,
+        "trading_active": trading,
+    }
+
+
+@pytest.mark.parametrize(
+    "stopped", [_shard(0, exchange=False), _shard(0, trading=False)]
+)
+def test_a_market_on_a_stopped_exchange_is_not_offered(
+    connector: KalshiConnector, session: _CurrentSession, stopped: dict[str, Any]
+) -> None:
+    """Kalshi can stop one of its exchanges while the rest go on (issue #699)."""
+    session.status["exchange_index_statuses"] = [stopped, _shard(1)]
+    running = _raw_market(ticker="KXFEDCUT-27JUN", exchange_index=1)
+    session.markets["markets"].append(running)
+
+    assert [market.ticker for market in connector.list_markets()] == ["KXFEDCUT-27JUN"]
+    for read in (connector.get_market, connector.get_order_book):
+        with pytest.raises(UnknownMarketError):
+            read(_TICKER)
+        assert read("KXFEDCUT-27JUN").ticker == "KXFEDCUT-27JUN"
+
+
+def test_a_market_that_names_no_exchange_is_not_offered_while_one_is_stopped(
+    connector: KalshiConnector, session: _CurrentSession
+) -> None:
+    """It might be on the stopped one."""
+    session.status["exchange_index_statuses"] = [_shard(0), _shard(1, trading=False)]
+    connector.get_market(_TICKER)
+    del session.markets["markets"][0]["exchange_index"]
+
+    with pytest.raises(UnknownMarketError):
+        connector.get_market(_TICKER)
+
+
+def test_an_exchange_that_stops_between_reads_closes_its_books(
+    session: _CurrentSession,
+) -> None:
+    """The remembered market type must not outlive the exchange being open."""
+    now = [_NOW]
+    connector = _connector(session, InMemoryEventLedgerWriter(), clock=lambda: now[0])
+    connector.get_order_book(_TICKER)
+    session.status["exchange_index_statuses"] = [_shard(0, trading=False)]
+    now[0] += DEFAULT_STATUS_TTL
+
+    with pytest.raises(UnknownMarketError):
+        connector.get_order_book(_TICKER)

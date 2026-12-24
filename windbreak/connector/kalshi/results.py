@@ -15,16 +15,16 @@ a bet on it still pays out, so the split is read too (issue #664).
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Final
 
 from windbreak.connector.kalshi.normalize import dollars_to_pips
 from windbreak.numeric import PricePips
-from windbreak.timekeeping import require_aware
+from windbreak.timekeeping import parse_instant
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+    from datetime import datetime
 
 #: Every status Kalshi documents for a market that isn't finished.
 _UNFINISHED_STATUSES: Final = frozenset(
@@ -143,22 +143,4 @@ def _known_by(raw: Mapping[str, Any]) -> datetime:
         ValueError: If a stated time can't be read.
     """
     fields = ["close_time", *filter(raw.get, _OPTIONAL_KNOWN_BY_FIELDS)]
-    return min(_instant(raw[field], field) for field in fields)
-
-
-def _instant(value: str, field: str) -> datetime:
-    """Parse one stated time.
-
-    Args:
-        value: An ISO-8601 instant with a UTC offset.
-        field: The field it came from, named in the error.
-
-    Returns:
-        The instant, in UTC.
-
-    Raises:
-        ValueError: If it isn't ISO-8601, or states no offset.
-    """
-    moment = datetime.fromisoformat(value)
-    require_aware(moment, field)
-    return moment.astimezone(UTC)
+    return min(parse_instant(raw[field], field) for field in fields)

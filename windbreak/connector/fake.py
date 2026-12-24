@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -41,9 +40,11 @@ from windbreak.connector.semantics import (
     UnsettledProceeds,
 )
 from windbreak.numeric import ContractCentis, MoneyMicros, PricePips
+from windbreak.timekeeping import parse_instant, parse_optional_instant
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+    from datetime import datetime
     from typing import Any, Literal
 
     from windbreak.connector.models import OpenOrder
@@ -75,61 +76,6 @@ def _read_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _parse_dt(value: str, *, field: str) -> datetime:
-    """Parse an offset-bearing ISO-8601 fixture timestamp into a UTC datetime.
-
-    The offset is required, exactly as in
-    :func:`windbreak.connector.kalshi.normalize._parse_dt` -- a test double that
-    accepts what production refuses teaches the wrong contract. ``fromisoformat``
-    returns a *naive* datetime for an offsetless string and ``.astimezone(UTC)``
-    does not raise on one: it reads the wall clock as the **host's** local time,
-    so the same checked-in fixture would mean different instants on a
-    developer's laptop and in UTC-running CI (issue #392). A fixture whose
-    meaning depends on the machine reading it is not a fixture, so this refuses
-    rather than guessing an offset.
-
-    Args:
-        value: An ISO-8601 string carrying a UTC offset, e.g.
-            ``2024-12-01T00:00:00.000000Z``.
-        field: The fixture field name ``value`` came from, named in the error so
-            the offending entry is locatable.
-
-    Returns:
-        The timezone-aware datetime, normalized to UTC.
-
-    Raises:
-        ValueError: If ``value`` is not parseable as ISO-8601, or parses to a
-            naive (offsetless) datetime.
-    """
-    parsed = datetime.fromisoformat(value)
-    # Naive means `tzinfo is None` *or* a `tzinfo` whose `utcoffset()` returns
-    # None -- Python's own definition, reported by `utcoffset()` in one call.
-    if parsed.utcoffset() is None:
-        raise ValueError(
-            f"Fixture timestamp field {field!r} carries no UTC offset: {value!r}. "
-            "An offsetless timestamp would be read against the host's local "
-            "timezone, so the fixture is refused rather than loaded against a "
-            "guessed offset."
-        )
-    return parsed.astimezone(UTC)
-
-
-def _parse_optional_dt(value: str | None, *, field: str) -> datetime | None:
-    """Parse an optional offset-bearing ISO-8601 timestamp, preserving ``None``.
-
-    Args:
-        value: An ISO-8601 string carrying a UTC offset, or None.
-        field: The fixture field name ``value`` came from, named in the error.
-
-    Returns:
-        The parsed UTC datetime, or None when ``value`` is None.
-
-    Raises:
-        ValueError: If ``value`` is present and offsetless or unparseable.
-    """
-    return None if value is None else _parse_dt(value, field=field)
-
-
 def _market_from_dict(data: Mapping[str, Any]) -> NormalizedMarket:
     """Build a :class:`NormalizedMarket` from one raw fixture entry."""
     return NormalizedMarket(
@@ -139,9 +85,9 @@ def _market_from_dict(data: Mapping[str, Any]) -> NormalizedMarket:
         title=data["title"],
         resolution_criteria=data["resolution_criteria"],
         category=data["category"],
-        close_time=_parse_dt(data["close_time"], field="close_time"),
-        expected_resolution_time=_parse_optional_dt(
-            data["expected_resolution_time"], field="expected_resolution_time"
+        close_time=parse_instant(data["close_time"], "close_time"),
+        expected_resolution_time=parse_optional_instant(
+            data["expected_resolution_time"], "expected_resolution_time"
         ),
         market_type=data["market_type"],
         price_tick_pips=data["price_tick_pips"],
@@ -169,7 +115,7 @@ def _book_from_dict(ticker: str, data: Mapping[str, Any]) -> OrderBookSnapshot:
         ticker=ticker,
         yes_bids=tuple(_level_from_dict(level) for level in data["yes_bids"]),
         yes_asks=tuple(_level_from_dict(level) for level in data["yes_asks"]),
-        fetched_at=_parse_dt(data["fetched_at"], field="fetched_at"),
+        fetched_at=parse_instant(data["fetched_at"], "fetched_at"),
     )
 
 
@@ -181,7 +127,7 @@ def _fill_from_dict(data: Mapping[str, Any]) -> Fill:
         side=_SIDE_BY_NAME[data["side"]],
         price=PricePips(data["price"]),
         quantity=ContractCentis(data["quantity"]),
-        ts=_parse_dt(data["ts"], field="ts"),
+        ts=parse_instant(data["ts"], "ts"),
     )
 
 
@@ -211,6 +157,21 @@ def _load_markets(directory: Path) -> dict[str, NormalizedMarket]:
     return {market.ticker: market for market in markets}
 
 
+def _market_named(
+    markets: Mapping[str, NormalizedMarket], ticker: str
+) -> NormalizedMarket:
+    """Return one market, or raise ``UnknownMarketError``."""
+    try:
+        return markets[ticker]
+    except KeyError as exc:
+        raise UnknownMarketError(ticker) from exc
+
+
+def _fee_model_for(models: Mapping[str, FeeModel], market_or_series: str) -> FeeModel:
+    """Return a market's own fee model, or the default one."""
+    return models.get(market_or_series, models[_DEFAULT_FEE_KEY])
+
+
 def _load_order_books(directory: Path) -> dict[str, OrderBookSnapshot]:
     """Load ``order_books.json`` into a ticker-keyed mapping of books."""
     data = _read_json(directory.joinpath("order_books.json"))
@@ -222,9 +183,9 @@ def _load_exchange(directory: Path) -> tuple[ExchangeStatus, datetime]:
     data = _read_json(directory.joinpath("exchange.json"))
     status = ExchangeStatus(
         status=_STATUS_BY_NAME[data["status"]],
-        fetched_at=_parse_dt(data["status_fetched_at"], field="status_fetched_at"),
+        fetched_at=parse_instant(data["status_fetched_at"], "status_fetched_at"),
     )
-    return status, _parse_dt(data["exchange_time"], field="exchange_time")
+    return status, parse_instant(data["exchange_time"], "exchange_time")
 
 
 def _load_balances(directory: Path) -> BalanceSnapshot:
@@ -233,7 +194,7 @@ def _load_balances(directory: Path) -> BalanceSnapshot:
     return BalanceSnapshot(
         total=MoneyMicros(data["total"]),
         available=MoneyMicros(data["available"]),
-        fetched_at=_parse_dt(data["fetched_at"], field="fetched_at"),
+        fetched_at=parse_instant(data["fetched_at"], "fetched_at"),
     )
 
 
@@ -340,10 +301,7 @@ class FakeExchange:
 
     def get_market(self, ticker: str) -> NormalizedMarket:
         """Return the market for ``ticker`` or raise ``UnknownMarketError``."""
-        try:
-            return self.markets[ticker]
-        except KeyError as exc:
-            raise UnknownMarketError(ticker) from exc
+        return _market_named(self.markets, ticker)
 
     def get_order_book(self, ticker: str) -> OrderBookSnapshot:
         """Return the order book for ``ticker`` or raise ``UnknownMarketError``."""
@@ -397,7 +355,7 @@ class FakeExchange:
         Returns:
             The ticker-specific fee model when present, else the default one.
         """
-        return self.fee_models.get(market_or_series, self.fee_models[_DEFAULT_FEE_KEY])
+        return _fee_model_for(self.fee_models, market_or_series)
 
     def place_order(self, normalized_intent: object, approval_token: object) -> object:
         """Reject order placement; real trading is a later issue.

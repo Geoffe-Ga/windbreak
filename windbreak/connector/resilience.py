@@ -63,10 +63,6 @@ _MAX_SERVER_ERROR: Final = 599
 #: The rate-limit status Kalshi returns under backpressure; retried like a 5xx.
 _TOO_MANY_REQUESTS: Final = 429
 
-#: Cap on the exponential-backoff left shift, bounding ``base << shift`` so a
-#: high attempt index can never explode the shift into an unbounded integer.
-_MAX_BACKOFF_SHIFT: Final = 30
-
 #: Policy count fields that must be strictly positive (``>= 1``).
 _POSITIVE_FIELDS: Final = (
     "bucket_capacity",
@@ -455,9 +451,9 @@ class ResilientCaller:
         Args:
             attempt: The zero-based index of the failed attempt just made.
         """
-        shift = min(attempt, _MAX_BACKOFF_SHIFT)
         capped = min(
-            self._policy.max_backoff_seconds, self._policy.base_backoff_seconds << shift
+            self._policy.max_backoff_seconds,
+            self._policy.base_backoff_seconds << attempt,
         )
         jitter = self._rng.randint(0, self._policy.max_jitter_seconds)
         self._sleeper(capped + jitter)

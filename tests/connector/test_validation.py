@@ -255,6 +255,16 @@ def test_unrecognized_field_inside_a_mapping_list_item_halts() -> None:
     assert tuple(event.payload["fields"]) == ("extra_field",)
 
 
+def test_a_plain_value_where_items_were_expected_is_left_alone() -> None:
+    """A list item that isn't a mapping has no fields to be unrecognized."""
+    ledger = InMemoryEventLedgerWriter()
+    validator = SchemaValidator(_widget_registry(), ledger, wall_clock=_wall_clock)
+
+    validator.validate(("widget",), {**_clean_widget_payload(), "items": [123, "x"]})
+
+    assert ledger.events_by_type(SCHEMA_ANOMALY_EVENT) == ()
+
+
 # --- unregistered path ------------------------------------------------------
 
 

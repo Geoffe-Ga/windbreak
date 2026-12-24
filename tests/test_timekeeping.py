@@ -12,7 +12,12 @@ from datetime import UTC, datetime, timedelta, timezone, tzinfo
 
 import pytest
 
-from windbreak.timekeeping import iso_z, require_aware
+from windbreak.timekeeping import (
+    iso_z,
+    parse_instant,
+    parse_optional_instant,
+    require_aware,
+)
 
 
 class _OffsetlessTimezone(tzinfo):
@@ -132,3 +137,34 @@ def test_iso_z_refuses_a_naive_datetime(
     """
     with pytest.raises(ValueError, match="moment must be timezone-aware"):
         iso_z(datetime(2024, 12, 10, 23, 30))
+
+
+@pytest.mark.usefixtures("local_timezone_utc_minus_5")
+def test_an_offsetless_instant_is_refused_naming_the_field_and_value() -> None:
+    """Text with no offset raises instead of borrowing the host's (#392).
+
+    The pinned zone matters: in CI, which runs UTC, the misreading would
+    otherwise give the right answer.
+    """
+    with pytest.raises(ValueError, match=r"close_time.*2024-12-18T19:00:00"):
+        parse_instant("2024-12-18T19:00:00", "close_time")
+
+
+@pytest.mark.usefixtures("local_timezone_utc_minus_5")
+def test_an_instant_converts_by_its_own_offset_not_the_hosts() -> None:
+    """A stated offset, `Z` or not, is what moves the clock."""
+    expected = datetime(2024, 12, 18, 19, tzinfo=UTC)
+
+    assert parse_instant("2024-12-18T17:00:00-02:00", "close_time") == expected
+    assert parse_instant("2024-12-18T19:00:00Z", "close_time") == expected
+
+
+def test_an_unstated_optional_instant_stays_none() -> None:
+    """No time stated is a fact, not an offsetless time."""
+    assert parse_optional_instant(None, "publication_date") is None
+
+
+def test_a_stated_optional_instant_is_held_to_the_same_rule() -> None:
+    """An optional time that is present still needs its offset."""
+    with pytest.raises(ValueError, match="publication_date"):
+        parse_optional_instant("2024-12-18T19:00:00", "publication_date")
