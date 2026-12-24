@@ -417,6 +417,8 @@ The chain carried a fifth figure, `research_cost_adjusted_edge`, until the owner
 
 `tests/selector/test_edge.py::test_spec_9_2_names_exactly_the_figures_the_chain_computes` reads the figure list in the paragraph above and compares it against `EdgeFigures`' own fields, so this section and the code cannot drift apart silently again.
 
+**Either side (v3.1).** When the forecast is below the best YES bid, the selector looks at NO instead, and everything in this section is worked out for NO: its price is what the YES bid leaves of the dollar, and its fee is the fee at that price. It never bets one side of a market while holding, or waiting on, the other.
+
 ### 9.3 Entry conditions (all required)
 
 ```text

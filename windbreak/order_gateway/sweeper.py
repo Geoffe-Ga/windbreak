@@ -43,6 +43,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Protocol
 
 from windbreak.ledger.events import MarketFreeze, ReturnToScreener
+from windbreak.numeric import PIPS_PER_DOLLAR
 from windbreak.order_gateway.ledger_writer import apply_and_ledger
 from windbreak.order_gateway.recovery import fold_ledger_states, matched_fill_centis
 from windbreak.order_gateway.state_machine import OrderEvent, OrderState
@@ -383,10 +384,9 @@ class Sweeper:
     def _move_breach(self, order: TrackedOrder) -> _MoveBreach | None:
         """Return ``order``'s move-breach verdict, or ``None`` if it is unbreached.
 
-        The reference is the side-matched top of book (best YES bid for a ``"yes"``
-        order, best YES ask for a ``"no"`` one); an empty book side yields no move
-        check at all (TTL remains the backstop). The breach is strict: exactly
-        ``move_ticks`` ticks of move does not breach.
+        The reference is the best bid for the side the order is on; an empty
+        book side yields no move check at all (TTL remains the backstop). The
+        breach is strict: exactly ``move_ticks`` ticks of move does not breach.
 
         Args:
             order: The tracked order to evaluate.
@@ -411,20 +411,25 @@ class Sweeper:
         return None
 
     def _observed_price(self, order: TrackedOrder) -> int | None:
-        """Return ``order``'s side-matched top-of-book price, or ``None`` if empty.
+        """Return the best bid for ``order``'s side, or ``None`` if there is none.
+
+        The book is quoted in YES prices and a NO order's own limit isn't, so
+        the best NO bid is what the best YES ask leaves of the dollar (issue
+        #668).
 
         Args:
             order: The tracked order whose book side is read.
 
         Returns:
-            The best YES bid for a ``"yes"`` order or best YES ask for a ``"no"``
-            one, in pips, or ``None`` when that side of the book is empty.
+            The best bid in the order's own prices, in pips, or ``None`` when
+            that side of the book is empty.
         """
         book = self._price_source.get_order_book(order.ticker)
-        levels = book.yes_bids if order.side == "yes" else book.yes_asks
-        if not levels:
+        if order.side == "yes":
+            return book.yes_bids[0].price.value if book.yes_bids else None
+        if not book.yes_asks:
             return None
-        return levels[0].price.value
+        return PIPS_PER_DOLLAR - book.yes_asks[0].price.value
 
     def _is_ttl_stale(self, meta: RestingOrderMeta, now: int) -> bool:
         """Return whether ``meta``'s order has reached its time-to-live.

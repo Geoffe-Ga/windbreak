@@ -552,6 +552,16 @@ restart" below. From then on losses are counted from what was left, plus
 anything moved in since, and a `PocketRestarted` row records both. So a pocket
 restarted at $90 stops again at $45. The lost money isn't put back.
 
+#### Betting against a market (issue #668)
+
+When the AI thinks a market is overpriced, the bot buys NO. In
+`selector_decisions.json` those decisions start with `side:no`, and every figure
+after it is for NO: at a YES bid of 80 cents, NO costs 20.
+
+It never holds both sides of one market. If the AI changes its mind, the bet
+stands until the market settles and the decision ends with
+`fail:one_side_only: holding=yes wanted=no`.
+
 #### Money coming and going (issue #663)
 
 Deposits, transfers out and interest are booked as `CashMovementAccounted`, and
