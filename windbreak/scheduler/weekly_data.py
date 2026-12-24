@@ -58,10 +58,14 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING
 
-from windbreak.evaluation.blend import render_blend_lines
+from windbreak.evaluation.blend import (
+    MIN_SCORED_FOR_REFIT,
+    render_blend_lines,
+    score_three_ways,
+)
 from windbreak.evaluation.costs import aggregate_research_costs
 from windbreak.evaluation.ingest import (
     fold_resolutions,
@@ -90,13 +94,15 @@ from windbreak.reports.sections import (
     render_equity_lines,
     render_position_lines,
 )
+from windbreak.reports.weekly import WeeklyNote, render_weekly_note
+from windbreak.scheduler.research_spend import spend_by_day_from_records
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
-    from datetime import date
     from typing import Any
 
-    from windbreak.evaluation.ingest import IngestedResolution
+    from windbreak.evaluation.blend import ThreeWayScore
+    from windbreak.evaluation.ingest import IngestedResolution, ResolutionFold
     from windbreak.ledger.store import LedgerRecord
 
 #: The ledger event type discriminating a PAPER-loop forecast record.
@@ -107,6 +113,12 @@ _FIRST_LOOK_EVENT_TYPE = "FirstLookRecorded"
 
 #: The ``FirstLookRecorded`` cost payload key.
 _FIRST_LOOK_COST_KEY = "cost_micros"
+
+#: The event type of a try that ended with no forecast at all (issue #648).
+_FORECAST_NOT_MADE_EVENT_TYPE = "ForecastNotMade"
+
+#: How many days a weekly note looks back over, the day it's written included.
+_WEEK_DAYS = 7
 
 #: The ledger event type marking the system's first recorded act of a run: the
 #: config load that ``windbreak run`` persists before any loop event. It is the
@@ -332,8 +344,108 @@ def _first_look_costs(records: list[LedgerRecord]) -> tuple[int, ...]:
     )
 
 
+def _fold_forecasts(
+    records: list[LedgerRecord],
+) -> tuple[EvaluationInputs, list[_ForecastCostRow], ResolutionFold]:
+    """Fold a ledger's forecasts and results into what the scores are made from.
+
+    Args:
+        records: The full ledger read, in append order.
+
+    Returns:
+        The ungated inputs, each forecast's cost, and how the markets ended.
+    """
+    folded = [
+        _forecast_from_record(record)
+        for record in records
+        if record.event_type == _FORECAST_CREATED_EVENT_TYPE
+    ]
+    fold = fold_resolutions(records)
+    inputs = EvaluationInputs(
+        forecasts=tuple(forecast for forecast, _ in folded),
+        resolutions=resolution_outcomes(fold.resolutions),
+        temporal=_temporal_context(records, fold.resolutions),
+    )
+    return inputs, [cost_row for _, cost_row in folded], fold
+
+
+def _this_week(
+    records: list[LedgerRecord], event_type: str, today: date
+) -> list[LedgerRecord]:
+    """Return one kind of row from the seven days up to ``today``, in UTC."""
+    first = today - timedelta(days=_WEEK_DAYS - 1)
+    return [
+        record
+        for record in records
+        if record.event_type == event_type
+        and first <= _record_instant(record)[1].astimezone(UTC).date() <= today
+    ]
+
+
+def _named_errors(score: ThreeWayScore | None) -> tuple[tuple[str, int], ...]:
+    """Pair each score with the name the note's reader sees."""
+    if score is None:
+        return ()
+    return (
+        ("AI", score.ai_brier_ppm),
+        ("Market price", score.price_brier_ppm),
+        ("The two blended", score.blend_brier_ppm),
+    )
+
+
+def _bill_since(records: list[LedgerRecord], first: date, last: date) -> int:
+    """Return every AI and research charge between two UTC days, both included."""
+    return sum(
+        micros
+        for day, micros in spend_by_day_from_records(records).items()
+        if first <= date.fromisoformat(day) <= last
+    )
+
+
+def build_weekly_note(records: list[LedgerRecord], *, today: date) -> WeeklyNote:
+    """Work out the weekly note's figures from the ledger (issue #660).
+
+    A forecast row an AI had no part in counts as a try with no answer. The bill is
+    every research charge on the ledger, so it holds the first looks, the labels
+    and the calls that failed as well as the forecasts.
+
+    Args:
+        records: The full ledger read, in append order.
+        today: The day the note is written.
+
+    Returns:
+        The figures.
+
+    Raises:
+        ValueError: If the ledger holds a row the scores can't be made from; see
+            :func:`weekly_report_body`.
+    """
+    inputs, _, _ = _fold_forecasts(records)
+    score = score_three_ways(gate_evaluation_inputs(inputs)[0])
+    week = [
+        _forecast_from_record(record)[0]
+        for record in _this_week(records, _FORECAST_CREATED_EVENT_TYPE, today)
+    ]
+    answered = sum(row.ai_probability_ppm is not None for row in week)
+    not_made = _this_week(records, _FORECAST_NOT_MADE_EVENT_TYPE, today)
+    return WeeklyNote(
+        today=today,
+        forecasts=answered,
+        not_made=len(week) - answered + len(not_made),
+        scored=0 if score is None else score.markets,
+        scored_needed=MIN_SCORED_FOR_REFIT,
+        errors_ppm=_named_errors(score),
+        week_bill_micros=_bill_since(
+            records, today - timedelta(days=_WEEK_DAYS - 1), today
+        ),
+        month_bill_micros=_bill_since(records, today.replace(day=1), today),
+    )
+
+
 def weekly_report_body(records: list[LedgerRecord], *, today: date) -> str:
     """Fold a whole-ledger read into a rendered weekly report body (#188).
+
+    The page opens with the weekly note (issue #660). The detail behind it follows.
 
     Every ``ForecastCreated`` record is folded into a :class:`FixtureForecast`
     and a research-cost source; non-forecast records are ignored. Every
@@ -372,29 +484,15 @@ def weekly_report_body(records: list[LedgerRecord], *, today: date) -> str:
             resolution of the same market; or if an instant a resolution is
             gated against is unparseable or carries no UTC offset.
     """
-    forecasts: list[FixtureForecast] = []
-    cost_rows: list[_ForecastCostRow] = []
-    for record in records:
-        if record.event_type != _FORECAST_CREATED_EVENT_TYPE:
-            continue
-        forecast, cost_row = _forecast_from_record(record)
-        forecasts.append(forecast)
-        cost_rows.append(cost_row)
-    fold = fold_resolutions(records)
-    resolutions = fold.resolutions
-    outcomes = resolution_outcomes(resolutions)
-    inputs = EvaluationInputs(
-        forecasts=tuple(forecasts),
-        resolutions=outcomes,
-        temporal=_temporal_context(records, resolutions),
-    )
+    inputs, cost_rows, fold = _fold_forecasts(records)
     cost_meter = aggregate_research_costs(
         cost_rows,
-        resolutions=outcomes,
+        resolutions=inputs.resolutions,
         trade_pnls_micros={},
         first_look_costs_micros=_first_look_costs(records),
     )
-    return render_weekly_report(
+    note = render_weekly_note(build_weekly_note(records, today=today))
+    detail = render_weekly_report(
         today=today,
         evaluation=build_evaluation_report(inputs),
         costs=cost_meter,
@@ -404,3 +502,4 @@ def weekly_report_body(records: list[LedgerRecord], *, today: date) -> str:
         decision_lines=render_decision_lines(selector_decisions_read_model(records)),
         correction_lines=render_correction_lines(fold.corrections),
     )
+    return f"{note}\n\n---\n\n{detail}"

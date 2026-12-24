@@ -8,6 +8,10 @@ can call it every beat yet only produce one report per week. The real report
 bodies are a later documentation pass; the stub exists so an operator always has
 a current file on disk.
 
+The weekly note (issue #660) is the part a person reads: :func:`render_weekly_note`
+words it from a :class:`WeeklyNote`'s figures. It opens the weekly report, and
+``windbreak weekly-note`` prints it by itself.
+
 A report directory that is not a directory -- a volume that came back as a
 regular file -- reaches the operator as exactly one diagnosis,
 :class:`WeeklyReportDirectoryError`, whichever of the write's two syscalls
@@ -18,8 +22,11 @@ from __future__ import annotations
 
 import errno
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING
+
+from windbreak.numeric.dollars import format_micros
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -47,6 +54,88 @@ _REPORT_BODY = (
     "## Decisions\n\n"
     "No data yet.\n"
 )
+
+
+#: Ppm of squared error in a tenth of a point, on a scale where 100 is as wrong as
+#: a forecast can be.
+_PPM_PER_TENTH = 1_000
+
+
+@dataclass(frozen=True, slots=True)
+class WeeklyNote:
+    """The figures in one weekly note (issue #660).
+
+    Attributes:
+        today: The day it is written. "This week" is the seven days up to it.
+        forecasts: Forecasts an AI made this week.
+        not_made: Tries this week that ended with no AI answer.
+        scored: Settled markets the AI had answered on, over the whole run.
+        scored_needed: How many it takes before the three errors mean anything.
+        errors_ppm: The mean squared error of each forecaster on those markets,
+            by the name the reader sees. Empty when nothing is scored.
+        week_bill_micros: What the AI and its research cost this week.
+        month_bill_micros: What they cost this calendar month.
+    """
+
+    today: date
+    forecasts: int
+    not_made: int
+    scored: int
+    scored_needed: int
+    errors_ppm: tuple[tuple[str, int], ...]
+    week_bill_micros: int
+    month_bill_micros: int
+
+
+def _verdict(note: WeeklyNote) -> str:
+    """Say who has been closest, or that it's too early to.
+
+    Args:
+        note: The figures.
+
+    Returns:
+        One or two sentences.
+    """
+    if note.scored < note.scored_needed:
+        return (
+            f"Too early to tell which is best: that takes {note.scored_needed} "
+            "scored markets."
+        )
+    best = min(error for _, error in note.errors_ppm)
+    closest = " and ".join(name for name, error in note.errors_ppm if error == best)
+    return f"Closest so far: {closest}. It could still be luck."
+
+
+def render_weekly_note(note: WeeklyNote) -> str:
+    """Word a weekly note, short enough for one phone screen.
+
+    Args:
+        note: The figures.
+
+    Returns:
+        The note, without a trailing newline.
+    """
+    lines = [
+        f"# Weekly note, {note.today:%B} {note.today.day}",
+        "",
+        f"- Forecasts this week: {note.forecasts}",
+    ]
+    if note.not_made:
+        lines.append(f"- Tries with no AI answer: {note.not_made}")
+    lines += [f"- Markets scored so far: {note.scored}", ""]
+    if note.errors_ppm:
+        lines += ["Average error (0 is perfect, 25 is a coin flip):", ""]
+        for name, error in note.errors_ppm:
+            tenths = (error + _PPM_PER_TENTH // 2) // _PPM_PER_TENTH
+            lines.append(f"- {name}: {tenths // 10}.{tenths % 10}")
+        lines.append("")
+    lines += [
+        _verdict(note),
+        "",
+        f"AI bill: {format_micros(note.week_bill_micros)} this week, "
+        f"{format_micros(note.month_bill_micros)} this month.",
+    ]
+    return "\n".join(lines)
 
 
 class WeeklyReportDirectoryError(OSError):
