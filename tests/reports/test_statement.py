@@ -32,6 +32,7 @@ def _statement(**changes: int) -> Statement:
     """Build a statement of one $100 payday, changed as a test asks."""
     amounts = {
         "paid_in_micros": 100_000_000,
+        "interest_micros": 0,
         "spent_micros": 0,
         "paid_out_micros": 0,
         "open_cost_micros": 0,
@@ -94,6 +95,34 @@ def test_open_and_settled_bets_are_told_apart(store: SqliteLedgerStore) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("kind", "amount", "change"),
+    [
+        ("deposit", 100_000_000, {"paid_in_micros": 200_000_000}),
+        ("transfer", -40_000_000, {"paid_in_micros": 60_000_000}),
+        ("interest", 250_000, {"interest_micros": 250_000}),
+    ],
+)
+def test_each_kind_of_movement_lands_on_its_own_line(
+    store: SqliteLedgerStore, kind: str, amount: int, change: dict[str, int]
+) -> None:
+    """Money moved out comes off what was paid in, and interest is a gain."""
+    store.append(
+        CashMovementAccounted(
+            component="scheduler",
+            movement_id="second",
+            kind=kind,
+            cash_delta_micros=amount,
+        )
+    )
+
+    statement = build_statement(store.read_all())
+
+    assert statement == _statement(**change)
+    assert statement is not None
+    assert statement.cash_micros == 100_000_000 + amount
+
+
 def test_another_process_s_rows_are_left_out(store: SqliteLedgerStore) -> None:
     """Only the account's own bookkeeper is believed."""
     store.append(_fill("A", 1_000_000, component="somebody-else"))
@@ -112,6 +141,7 @@ def test_the_page_reads_plainly_and_carries_the_warning() -> None:
     page = render_statement(
         _statement(
             paid_in_micros=1_100_000_000,
+            interest_micros=1_230_000,
             spent_micros=5_080_000,
             paid_out_micros=40_000_000,
             open_cost_micros=2_940_000,
@@ -123,28 +153,31 @@ def test_the_page_reads_plainly_and_carries_the_warning() -> None:
     assert page.splitlines() == [
         "Savings plan statement (pretend money)",
         "Paid in: $1,100.00",
+        "Interest: $1.23",
         "Spent on bets, fees included: $5.08",
         "Paid out by 2 bets that settled: $40.00",
-        "Cash now: $1,134.92",
+        "Cash now: $1,136.15",
         "In 1 bet still open, at cost: $2.94",
-        "Total: $1,137.86",
+        "Total: $1,139.09",
         WARNING,
     ]
 
 
 @given(
     paid_in=st.integers(1, 10**10),
+    interest=st.integers(0, 10**8),
     spent=st.integers(0, 10**10),
     paid_out=st.integers(0, 10**10),
     open_cost=st.integers(0, 10**10),
 )
 def test_the_printed_amounts_always_add_up(
-    paid_in: int, spent: int, paid_out: int, open_cost: int
+    paid_in: int, interest: int, spent: int, paid_out: int, open_cost: int
 ) -> None:
     """Whatever the fractions of a cent, a reader's own sum agrees."""
     page = render_statement(
         _statement(
             paid_in_micros=paid_in,
+            interest_micros=interest,
             spent_micros=spent,
             paid_out_micros=paid_out,
             open_cost_micros=open_cost,
@@ -154,9 +187,10 @@ def test_the_printed_amounts_always_add_up(
         int(re.sub(r"[$,.]", "", line.rsplit(": ", 1)[1]))
         for line in page.splitlines()[1:-1]
     ]
-    shown_in, shown_spent, shown_out, shown_cash, shown_open, shown_total = cents
+    shown_in, shown_interest, shown_spent, shown_out, *shown_now = cents
+    shown_cash, shown_open, shown_total = shown_now
 
-    assert shown_cash == shown_in - shown_spent + shown_out
+    assert shown_cash == shown_in + shown_interest - shown_spent + shown_out
     assert shown_total == shown_cash + shown_open
 
 

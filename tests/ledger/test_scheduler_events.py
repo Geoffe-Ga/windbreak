@@ -122,13 +122,13 @@ def test_forecast_created_populates_event_type_and_payload() -> None:
 
 
 def test_forecast_created_schema_version_two_sibling_stays_one() -> None:
-    """`ForecastCreated` alone is stamped `payload_schema_version == 2`; a
-    sibling PAPER-loop event (`EquitySampled`) stays on the module-wide `1`
+    """`ForecastCreated` is stamped `payload_schema_version == 2`; a
+    sibling PAPER-loop event (`SelectorDecisionRecorded`) stays on the module-wide `1`
     (issue #188): `_derive_typed_event` gains an optional `schema_version`
-    override that only `ForecastCreated` supplies, so every other concrete
-    event -- unmodified -- keeps stamping the shared default.
+    override, so an event that doesn't supply one keeps stamping the shared
+    default.
     """
-    from windbreak.ledger.events import EquitySampled, ForecastCreated
+    from windbreak.ledger.events import ForecastCreated, SelectorDecisionRecorded
 
     forecast_event = ForecastCreated(
         component="scheduler",
@@ -140,8 +140,12 @@ def test_forecast_created_schema_version_two_sibling_stays_one() -> None:
         research_cost_micros=1_000_000,
         market_price_baseline_pips=4500,
     )
-    sibling_event = EquitySampled(
-        component="scheduler", equity_micros=0, floor_micros=0, epoch_s=1
+    sibling_event = SelectorDecisionRecorded(
+        component="scheduler",
+        forecast_id="fc-0001",
+        market_ticker="MKT-DEEP",
+        intent_count=0,
+        reasons=[],
     )
 
     assert forecast_event.payload_schema_version == 2
@@ -180,13 +184,16 @@ def test_equity_sampled_populates_event_type_and_payload() -> None:
         equity_micros=1_000_000_000,
         floor_micros=0,
         epoch_s=1_700_000_000,
+        paid_in_micros=900_000_000,
     )
 
     assert event.event_type == "EquitySampled"
+    assert event.payload_schema_version == 2
     assert event.payload == {
         "equity_micros": 1_000_000_000,
         "floor_micros": 0,
         "epoch_s": 1_700_000_000,
+        "paid_in_micros": 900_000_000,
     }
     assert isinstance(event.payload["equity_micros"], int)
     assert not isinstance(event.payload["equity_micros"], float)

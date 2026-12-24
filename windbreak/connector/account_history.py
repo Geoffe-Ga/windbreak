@@ -1,17 +1,18 @@
 """What a recording says happened to the paper account besides trading.
 
 A recorded session replays the market. This replays the account beside it: the
-paydays that arrived and how each market settled, from one optional file in the
-same folder, ``account_history.json``::
+money that came and went, and how each market settled, from one optional file in
+the same folder, ``account_history.json``::
 
     {
-      "deposits": [{"id": "payday-1", "amount": 100000000, "at": "..."}],
+      "cash": [{"id": "payday-1", "kind": "deposit", "amount": 100000000, "at": "..."}],
       "results": [{"ticker": "MKT-FIRST", "result": "yes", "at": "..."}]
     }
 
-Amounts are micros. Every instant belongs to the recording, so it moves with the
-books when the replay is anchored to a run's clock. A folder without the file
-has no history, and its account changes only by trading.
+Amounts are micros, and a transfer out is negative. Every instant belongs to
+the recording, so it moves with the books when the replay is anchored to a
+run's clock. A folder without the file has no history, and its account changes
+only by trading.
 """
 
 from __future__ import annotations
@@ -20,41 +21,47 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Final, Literal, cast
 
 from windbreak.connector.fake import _parse_dt, _read_json
+from windbreak.connector.models import CASH_MOVEMENT_KINDS, CashMovement
 from windbreak.numeric import MoneyMicros
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from datetime import datetime, timedelta
     from pathlib import Path
+    from typing import Any
 
 #: The file a recording keeps its account history in.
 ACCOUNT_HISTORY_FILENAME: Final = "account_history.json"
+
+#: The kinds of movement that can only add money. A transfer can go either way.
+_ONLY_IN: Final = ("deposit", "interest")
 
 #: The answers a recorded market can settle on.
 _RESULTS: Final = ("yes", "no")
 
 
-@dataclass(frozen=True, slots=True)
-class RecordedDeposit:
-    """Money paid into the account.
+def _cash_movement(entry: Mapping[str, Any]) -> CashMovement:
+    """Read one recorded movement, refusing one that makes no sense.
 
-    Attributes:
-        id: The deposit's own identifier.
-        amount: How much was paid in, in micros.
-        at: When it arrived.
+    Args:
+        entry: The raw ``cash`` entry.
+
+    Returns:
+        The movement.
+
+    Raises:
+        ValueError: If the kind is unknown, the amount is zero, or a deposit or
+            interest takes money out.
     """
-
-    id: str
-    amount: MoneyMicros
-    at: datetime
-
-    def __post_init__(self) -> None:
-        """Refuse a deposit that adds nothing.
-
-        Raises:
-            ValueError: If ``amount`` is not positive.
-        """
-        if self.amount.value <= 0:
-            raise ValueError(f"deposit {self.id!r} must be more than zero")
+    kind = entry["kind"]
+    amount = MoneyMicros(entry["amount"])
+    if kind not in CASH_MOVEMENT_KINDS:
+        raise ValueError(f"{entry['id']!r} is an unknown kind of movement: {kind!r}")
+    if amount.value == 0 or (kind in _ONLY_IN and amount.value < 0):
+        raise ValueError(f"{entry['id']!r} is a {kind} of {amount.value}")
+    return CashMovement(
+        id=entry["id"], kind=kind, amount=amount, ts=_parse_dt(entry["at"], field="at")
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,11 +93,11 @@ class AccountHistory:
     """Everything a recording says happened to the account.
 
     Attributes:
-        deposits: The deposits, in the order they were recorded.
+        cash: The money that came and went, in the order it was recorded.
         results: The market results, in the order they were recorded.
     """
 
-    deposits: tuple[RecordedDeposit, ...] = ()
+    cash: tuple[CashMovement, ...] = ()
     results: tuple[RecordedResult, ...] = ()
 
     def shifted(self, offset: timedelta | None) -> AccountHistory:
@@ -106,7 +113,7 @@ class AccountHistory:
         if offset is None:
             return self
         return AccountHistory(
-            deposits=tuple(replace(d, at=d.at + offset) for d in self.deposits),
+            cash=tuple(replace(c, ts=c.ts + offset) for c in self.cash),
             results=tuple(replace(r, at=r.at + offset) for r in self.results),
         )
 
@@ -125,14 +132,7 @@ def load_account_history(directory: Path) -> AccountHistory:
         return AccountHistory()
     data = _read_json(path)
     return AccountHistory(
-        deposits=tuple(
-            RecordedDeposit(
-                id=entry["id"],
-                amount=MoneyMicros(entry["amount"]),
-                at=_parse_dt(entry["at"], field="at"),
-            )
-            for entry in data["deposits"]
-        ),
+        cash=tuple(_cash_movement(entry) for entry in data["cash"]),
         results=tuple(
             RecordedResult(
                 ticker=entry["ticker"],

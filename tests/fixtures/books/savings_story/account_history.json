@@ -1,7 +1,8 @@
 {
-  "deposits": [
+  "cash": [
     {
       "id": "payday-1",
+      "kind": "deposit",
       "amount": 100000000,
       "at": "2025-01-01T00:00:00.000000Z"
     }

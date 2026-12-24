@@ -186,13 +186,15 @@ def test_an_unanchored_replay_keeps_the_recorded_dates() -> None:
     history = load_account_history(STORY_BOOKS)
     assert (STORY_BOOKS / ACCOUNT_HISTORY_FILENAME).is_file()
     assert history.shifted(None) is history
-    assert history.deposits[0].at == datetime(2025, 1, 1, tzinfo=UTC)
+    assert history.cash[0].ts == datetime(2025, 1, 1, tzinfo=UTC)
 
 
 @pytest.mark.parametrize(
     ("section", "key", "value", "complaint"),
     [
-        ("deposits", "amount", 0, "more than zero"),
+        ("cash", "amount", 0, "a deposit of 0"),
+        ("cash", "amount", -1, "a deposit of -1"),
+        ("cash", "kind", "gift", "unknown kind of movement"),
         ("results", "result", "maybe", "can't settle as 'maybe'"),
     ],
 )
@@ -210,3 +212,27 @@ def test_a_history_that_makes_no_sense_is_refused(
 
     with pytest.raises(ValueError, match=complaint):
         load_account_history(tmp_path)
+
+
+def test_a_transfer_out_and_interest_reach_the_balance(
+    tmp_path: Path, clock: _Clock
+) -> None:
+    """Money can leave by a transfer, and interest adds to what's there."""
+    books = tmp_path / "books"
+    shutil.copytree(STORY_BOOKS, books)
+    path = books / ACCOUNT_HISTORY_FILENAME
+    history = json.loads(path.read_text(encoding="utf-8"))
+    at = history["cash"][0]["at"]
+    history["cash"] += [
+        {"id": "out", "kind": "transfer", "amount": -30_000_000, "at": at},
+        {"id": "interest", "kind": "interest", "amount": 20_000, "at": at},
+    ]
+    path.write_text(json.dumps(history), encoding="utf-8")
+    exchange = PaperExchange.from_fixture_dir(books, clock=clock, replay_anchor=ANCHOR)
+
+    clock.now = ANCHOR
+    exchange.catch_up()
+
+    assert _available(exchange) == PAYDAY_MICROS - 30_000_000 + 20_000
+    kinds = [movement.kind for movement in exchange.get_cash_movements()]
+    assert kinds == ["deposit", "transfer", "interest"]
