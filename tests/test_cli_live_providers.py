@@ -227,6 +227,35 @@ def test_a_repeated_provider_builds_one_transport() -> None:
     assert set(resolved.llm) == {"openai"}
 
 
+@pytest.mark.usefixtures("_keys")
+def test_live_page_reads_carry_no_key_and_keep_to_the_public_web(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The shipped page reader is the public-web one (issue #651): it holds no
+    credential, and it won't dial this machine whatever a name leads to.
+    """
+    from windbreak.forecast.providers.http_cassettes import HttpRequest
+    from windbreak.net.public_web import NonPublicAddressError, PublicWebTransport
+
+    monkeypatch.setenv("RESEARCH_SEARCH_API_KEY", _ANTHROPIC_CANARY)
+    base = _ensemble_config("anthropic")
+    research = dataclasses.replace(
+        base.forecast.research, search_endpoint_url="https://api.anthropic.com/search"
+    )
+    config = dataclasses.replace(
+        base, forecast=dataclasses.replace(base.forecast, research=research)
+    )
+
+    resolved = _resolve_provider_http(config)
+
+    assert resolved is not None
+    assert isinstance(resolved.fetch, PublicWebTransport)
+    session = vars(resolved.fetch)["_session"]
+    assert _ANTHROPIC_CANARY not in str(session.headers)
+    with pytest.raises(NonPublicAddressError):
+        resolved.fetch.send(HttpRequest(method="GET", url="http://127.0.0.1/", body=""))
+
+
 def test_an_undeclared_provider_host_refuses_to_start() -> None:
     """A host this deployment's allowlist omits must not be dialed.
 
