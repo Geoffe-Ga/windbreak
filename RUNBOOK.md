@@ -1539,6 +1539,23 @@ default
 `configured-by-operator` placeholder), so treat configuring a real sink as a
 prerequisite for any unattended run.
 
+### What reaches you, and what doesn't (issue #690)
+
+An ordinary month sends one reminder on each payday and one statement, on the
+first beat after the month ends (UTC). Any other message means there is something
+for you to do, and it ends with what that is.
+
+- **One stop is one message.** The alarms that follow from it are logged and
+  recorded, not sent. Once the bot has run again, the next stop is sent.
+- **Alerts with nothing for you to do** (a mode change, a refused bet, a pause for
+  the day, the profit advisory the statement already carries) are only logged and
+  recorded. Their ledger row names the `log-only` sink with `fallback: false`:
+  nothing failed, it was never meant for you.
+- **A message that no sink took** isn't counted as sent. A stop goes out with its
+  next alarm, and a reminder or a statement is tried again an hour later.
+- `OwnerMessageSent` rows on the ledger are why a restart repeats nothing.
+- `windbreak alert-test` sends any type, held back or not.
+
 ### Configure a sink
 
 Each entry needs `type` plus the fields that type uses, and every destination
