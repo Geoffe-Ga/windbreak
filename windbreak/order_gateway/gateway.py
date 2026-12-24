@@ -1054,8 +1054,8 @@ class OrderGateway:
         self._resting_meta[ack.order_id] = RestingOrderMeta(
             created_epoch_s=self._clock(),
             baseline_price_pips=self._baseline_pips(intent),
-            ttl_seconds=limits.resting_ttl_seconds if limits else None,
-            move_ticks=limits.cancel_on_move_ticks if limits else None,
+            ttl_seconds=None if limits is None else limits.resting_ttl_seconds,
+            move_ticks=None if limits is None else limits.cancel_on_move_ticks,
         )
 
     def _baseline_pips(self, intent: OrderIntent) -> int | None:
