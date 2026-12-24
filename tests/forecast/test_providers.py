@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, NamedTuple
 
 import pytest
@@ -391,6 +392,7 @@ def _expected_scaffold(
         f'{DATA_BLOCK_BEGIN} field="resolution_criteria">>>\n'
         f"{market.resolution_criteria}\n"
         f"{DATA_BLOCK_END}\n"
+        f"Today's date: {baseline.fetched_at.date().isoformat()}\n"
         f"Market closes at: {market.close_time.isoformat()}\n"
         f"Current baseline price: {baseline.price_pips} pips.\n\n"
         "Estimate the probability that this market resolves YES. If the "
@@ -419,6 +421,18 @@ def test_build_vote_prompt_matches_the_documented_bare_scaffold(
     prompt = build_vote_prompt(market, baseline, 0, ())
 
     assert prompt == _expected_scaffold(market, baseline, 0)
+
+
+def test_build_vote_prompt_dates_today_in_utc(
+    market: NormalizedMarket, baseline: BaselineQuoteSnapshot
+) -> None:
+    """The date is the one the market's own times are written in."""
+    late = datetime(2026, 12, 23, 20, 0, tzinfo=timezone(timedelta(hours=-8)))
+
+    dated = dataclasses.replace(baseline, fetched_at=late)
+    prompt = build_vote_prompt(market, dated, 0, ())
+
+    assert "Today's date: 2026-12-24\n" in prompt
 
 
 def test_build_vote_prompt_indexes_the_vote_number_verbatim(
@@ -858,7 +872,9 @@ def test_market_metadata_failure_code_is_its_own_distinguishable_wire_value() ->
 #: The subset of `NormalizedMarket`'s free-text fields that `build_vote_prompt`
 #: actually inlines, and so exactly the set `_screen_market_metadata` must
 #: screen.
-_SCREENED_MARKET_FIELDS = frozenset({"ticker", "title", "resolution_criteria"})
+_SCREENED_MARKET_FIELDS = frozenset(
+    {"ticker", "title", "resolution_criteria", "event_title", "yes_outcome"}
+)
 
 
 def _free_text_market_fields(market: NormalizedMarket) -> frozenset[str]:

@@ -151,6 +151,8 @@ def _market_from_dict(data: Mapping[str, Any]) -> NormalizedMarket:
         jurisdiction_status=data["jurisdiction_status"],
         raw_exchange_payload_hash=data["raw_exchange_payload_hash"],
         volume_24h_micros=data["volume_24h_micros"],
+        event_title=data.get("event_title"),
+        yes_outcome=data.get("yes_outcome"),
     )
 
 

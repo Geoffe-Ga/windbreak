@@ -28,6 +28,8 @@ from windbreak.connector.kalshi.client import KalshiClient
 from windbreak.connector.kalshi.normalize import normalize_market, normalize_order_book
 from windbreak.connector.snapshot import InMemoryEventLedgerWriter
 from windbreak.connector.validation import SchemaAnomalyHaltError
+from windbreak.forecast.providers.base import build_vote_prompt
+from windbreak.forecast.records import BaselineQuoteSnapshot
 from windbreak.net.allowlist import OutboundAllowlist
 
 if TYPE_CHECKING:
@@ -308,3 +310,43 @@ def test_a_blank_category_everywhere_is_refused(blank: str | None) -> None:
 
     with pytest.raises(KeyError, match="category"):
         normalize_market(market, event)
+
+
+def test_the_whole_question_reaches_the_prompt_word_for_word() -> None:
+    """Issue #650: both sets of rules, the event, the "yes" wording and the dates."""
+    raw = _read("markets.json")["markets"][0]
+    event = _read("events.json")["events"][0]
+    market = normalize_market(raw, event)
+    asked = BaselineQuoteSnapshot(snapshot_id="s", price_pips=5_500, fetched_at=_NOW)
+
+    lines = build_vote_prompt(market, asked, 0)
+
+    assert raw["rules_secondary"].count("\n\n") == 1
+    assert f"{raw['rules_primary']}\n\n{raw['rules_secondary']}\n" in lines
+    assert "\nQuestion: Will the Fed cut rates in March?\n" in lines
+    assert "\nEvent: Fed rate cuts\n" in lines
+    assert "\nYES means: Cut in March\n" in lines
+    assert "\nToday's date: 2026-12-23\n" in lines
+    assert "\nMarket closes at: 2027-03-17T18:00:00+00:00\n" in lines
+
+
+@pytest.mark.parametrize("blank", ["", "  \n", None])
+def test_without_secondary_rules_the_criteria_are_the_primary_ones(
+    blank: str | None,
+) -> None:
+    """No separator is left dangling, whichever way Kalshi says there are none."""
+    raw = _read("markets.json")["markets"][0]
+    raw["rules_secondary"] = blank
+
+    market = normalize_market(raw, _read("events.json")["events"][0])
+
+    assert market.resolution_criteria == raw["rules_primary"]
+
+
+def test_secondary_rules_that_are_not_text_refuse_the_market() -> None:
+    """Dropping them would ask the AI half the question without saying so."""
+    raw = _read("markets.json")["markets"][0]
+    raw["rules_secondary"] = {"text": "The fine print."}
+
+    with pytest.raises(TypeError, match="rules_secondary"):
+        normalize_market(raw, _read("events.json")["events"][0])

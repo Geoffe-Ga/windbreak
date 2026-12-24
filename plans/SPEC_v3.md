@@ -239,6 +239,7 @@ NormalizedMarket {
   mutually_exclusive_group_id: str | None      # for coherence checks (§8.7)
   jurisdiction_status: Literal["eligible","ineligible","unknown"]
   raw_exchange_payload_hash: str
+  event_title: str | None; yes_outcome: str | None   # what "yes" stands for
 }
 ```
 

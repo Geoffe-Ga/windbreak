@@ -133,7 +133,8 @@ class NormalizedMarket:
         ticker: The market's unique ticker on that exchange.
         event_ticker: The parent event's ticker.
         title: Human-readable market question.
-        resolution_criteria: Prose describing how the market resolves.
+        resolution_criteria: Prose describing how the market resolves, in the
+            exchange's own words and complete.
         category: The market's topical category.
         close_time: When trading closes.
         expected_resolution_time: When resolution is expected, or None.
@@ -152,6 +153,11 @@ class NormalizedMarket:
             windbreak extension beyond the literal SPEC S6.2 schema, added so the
             screener's 24h-volume floor has an honest source drawn straight off
             the normalized market.
+        event_title: The parent event's title, or None when the exchange states
+            none. With ``yes_outcome``, what tells one market of an event from
+            the next.
+        yes_outcome: What "yes" stands for, in the exchange's words, or None when
+            it states none.
     """
 
     exchange: str
@@ -170,6 +176,8 @@ class NormalizedMarket:
     jurisdiction_status: Literal["eligible", "ineligible", "unknown"]
     raw_exchange_payload_hash: str
     volume_24h_micros: int
+    event_title: str | None = None
+    yes_outcome: str | None = None
 
     def __post_init__(self) -> None:
         """Validate the closed-set, integrality, and provenance invariants.
