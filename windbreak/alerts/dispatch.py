@@ -32,7 +32,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final, Protocol
 
 from windbreak.alerts.delivery import DeliveryOutcome
-from windbreak.alerts.registry import get_registration
+from windbreak.alerts.registry import AlertType, get_registration
 from windbreak.alerts.sinks import (
     LogOnlySink,
     SinkSendError,
@@ -43,7 +43,7 @@ from windbreak.alerts.sinks import (
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
-    from windbreak.alerts.registry import AlertSeverity, AlertType
+    from windbreak.alerts.registry import AlertSeverity
     from windbreak.alerts.sinks import AlertSink
 
 _LOGGER = logging.getLogger("windbreak.alerts")
@@ -300,6 +300,7 @@ class AlertDispatcher:
         self._sinks = sinks
         self._ledger_writer = ledger_writer
         self._fallback: AlertSink = fallback if fallback is not None else LogOnlySink()
+        self._out: set[str] = set()
 
     def dispatch(self, alert_type: AlertType, message: str) -> AlertEmitted:
         """Send an alert to every sink, firing the fallback if none succeed.
@@ -331,6 +332,25 @@ class AlertDispatcher:
 
     def put_right(self, alert_type: AlertType) -> None:
         """Note that what a kind of alert was about is over. It has no use for that."""
+
+    def trouble(self, source: str, message: str) -> None:
+        """Take word that something can't be reached, on every beat it can't.
+
+        Args:
+            source: What can't be reached. Each outage is one source's.
+            message: What went wrong.
+        """
+        if source not in self._out:
+            self._out.add(source)
+            self.dispatch(AlertType.OUTAGE, message)
+
+    def over(self, source: str) -> None:
+        """Take word that something can be reached, as often as anyone likes.
+
+        Args:
+            source: What can be reached.
+        """
+        self._out.discard(source)
 
     def _deliver(
         self,

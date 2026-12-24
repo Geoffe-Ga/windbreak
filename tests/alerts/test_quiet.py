@@ -193,3 +193,117 @@ def test_every_stop_says_what_to_do() -> None:
         AlertType.DISK_HALT,
     }
     assert all(ALERT_REGISTRY[kind].what_to_do for kind in stops)
+
+
+_HOUR = 3_600
+
+
+@dataclass
+class _Book:
+    """Keeps what is written about outages, as the ledger does."""
+
+    rows: list[tuple[str, str, int]] = field(default_factory=list)
+
+    def read(self) -> dict[str, tuple[int, bool]]:
+        """Return the outages that aren't over."""
+        newest = {source: (stage, since) for source, stage, since in self.rows}
+        return {
+            source: (since, stage == "told")
+            for source, (stage, since) in newest.items()
+            if stage != "over"
+        }
+
+    def note(self, source: str, stage: str, since: int) -> None:
+        """Keep one row."""
+        self.rows.append((source, stage, since))
+
+
+def test_a_short_outage_is_only_recorded(
+    alerts: QuietDispatcher, phone: _Phone, records: _Records, clock: _Clock
+) -> None:
+    """The connection comes back by itself, so nobody is told (issue #734)."""
+    for _ in range(3):
+        alerts.trouble("exchange", "no answer")
+        clock.now += 5
+    alerts.over("exchange")
+    clock.now += _HOUR
+    alerts.trouble("exchange", "no answer again")
+
+    assert phone.received == []
+    assert [event.message for event in records.events] == [
+        "no answer",
+        "no answer again",
+    ]
+
+
+def test_an_outage_that_lasts_an_hour_is_one_message(
+    alerts: QuietDispatcher, phone: _Phone, clock: _Clock
+) -> None:
+    """Not a minute sooner, and never a second one."""
+    alerts.trouble("exchange", "no answer")
+    clock.now += _HOUR - 1
+    alerts.trouble("exchange", "no answer")
+    assert phone.received == []
+
+    for _ in range(3):
+        clock.now += _HOUR
+        alerts.trouble("exchange", "still no answer")
+
+    assert phone.received == [
+        as_sent(AlertType.OUTAGE, "For over an hour: still no answer")
+    ]
+
+
+def test_a_restart_in_an_outage_neither_forgets_nor_repeats_it(
+    phone: _Phone, records: _Records, clock: _Clock
+) -> None:
+    """The hour goes on counting, and one message stays one message."""
+    book = _Book()
+
+    def start() -> QuietDispatcher:
+        """Start the program on the same ledger."""
+        return QuietDispatcher(
+            [phone], ledger_writer=records, clock=clock, outages=book
+        )
+
+    for _ in range(4):
+        start().trouble("exchange", "no answer")
+        clock.now += _HOUR // 2
+
+    assert len(phone.received) == 1
+    start().over("exchange")
+    assert [stage for _, stage, _ in book.rows] == ["started", "told", "over"]
+    start().trouble("exchange", "no answer")
+    assert len(phone.received) == 1
+
+
+def test_an_outage_message_that_can_t_be_sent_is_tried_again_each_hour(
+    alerts: QuietDispatcher, phone: _Phone, records: _Records, clock: _Clock
+) -> None:
+    """With the internet down the phone is out of reach as well."""
+    phone.out_of_reach = True
+    alerts.trouble("exchange", "no answer")
+    for _ in range(24):
+        clock.now += _HOUR // 12
+        alerts.trouble("exchange", "no answer")
+    assert len(records.events) == 3
+    phone.out_of_reach = False
+
+    clock.now += _HOUR
+    alerts.trouble("exchange", "no answer")
+
+    assert len(phone.received) == 1
+
+
+def test_two_outages_are_counted_apart(
+    alerts: QuietDispatcher, phone: _Phone, clock: _Clock
+) -> None:
+    """The account being back doesn't restart the exchange's hour."""
+    alerts.trouble("exchange", "no answer")
+    alerts.trouble("account", "can't be read")
+    clock.now += _HOUR
+    alerts.over("account")
+    alerts.trouble("exchange", "no answer")
+
+    assert len(phone.received) == 1
+    assert "no answer" in phone.received[0]

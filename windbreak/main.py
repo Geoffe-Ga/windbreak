@@ -9,6 +9,7 @@ or an optional beat budget.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
 import logging
 import math
@@ -29,6 +30,7 @@ from windbreak.alerts import (
     AlertDispatcher,
     AlertType,
     LoggingLedgerWriter,
+    OutageBook,
     QuietDispatcher,
     cli_token,
     ledger_deliveries,
@@ -67,6 +69,7 @@ from windbreak.ledger import (
 )
 from windbreak.ledger import (
     ChainIntegrityError,
+    LedgerLockedError,
     ModeHeartbeat,
     SqliteLedgerStore,
     anchor_command,
@@ -74,6 +77,7 @@ from windbreak.ledger import (
     rebuild_command,
     verify_command,
 )
+from windbreak.ledger.outages import OutageNoted, read_open_outages
 from windbreak.logging_setup import configure_logging
 from windbreak.riskkernel.ack_flow import ACKS_DIRNAME
 from windbreak.riskkernel.kill import KILL_FILENAME, REARM_FILENAME
@@ -185,6 +189,9 @@ _ESCALATION_BEAT_FAILED = "beat-failed"
 #: The escalation kind of a beat that failed because the exchange couldn't be
 #: reached. It clears by itself, so the owner isn't told to restart (issue #673).
 _ESCALATION_OUTAGE = "outage"
+
+#: What the dispatcher calls an exchange that can't be reached (issue #734).
+_OUTAGE_SOURCE = "exchange"
 
 #: The first HTTP status that means the server is in trouble, and the one that
 #: means it was asked too often.
@@ -309,6 +316,17 @@ class ShutdownState:
 
     stop_event: threading.Event = field(default_factory=StopEvent)
     reason: str | None = None
+
+    def why(self) -> str:
+        """Return why a process that ended was stopped, for its last log line.
+
+        Returns:
+            The signal's name, or the generic ``signal`` when nothing asked for the
+            stop by name. A process nobody stopped ran out of ``--max-beats``.
+        """
+        if self.reason is not None:
+            return self.reason
+        return _REASON_SIGNAL if self.stop_event.is_set() else _REASON_MAX_BEATS
 
 
 def _non_negative_float(raw: str) -> float:
@@ -1436,15 +1454,19 @@ class BeatSupervisor:
             kind: The escalation kind this beat found absent.
         """
         streak = self._active.get(kind)
-        if streak is None:
-            return
-        if streak + 1 >= _ESCALATION_CLEAR_RUN_BEATS:
-            del self._active[kind]
-        else:
+        if streak is not None and streak + 1 < _ESCALATION_CLEAR_RUN_BEATS:
             self._active[kind] = streak + 1
+            return
+        self._active.pop(kind, None)
+        if kind == _ESCALATION_OUTAGE:
+            # Also with none active: an earlier run may have stopped in one.
+            self._dispatcher.over(_OUTAGE_SOURCE)
 
     def _escalate(self, kind: str, message: str, exc: BaseException | None) -> None:
         """Log this beat's escalation, alerting once per transition into it.
+
+        An outage is the exception: the owner hears of it only once it has lasted
+        (issue #734), which the dispatcher keeps track of.
 
         Args:
             kind: The escalation kind, one of :data:`_ESCALATION_BEAT_FAILED`,
@@ -1461,11 +1483,11 @@ class BeatSupervisor:
         )
         first_beat = kind not in self._active
         self._active[kind] = 0
-        if first_beat:
-            outage = kind == _ESCALATION_OUTAGE
-            self._dispatcher.dispatch(
-                AlertType.OUTAGE if outage else AlertType.HALT_KILL, message
-            )
+        if kind == _ESCALATION_OUTAGE:
+            # Every beat: the dispatcher decides when it has lasted long enough.
+            self._dispatcher.trouble(_OUTAGE_SOURCE, message)
+        elif first_beat:
+            self._dispatcher.dispatch(AlertType.HALT_KILL, message)
 
 
 class LedgerAlertWriter:
@@ -1547,6 +1569,52 @@ class LedgerAlertWriter:
             ),
             component=self._component,
             what="alert",
+        )
+
+
+class LedgerOutageBook:
+    """Write outages to the ledger and read them back after a restart (issue #734).
+
+    Like :class:`LedgerAlertWriter` it opens the store per record and swallows a
+    failed write.
+    """
+
+    def __init__(self, ledger_path: Path, *, component: str) -> None:
+        """Initialize the book.
+
+        Args:
+            ledger_path: The hash-chained ledger database.
+            component: The SPEC process token stamped on each row, and the only one
+                whose rows are read back.
+        """
+        self._ledger_path = ledger_path
+        self._component = component
+
+    def read(self) -> dict[str, tuple[int, bool]]:
+        """Return when each open outage began, and whether the owner was told."""
+        if not self._ledger_path.is_file():
+            return {}
+        with contextlib.closing(SqliteLedgerStore(self._ledger_path)) as store:
+            return read_open_outages(store, component=self._component)
+
+    def note(self, source: str, stage: str, since: int) -> None:
+        """Append one step of an outage, never raising.
+
+        Args:
+            source: What couldn't be reached.
+            stage: ``started``, ``told`` or ``over``.
+            since: When it began, in whole epoch seconds.
+        """
+        _append_swallowing(
+            self._ledger_path,
+            OutageNoted(
+                component=self._component,
+                source=source,
+                stage=stage,
+                since_epoch_s=since,
+            ),
+            component=self._component,
+            what="outage",
         )
 
 
@@ -1654,9 +1722,7 @@ def _beat_stop_reason(
         The shutdown reason to log, or ``None`` to run another beat.
     """
     if stop_event.is_set():
-        if state is not None and state.reason is not None:
-            return state.reason
-        return _REASON_SIGNAL
+        return _REASON_SIGNAL if state is None or not state.reason else state.reason
     if max_beats is not None and beats_done >= max_beats:
         return _REASON_MAX_BEATS
     return None
@@ -1786,7 +1852,8 @@ def _build_alert_dispatcher(
     config: WindbreakConfig,
     *,
     ledger_writer: LedgerWriter | None = None,
-    kind: type[AlertDispatcher] = QuietDispatcher,
+    outages: OutageBook | None = None,
+    quiet: bool = True,
 ) -> AlertDispatcher:
     """Compose the alert dispatcher from the configured sinks (issue #274).
 
@@ -1805,8 +1872,8 @@ def _build_alert_dispatcher(
             logging writer; :func:`_build_beat_supervisor` passes a
             :class:`LedgerAlertWriter` so a supervised beat failure reaches the
             hash chain as well as the sinks (issue #443).
-        kind: Which dispatcher to build. The default sends the owner only what
-            they can act on (issue #690).
+        outages: Where outages are written down, for a dispatcher that keeps quiet.
+        quiet: Whether to send the owner only what they can act on (issue #690).
 
     Returns:
         A dispatcher over every deliverable configured sink. With none
@@ -1821,16 +1888,13 @@ def _build_alert_dispatcher(
     """
     from windbreak.net.allowlist import allowlist_from_config
 
-    return kind(
-        sinks=build_sinks(
-            config.alerts,
-            allowlist=allowlist_from_config(config),
-            environ=os.environ,
-        ),
-        ledger_writer=(
-            LoggingLedgerWriter() if ledger_writer is None else ledger_writer
-        ),
+    sinks = build_sinks(
+        config.alerts, allowlist=allowlist_from_config(config), environ=os.environ
     )
+    writer = LoggingLedgerWriter() if ledger_writer is None else ledger_writer
+    if not quiet:
+        return AlertDispatcher(sinks, ledger_writer=writer)
+    return QuietDispatcher(sinks, ledger_writer=writer, outages=outages)
 
 
 def _beat_alert_root(
@@ -1876,13 +1940,15 @@ def _beat_alert_root(
             AlertSinkConfigError: If a configured sink cannot be composed.
         """
         if not composed:
-            ledger_writer: LedgerWriter = LoggingLedgerWriter()
-            if args.ledger_path is not None:
-                ledger_writer = LedgerAlertWriter(
-                    args.ledger_path, component=args.process
-                )
+            path, component = args.ledger_path, args.process
             composed.append(
-                _build_alert_dispatcher(config, ledger_writer=ledger_writer)
+                _build_alert_dispatcher(config)
+                if path is None
+                else _build_alert_dispatcher(
+                    config,
+                    ledger_writer=LedgerAlertWriter(path, component=component),
+                    outages=LedgerOutageBook(path, component=component),
+                )
             )
         return composed[0]
 
@@ -2063,7 +2129,7 @@ def _run_alert_test(args: argparse.Namespace) -> int:
     try:
         # A test has to go through whatever its type, so nothing is held back.
         dispatcher = _build_alert_dispatcher(
-            _load_configured(args, recorder), kind=AlertDispatcher
+            _load_configured(args, recorder), quiet=False
         )
     except (ConfigError, AlertSinkConfigError) as exc:
         _LOGGER.critical("FATAL: %s", exc)
@@ -2409,14 +2475,13 @@ def _evaluate_providers_refusal(ledger_path: Path, report_dir: Path) -> str | No
     Returns:
         The operator-facing refusal, or ``None`` when both paths are usable.
     """
-    if ledger_path.is_dir():
-        return f"--ledger-path is a directory, not a ledger database: {ledger_path}"
-    if not ledger_path.exists():
-        return (
-            f"no ledger database at {ledger_path}: refusing to create one. An "
-            "empty ledger scores no provider at all, which would publish an "
-            "empty track record over whatever the loop's gate reads today."
-        )
+    refusal = _existing_ledger_refusal(
+        ledger_path,
+        "An empty ledger scores no provider at all, which would publish an empty "
+        "track record over whatever the loop's gate reads today.",
+    )
+    if refusal is not None:
+        return refusal
     if not report_dir.is_dir():
         return (
             f"no report directory at {report_dir}: refusing to create one. The "
@@ -3878,6 +3943,10 @@ def _resolve_on_beat(
     hook composes no sinks -- it has nothing to alert about, and refusing over an
     unusable channel it will never reach would be a new failure, not a fixed one.
 
+    A run that can't start because the exchange can't be reached still ends, and is
+    started again by whatever runs it. Each try counts towards the same outage, so
+    the owner hears of it once it has lasted (issue #734).
+
     Args:
         args: The parsed ``run`` arguments.
         config: The loaded configuration.
@@ -3892,7 +3961,15 @@ def _resolve_on_beat(
             composed.
     """
     if _paper_activated(config, args):
-        return _build_paper_on_beat(args, config, dispatcher=alert_root())
+        dispatcher = alert_root()
+        try:
+            return _build_paper_on_beat(args, config, dispatcher=dispatcher)
+        except Exception as exc:
+            if _is_outage(exc):
+                dispatcher.trouble(
+                    _OUTAGE_SOURCE, f"can't start: {type(exc).__name__}: {exc}"
+                )
+            raise
     if args.snapshot_fixture_dir is not None:
         return _build_snapshot_on_beat(args.snapshot_fixture_dir, config.screener)
     return None
@@ -4076,12 +4153,11 @@ def _serve_until_shutdown(
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     state.stop_event.wait()
-    reason = state.reason if state.reason is not None else _REASON_SIGNAL
     server.shutdown()
     server.server_close()
     thread.join(timeout=_DASHBOARD_THREAD_JOIN_TIMEOUT_SECONDS)
     _LOGGER.info(
-        "shutdown reason=%s", reason, extra={"component": _DASHBOARD_COMPONENT}
+        "shutdown reason=%s", state.why(), extra={"component": _DASHBOARD_COMPONENT}
     )
 
 
@@ -4572,33 +4648,8 @@ def _drive_risk_kernel(
         heartbeat_interval=_kernel_heartbeat_interval(args),
         stop_event=state.stop_event,
     )
-    _LOGGER.info(
-        "shutdown reason=%s",
-        _shutdown_reason(state, args),
-        extra={"component": args.process},
-    )
+    _LOGGER.info("shutdown reason=%s", state.why(), extra={"component": args.process})
     return 0
-
-
-def _shutdown_reason(state: ShutdownState, args: argparse.Namespace) -> str:
-    """Resolve the shutdown reason logged after a bounded process loop returns.
-
-    Mirrors :func:`run_loop`'s reason selection so a diverging process (dashboard,
-    riskkernel) logs the same parity line: a signal name recorded on ``state``
-    wins; otherwise an exhausted ``--max-beats`` budget reports ``max_beats`` and
-    a bare stop reports the generic ``signal`` reason.
-
-    Args:
-        state: Shared shutdown state whose ``reason`` (a signal name, if any) the
-            handler recorded.
-        args: Parsed ``run`` arguments carrying ``max_beats``.
-
-    Returns:
-        The shutdown reason string to log.
-    """
-    if state.reason is not None:
-        return state.reason
-    return _REASON_MAX_BEATS if args.max_beats is not None else _REASON_SIGNAL
 
 
 def _run_dashboard(args: argparse.Namespace) -> int:
@@ -4697,11 +4748,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         argv: Optional argument vector; defaults to ``sys.argv[1:]``.
 
     Returns:
-        The process exit code (0 on success, 1 on a fatal config error).
+        The process exit code (0 on success, 1 on a fatal config error, or when
+        another process held the ledger's lock for too long).
     """
     args = build_parser().parse_args(argv)
     configure_logging(level=logging.INFO)
-    return _COMMAND_HANDLERS[args.command](args)
+    try:
+        return _COMMAND_HANDLERS[args.command](args)
+    except LedgerLockedError:
+        # The store has already logged why, on one FATAL line (issue #518).
+        return 1
 
 
 if __name__ == "__main__":

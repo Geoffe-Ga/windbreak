@@ -42,7 +42,7 @@ from windbreak.alerts.dispatch import (
     dispatch_hook,
     ledger_deliveries,
 )
-from windbreak.alerts.quiet import QuietDispatcher
+from windbreak.alerts.quiet import OutageBook, QuietDispatcher
 from windbreak.alerts.registry import (
     ALERT_REGISTRY,
     AlertRegistration,
@@ -78,6 +78,7 @@ __all__ = [
     "LoggingLedgerWriter",
     "NtfySink",
     "NtfySinkConfig",
+    "OutageBook",
     "QuietDispatcher",
     "SinkDelivery",
     "SinkOutcome",
