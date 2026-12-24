@@ -266,6 +266,15 @@ def test_model_vote_out_of_range_probability_raises_value_error(
         _model_vote(probability_ppm=bad_value)
 
 
+def test_model_vote_refuses_a_provider_with_a_comma() -> None:
+    """The ledger lists providers as one comma-joined string (issue #271).
+
+    A provider whose own name held a comma would read there as two.
+    """
+    with pytest.raises(ValueError, match=r"^provider must not contain a comma$"):
+        _model_vote(provider="open,ai")
+
+
 def test_model_vote_bool_probability_raises_type_error() -> None:
     """A stray `bool` must never masquerade as a ModelVote probability."""
     with pytest.raises(TypeError):

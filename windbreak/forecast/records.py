@@ -243,7 +243,8 @@ class ModelVote:
     """One ensemble member's structured probability vote (SPEC S6.3 / S8.6).
 
     Attributes:
-        provider: The LLM provider that produced the vote.
+        provider: The LLM provider that produced the vote. It holds no comma,
+            because the ledger lists providers as one comma-joined string.
         model_version: The pinned model version string.
         declared_training_cutoff: The model's self-declared training cutoff.
         probability_ppm: The member's probability estimate, in ppm.
@@ -258,13 +259,16 @@ class ModelVote:
     response_fingerprint: str
 
     def __post_init__(self) -> None:
-        """Validate the ppm range and integrality invariant.
+        """Validate the probability and the provider's name.
 
         Raises:
             TypeError: If ``probability_ppm`` is a ``bool`` or non-``int``.
-            ValueError: If ``probability_ppm`` is outside ``[0, 1_000_000]``.
+            ValueError: If ``probability_ppm`` is outside ``[0, 1_000_000]``, or
+                ``provider`` contains a comma.
         """
         _require_ppm(self.probability_ppm, "probability_ppm")
+        if "," in self.provider:
+            raise ValueError("provider must not contain a comma")
 
 
 @dataclass(frozen=True, slots=True)
