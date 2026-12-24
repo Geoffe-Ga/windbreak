@@ -215,6 +215,7 @@ def _deps(
         provider=ai,
         clock=lambda: now,
         answer_may_cost_micros=_MAY_COST_MICROS,
+        price_weight_ppm=670_000,
     )
 
 
@@ -236,15 +237,18 @@ def _rows(store: SqliteLedgerStore, event_type: str) -> list[dict[str, Any]]:
 
 
 def test_an_answer_is_stored_as_the_ai_gave_it(store: SqliteLedgerStore) -> None:
-    """The stored number is the model's own, not a blend, and can't back an order."""
+    """The model's own number, the price and the blend, and none backs an order."""
     ai = _Ai()
 
     entry = forecast_market(_deps(store, ai), "KXFED-27MAR")
 
-    assert entry.outcome == AiForecast(probability_ppm=620_000, market_price_pips=5_500)
+    assert entry.outcome == AiForecast(
+        probability_ppm=620_000, market_price_pips=5_500, blend_ppm=573_100
+    )
     assert ai.calls == 1
     [created] = _rows(store, "ForecastCreated")
-    assert created["probability_ppm"] == 620_000
+    assert created["ai_probability_ppm"] == 620_000
+    assert created["probability_ppm"] == 573_100
     assert created["market_price_baseline_pips"] == 5_500
     assert created["research_cost_micros"] == _COST_MICROS
     assert created["eligible_for_live"] is False
