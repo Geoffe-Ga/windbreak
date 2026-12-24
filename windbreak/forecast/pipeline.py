@@ -71,6 +71,7 @@ if TYPE_CHECKING:
     from windbreak.forecast.calibration import CalibrationMap
     from windbreak.forecast.canary import CanaryGate
     from windbreak.forecast.cassettes import LlmTransport
+    from windbreak.forecast.challenge import Challenger, Counterargument
     from windbreak.forecast.citations import CitationVerdict
     from windbreak.forecast.ensemble import VoteAggregate
     from windbreak.forecast.providers import (
@@ -83,6 +84,7 @@ if TYPE_CHECKING:
     from windbreak.forecast.records import BaselineQuoteSnapshot
     from windbreak.forecast.research import Researcher
     from windbreak.forecast.sandbox import ResearchTools
+    from windbreak.forecast.sanitize import Exhibit
 
 #: One full probability (1.0) expressed in parts-per-million; also the clamp
 #: ceiling and the shrinkage denominator.
@@ -150,6 +152,11 @@ FORECAST_OUTPUT_DISCARDED_EVENT: Final = "FORECAST_OUTPUT_DISCARDED"
 #: became of each finding, and what it cost. The composition root folds it into a
 #: ledgered ``ResearchRecorded`` after the ``ForecastCreated`` it belongs to.
 RESEARCH_DONE_EVENT: Final = "RESEARCH_DONE"
+
+#: Event type buffered once per try at arguing the other side (issue #653), failed
+#: ones included. The composition root folds it into a ledgered
+#: ``CounterargumentRecorded``.
+CHALLENGE_DONE_EVENT: Final = "CHALLENGE_DONE"
 
 #: Event type buffered per ensemble member for the per-provider vote-cost audit
 #: signal (issue #281): the composition root folds these into ledgered
@@ -739,18 +746,6 @@ def assess_source_reliability(verdicts: tuple[CitationVerdict, ...]) -> tuple[st
     return tuple(_source_note(verdict) for verdict in verdicts)
 
 
-def adversarial_counterargument(subquestions: tuple[str, ...]) -> str:
-    """Stage 7: form the adversarial counterargument pass.
-
-    Args:
-        subquestions: The decomposed subquestions.
-
-    Returns:
-        A deterministic counterargument summary.
-    """
-    return "; ".join(f"counterpoint on {subquestion}" for subquestion in subquestions)
-
-
 @dataclass(frozen=True, slots=True)
 class _Evidence:
     """What the research stages give the votes to go on.
@@ -848,6 +843,49 @@ def _researched_evidence(
         cost_micros=result.cost_micros,
         abstention_reason=result.abstention_reason,
     )
+
+
+def _argue_other_side(
+    challenger: Challenger | None,
+    market: NormalizedMarket,
+    *,
+    quotes: tuple[ResearchQuote, ...],
+    created_at: datetime,
+    ledger: ForecastLedgerWriter | None,
+) -> Counterargument | None:
+    """Have an AI model argue against the first answer (issue #653).
+
+    Args:
+        challenger: Who argues, or ``None`` when this run has no one to.
+        market: The market under forecast.
+        quotes: The checked evidence (keyword-only).
+        created_at: The run's creation instant (keyword-only).
+        ledger: Where the step is recorded, or ``None`` (keyword-only).
+
+    Returns:
+        What came of it, a failure included, or ``None`` when nobody was asked.
+    """
+    if challenger is None:
+        return None
+    result = challenger.challenge(market, quotes=quotes, asked_at=created_at)
+    if ledger is not None:
+        ledger.record(
+            ForecastEvent(CHALLENGE_DONE_EVENT, result.to_payload(), iso_z(created_at))
+        )
+    return result
+
+
+def _notes(counterargument: Counterargument | None) -> tuple[Exhibit, ...]:
+    """Return what the votes are shown of the other side's argument.
+
+    Args:
+        counterargument: What came of it, or ``None``.
+
+    Returns:
+        One note, or none when the step wasn't done.
+    """
+    note = None if counterargument is None else counterargument.note()
+    return () if note is None else (note,)
 
 
 def _build_discard_recorder(
@@ -1020,7 +1058,7 @@ def _collect_provider_forecasts(
     baseline: BaselineQuoteSnapshot,
     *,
     transport: LlmTransport,
-    quotes: tuple[ResearchQuote, ...],
+    quotes: tuple[Exhibit, ...],
     recorder: _DiscardRecorder | None,
     members: tuple[EnsembleMemberLike, ...],
     provider_factory: Callable[[EnsembleMemberLike], ForecastProvider] | None,
@@ -1108,7 +1146,7 @@ def collect_model_votes(
     baseline: BaselineQuoteSnapshot,
     *,
     transport: LlmTransport,
-    quotes: tuple[ResearchQuote, ...] = (),
+    quotes: tuple[Exhibit, ...] = (),
     ledger: ForecastLedgerWriter | None = None,
     created_at: datetime | None = None,
     ensemble: tuple[EnsembleMemberLike, ...] | None = None,
@@ -1319,20 +1357,26 @@ def blend_estimate(
     return BlendedEstimate(ai_ppm=ai_ppm, blend_ppm=blend, low_ppm=low, high_ppm=high)
 
 
-def _build_rationale(criteria: str, counterpoints: str) -> str:
+def _build_rationale(criteria: str, counterargument: Counterargument | None) -> str:
     """Assemble the deterministic rationale markdown.
 
     Args:
         criteria: The extracted resolution criteria.
-        counterpoints: The adversarial counterargument summary.
+        counterargument: What came of arguing the other side, or ``None`` when no
+            model was there to do it.
 
     Returns:
         A markdown rationale string.
     """
+    summary = (
+        "not done (no AI model does it in this run)"
+        if counterargument is None
+        else counterargument.summary()
+    )
     return (
         "## Rationale\n\n"
         f"Resolution criteria: {criteria}\n\n"
-        f"Counterarguments considered: {counterpoints}\n"
+        f"Case against the first answer: {summary}\n"
     )
 
 
@@ -1880,7 +1924,7 @@ def _collect_votes(
     baseline: BaselineQuoteSnapshot,
     *,
     transport: LlmTransport,
-    quotes: tuple[ResearchQuote, ...],
+    quotes: tuple[Exhibit, ...],
     created_at: datetime,
     min_ensemble_votes: int,
     ledger: ForecastLedgerWriter | None,
@@ -1963,7 +2007,7 @@ def _aggregate_into_record(
     question_hash: str,
     citations: tuple[Citation, ...],
     criteria: str,
-    counterpoints: str,
+    counterargument: Counterargument | None,
     price_weight_ppm: int,
     source_notes: tuple[str, ...],
     canary_gate: CanaryGate | None,
@@ -1993,7 +2037,7 @@ def _aggregate_into_record(
         citations: The verified supporting citations; the surviving forecasts'
             provider-reported citations are appended for the audit trail.
         criteria: The extracted resolution criteria, for the rationale.
-        counterpoints: The adversarial counterargument, for the rationale.
+        counterargument: What came of arguing the other side, for the rationale.
         price_weight_ppm: How much of the blend is the price, in ppm.
         source_notes: The per-citation source-quality notes.
         canary_gate: The optional canary drift gate ANDed into live eligibility.
@@ -2020,7 +2064,7 @@ def _aggregate_into_record(
         aggregate.probability_ppm, calibration_map, ledger, created_at
     )
     estimate = blend_estimate(calibrated_ppm, aggregate, baseline, price_weight_ppm)
-    rationale = _build_rationale(criteria, counterpoints)
+    rationale = _build_rationale(criteria, counterargument)
     # Computed as a statement (never short-circuited) so a PROVIDER_GATE_HELD is
     # ledgered even when the canary gate also blocks the run.
     provider_gate_ok = _provider_gate_open(
@@ -2069,6 +2113,7 @@ def run_pipeline(
     search_price_micros: int = DEFAULT_SEARCH_PRICE_MICROS,
     price_weight_ppm: int = DEFAULT_PRICE_WEIGHT_PPM,
     researcher: Researcher | None = None,
+    challenger: Challenger | None = None,
 ) -> ForecastRecord:
     """Run the twelve-stage pipeline into a schema-valid forecast record.
 
@@ -2163,6 +2208,9 @@ def run_pipeline(
             every quote is checked on its page. When nothing it says checks out
             the run abstains, naming which of three things went wrong. ``None``
             replays recorded searches from ``research_tools`` instead.
+        challenger: Who argues against the first answer before the votes
+            (keyword-only; issue #653). The votes are shown the argument. When it
+            fails, or with ``None``, the record says it wasn't done.
 
     Returns:
         The produced, immutable forecast record.
@@ -2231,19 +2279,26 @@ def run_pipeline(
             abstention_reason=evidence.abstention_reason,
             research_cost_micros=evidence.cost_micros,
         )
-    counterpoints = adversarial_counterargument(decompose_subquestions(market))
+    counterargument = _argue_other_side(
+        challenger,
+        market,
+        quotes=evidence.quotes,
+        created_at=created_at,
+        ledger=ledger,
+    )
     bundle = _collect_votes(
         market,
         baseline,
         transport=transport,
-        quotes=evidence.quotes,
+        quotes=evidence.quotes + _notes(counterargument),
         created_at=created_at,
         min_ensemble_votes=min_ensemble_votes,
         ledger=ledger,
         budget=budget,
         ensemble=ensemble,
         provider_factory=provider_factory,
-        research_cost_micros=evidence.cost_micros,
+        research_cost_micros=evidence.cost_micros
+        + (0 if counterargument is None else counterargument.cost_micros),
     )
     if bundle.shortfall_reason is not None:
         return _build_abstention_record(
@@ -2263,7 +2318,7 @@ def run_pipeline(
         question_hash=question_hash,
         citations=evidence.citations,
         criteria=criteria,
-        counterpoints=counterpoints,
+        counterargument=counterargument,
         price_weight_ppm=price_weight_ppm,
         source_notes=evidence.source_notes,
         canary_gate=canary_gate,

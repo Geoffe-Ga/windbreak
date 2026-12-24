@@ -123,3 +123,42 @@ def openai_reply(
         ],
         "usage": {"input_tokens": 20_000, "output_tokens": 1_000},
     }
+
+
+#: The case the same model makes against its first answer (issue #653), as the
+#: JSON it replies with.
+CASE: Final = "They said the same last spring and then waited."
+CASE_REPLY: Final = json.dumps({"probability_ppm": 700_000, "case_against": CASE})
+
+#: How the request for it opens, which is how a double tells it from a vote.
+CASE_REQUEST_OPENING: Final = "You test the evidence"
+
+
+def anthropic_text(text: str) -> dict[str, Any]:
+    """Return an Anthropic reply that says ``text``, with its token count.
+
+    Args:
+        text: What the model writes.
+
+    Returns:
+        The response body.
+    """
+    return {
+        "content": [{"type": "text", "text": text}],
+        "usage": {"input_tokens": 500, "output_tokens": 200},
+    }
+
+
+def openai_text(text: str) -> dict[str, Any]:
+    """Return an OpenAI chat reply that says ``text``, with its token count.
+
+    Args:
+        text: What the model writes.
+
+    Returns:
+        The response body.
+    """
+    return {
+        "choices": [{"message": {"content": text}}],
+        "usage": {"prompt_tokens": 500, "completion_tokens": 200},
+    }

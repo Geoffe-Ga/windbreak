@@ -119,6 +119,7 @@ from windbreak.ledger.events import (
     CancelAllDirective,
     CashMovementAccounted,
     ConfigLoaded,
+    CounterargumentRecorded,
     DemotionTriggerFired,
     DrillCompleted,
     EquitySampled,
@@ -158,6 +159,7 @@ from windbreak.ledger.events import (
     SubmissionRefused,
     WarChestAccounted,
     canonical_json,
+    counterargument_recorded,
     research_recorded,
     utc_now_iso,
 )
@@ -604,6 +606,7 @@ def test_event_types_registry_maps_type_name_to_class() -> None:
         "ProviderGateHeld": ProviderGateHeld,
         "ResearchBudgetHalted": ResearchBudgetHalted,
         "ResearchRecorded": ResearchRecorded,
+        "CounterargumentRecorded": CounterargumentRecorded,
         "FirstLookRecorded": FirstLookRecorded,
         "ExchangeStatusObserved": ExchangeStatusObserved,
         "PipelineHeartbeatRecorded": PipelineHeartbeatRecorded,
@@ -1217,6 +1220,36 @@ def test_a_research_run_round_trips_with_every_finding() -> None:
     assert (
         EVENT_TYPES["ResearchRecorded"](component="scheduler", **stored).payload
         == event.payload
+    )
+
+
+# --- Issue #653: CounterargumentRecorded, the case against the first answer --
+
+
+@pytest.mark.parametrize(
+    ("answer", "case", "failure_code"),
+    [(620_000, "The other side.", ""), (None, "", "provider_timeout")],
+)
+def test_a_counterargument_round_trips_made_or_not(
+    answer: int | None, case: str, failure_code: str
+) -> None:
+    """A step that wasn't done leaves a row that says so."""
+    data = {
+        "first_answer_ppm": answer,
+        "case": case,
+        "cost_micros": 8_000,
+        "failure_code": failure_code,
+        "model_version": "claude-sonnet-5-6",
+    }
+
+    event = counterargument_recorded(
+        data, component="scheduler", forecast_id="f1", market_ticker="MKT-DEEP"
+    )
+
+    assert event.payload == {"forecast_id": "f1", "market_ticker": "MKT-DEEP", **data}
+    stored = json.loads(event.envelope_json)["data"]
+    assert (
+        EVENT_TYPES["CounterargumentRecorded"](component="scheduler", **stored) == event
     )
 
 

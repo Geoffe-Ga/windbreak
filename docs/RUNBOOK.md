@@ -12,7 +12,7 @@ answer with the price. It places no bets and can't: it holds no Kalshi key and
 builds no way to send an order.
 
 **It costs money when an AI key is set.** Each market is one web-research
-request and one question, both to the same model. Expect tens of cents a market
+request and two short ones, all to the same model. Expect tens of cents a market
 with the default models, up to three markets a run. That is an estimate: nothing
 has been bought yet. It counts against the same daily ceiling as the PAPER loop when
 both use the same ledger. Nothing stops a second run from asking about the same
@@ -55,6 +55,10 @@ Will the Fed cut rates in March? AI 62%, market 55%, blend 57%. Settles March 18
   is looked up on its page. Only the ones that are really there reach the model
   when it's asked for its number. The ledger's `ResearchRecorded` row lists every
   finding with its link and quote, and why any was thrown out.
+- **Then it argues against itself.** The model gives a first answer and makes the
+  best case that it is wrong, and it sees that case before it gives the answer
+  that counts. The ledger's `CounterargumentRecorded` row holds the first answer
+  and the case, or a `failure_code` when the step wasn't done.
 - **It reads old results first,** for free. See "Reading results from Kalshi".
 - **Only a real answer is stored as a forecast.** A `ForecastCreated` row means
   an AI model answered. Every other run leaves a `ForecastNotMade` row with the
@@ -373,6 +377,9 @@ windbreak run --paper-books-dir ... --cassette-path ... --ledger-path ... \
   - `research.search_endpoint_url` and `research.search_api_key_env` are no
     longer read by a run. Only the recorder in
     `scripts/record_research_cassettes.py` uses them.
+  - The same model then argues against its own first answer, and the votes see
+    the case. A `CounterargumentRecorded` row holds it, or says why it wasn't
+    made. The votes go ahead either way.
   - **Not tried live yet.** It was built from both vendors' published API
     references and made-up replies in that shape.
 
@@ -401,8 +408,8 @@ windbreak run --paper-books-dir ... --cassette-path ... --ledger-path ... \
   deliberately *not* wrapped: billing a list price for a replayed call would
   corrupt the cost accounting the table exists to keep honest.
 - **Budget headroom.** `forecast.budget.per_forecast_micros` defaults to
-  `4060000` -- the Stage-0 triage prior (`60000`) plus the web research's limit
-  (`1000000`) plus the default three-member ensemble's worst case, which
+  `4660000` -- the Stage-0 triage prior (`60000`) plus the web research's limit
+  (`1000000`) plus the counterargument's (`600000`) plus the default three-member ensemble's worst case, which
   `retry.max_cost_micros` bounds at `1000000` per member. That is the exact cost
   of the most expensive *correct* run, with zero headroom above it by design
   (SPEC §16.1). Raising `max_cost_micros` or the ensemble size without raising
@@ -1751,7 +1758,7 @@ under `config.forecast.budget`:
 
 | Setting | Default | What it limits |
 | --- | --- | --- |
-| `per_forecast_micros` | 4,060,000 ($4.06) | one forecast |
+| `per_forecast_micros` | 4,660,000 ($4.66) | one forecast |
 | `per_day_micros` | 20,000,000 ($20) | one UTC day |
 | `per_month_micros` | 30,000,000 ($30) | one UTC calendar month: the AI bill |
 | `max_pages` | 20 | web pages one forecast may fetch |
@@ -1761,13 +1768,14 @@ used, at the published rates in `provider_transport.token_prices`. A web search
 the research model makes costs `forecast.research.search_price_micros` ($0.01,
 what both AI vendors publish) on top of its tokens. A replayed run costs nothing. Two cases are counted
 high on purpose, because the real cost can't be known: a call that failed is
-counted at that provider's list price ($0.30 for research), and a reply with no
+counted at that provider's list price ($0.30 for research, $0.20 for the
+counterargument), and a reply with no
 token counts at $1.
 Rows written before this change booked a flat $3.00 per loop forecast, and count
 against the month they were written in.
 
 **The month stops early, not late.** A forecast is refused once what is left of
-the month is less than that forecast could cost: $2 for `windbreak forecast`,
+the month is less than that forecast could cost: $2.60 for `windbreak forecast`,
 `per_forecast_micros` for the loop. So spending ends a little under the limit.
 The note then says "this month's AI spending limit is reached", everything else
 keeps running, and forecasts start again on the first of the next month (UTC).
@@ -1850,7 +1858,7 @@ one hardcoded ticker: it screens the venue's market universe and forecasts up to
 `3`). The screen itself is free -- the four §16 filters are integer comparisons
 over market metadata and a book, with no model calls -- so it is the *candidate
 bound*, not the screen, that caps a tick's research bill at
-`max_candidates_per_tick x per_forecast_micros`. At the defaults that is $12.18,
+`max_candidates_per_tick x per_forecast_micros`. At the defaults that is $13.98,
 so a single tick cannot plan to spend more than a day. Raising
 `max_candidates_per_tick` without raising `per_day_micros` simply moves the
 day's halt earlier in the day; a value below `1` is refused at startup by

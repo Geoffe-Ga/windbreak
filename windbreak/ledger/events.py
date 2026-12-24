@@ -1916,6 +1916,82 @@ def research_recorded(
 
 
 @dataclass(frozen=True)
+class CounterargumentRecorded(Event):
+    """Records an AI model's case against the first answer (issue #653).
+
+    Written once per try, done or not, so a forecast that went ahead without one
+    says so.
+
+    Attributes:
+        forecast_id: The forecast it was for, or ``""`` when it ended in none.
+        market_ticker: The market argued about.
+        first_answer_ppm: The answer argued against, or ``None`` when the step
+            wasn't done.
+        case: The argument the votes were shown, or ``""`` likewise.
+        cost_micros: What it cost, in micros. Already part of the forecast's own
+            ``research_cost_micros``.
+        failure_code: Why it wasn't done, or ``""``.
+        model_version: The model that was asked.
+    """
+
+    forecast_id: str
+    market_ticker: str
+    first_answer_ppm: int | None
+    case: str
+    cost_micros: int
+    failure_code: str
+    model_version: str
+    event_type: str = field(init=False)
+    payload_schema_version: int = field(init=False)
+    payload: dict[str, object] = field(init=False)
+
+    def __post_init__(self) -> None:
+        """Assemble the payload and derive the base ``Event`` fields."""
+        payload: dict[str, object] = {
+            "forecast_id": self.forecast_id,
+            "market_ticker": self.market_ticker,
+            "first_answer_ppm": self.first_answer_ppm,
+            "case": self.case,
+            "cost_micros": self.cost_micros,
+            "failure_code": self.failure_code,
+            "model_version": self.model_version,
+        }
+        _derive_typed_event(self, payload)
+
+
+def counterargument_recorded(
+    payload: Mapping[str, object],
+    *,
+    component: str,
+    forecast_id: str,
+    market_ticker: str,
+) -> CounterargumentRecorded:
+    """Build the row for one counterargument from what the engine reported.
+
+    Args:
+        payload: The engine's own account of the step, as
+            :meth:`windbreak.forecast.challenge.Counterargument.to_payload`
+            writes it.
+        component: The component recording it (keyword-only).
+        forecast_id: The forecast it was for, or ``""`` (keyword-only).
+        market_ticker: The market argued about (keyword-only).
+
+    Returns:
+        The event to append.
+    """
+    return CounterargumentRecorded(
+        component=component,
+        forecast_id=forecast_id,
+        market_ticker=market_ticker,
+        first_answer_ppm=cast("int | None", payload["first_answer_ppm"]),
+        case=cast("str", payload["case"]),
+        cost_micros=cast("int", payload["cost_micros"]),
+        failure_code=cast("str", payload["failure_code"]),
+        model_version=cast("str", payload["model_version"]),
+    )
+
+
+@dataclass(frozen=True)
 class ExchangeStatusObserved(Event):
     """Records one observation of the exchange's trading status (issue #342).
 
@@ -2015,6 +2091,7 @@ EVENT_TYPES: dict[str, type[Event]] = {
     "ResearchBudgetHalted": ResearchBudgetHalted,
     "FirstLookRecorded": FirstLookRecorded,
     "ResearchRecorded": ResearchRecorded,
+    "CounterargumentRecorded": CounterargumentRecorded,
     "ExchangeStatusObserved": ExchangeStatusObserved,
     "PipelineHeartbeatRecorded": PipelineHeartbeatRecorded,
 }

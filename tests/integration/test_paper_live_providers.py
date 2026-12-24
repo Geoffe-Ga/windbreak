@@ -173,6 +173,36 @@ class _CannedHttpTransport:
         return HttpResponse(self._status_code, self._body, self._content_type)
 
 
+class _ResearchModelTransport:
+    """The research model's `HttpTransport`: it searches, then argues."""
+
+    def __init__(self, finding: dict[str, str]) -> None:
+        """Store what the search finds.
+
+        Args:
+            finding: The one finding it reports.
+        """
+        self._finding = finding
+        self.calls = 0
+
+    def send(self, request: HttpRequest) -> HttpResponse:
+        """Answer whichever of its two jobs was asked for.
+
+        Args:
+            request: The request.
+
+        Returns:
+            Its findings, or its case against the first answer.
+        """
+        self.calls += 1
+        reply = (
+            research_replies.anthropic_reply([self._finding])
+            if "tools" in json.loads(request.body)
+            else research_replies.anthropic_text(research_replies.CASE_REPLY)
+        )
+        return HttpResponse(200, json.dumps(reply))
+
+
 class _FixtureSearchTransport:
     """Deterministic, network-free `SearchTransport` yielding one candidate URL.
 
@@ -922,11 +952,7 @@ def test_a_live_forecast_rests_on_what_the_research_model_can_show(
     """
     from windbreak.scheduler.loop import run_single_tick
 
-    research = _CannedHttpTransport(
-        json.dumps(
-            research_replies.anthropic_reply([research_replies.finding(quote=quote)])
-        )
-    )
+    research = _ResearchModelTransport(research_replies.finding(quote=quote))
     deps = _build_deps(
         books_dir=books_dir,
         cassette_path=cassette_path,
@@ -944,7 +970,10 @@ def test_a_live_forecast_rests_on_what_the_research_model_can_show(
     run_single_tick(deps, beat=1)
 
     pairs = read_event_type_payload_pairs(deps.store.read_all())
-    assert research.calls == 1
+    # The case against the first answer is asked for only when there is evidence.
+    assert research.calls == (1 if abstained else 2)
+    argued = [row["case"] for row in _payloads(pairs, "CounterargumentRecorded")]
+    assert argued == ([] if abstained else [research_replies.CASE])
     [forecast] = _payloads(pairs, _FORECAST_EVENT)
     assert forecast["abstention_reason"] == abstained
     assert len(_payloads(pairs, _VOTE_EVENT)) == votes

@@ -87,7 +87,7 @@ if TYPE_CHECKING:
     from windbreak.forecast.budget import ModelRateTable, ProviderPriceTable
     from windbreak.forecast.providers.base import ForecastProvider, ProviderForecast
     from windbreak.forecast.records import BaselineQuoteSnapshot
-    from windbreak.forecast.sanitize import ResearchQuote
+    from windbreak.forecast.sanitize import Exhibit
 
 #: What a retried call answers with.
 T = TypeVar("T")
@@ -388,7 +388,7 @@ class RetryingProvider:
         market: NormalizedMarket,
         baseline: BaselineQuoteSnapshot,
         vote_index: int,
-        quotes: tuple[ResearchQuote, ...],
+        quotes: tuple[Exhibit, ...],
     ) -> ProviderForecast:
         """Obtain one forecast, retrying transient faults within budget.
 

@@ -84,6 +84,13 @@ RESEARCH_ATTEMPT_COST_MICROS: Final = 300_000
 #: the per-forecast ceiling below judges the total.
 FULL_PIPELINE_RESEARCH_COST_MICROS: Final = 1_000_000
 
+#: What one failed try at arguing the other side is booked at (issue #653), in
+#: micros. It covers the longest reply the default model may write.
+CHALLENGE_ATTEMPT_COST_MICROS: Final = 200_000
+
+#: What arguing the other side may cost across all its tries, in micros: three.
+CHALLENGE_COST_MICROS: Final = 3 * CHALLENGE_ATTEMPT_COST_MICROS
+
 #: How many tries a first look gets at the most it may cost.
 _FIRST_LOOK_ATTEMPTS: Final = 3
 
@@ -117,7 +124,8 @@ DEFAULT_PER_MEMBER_VOTE_CEILING_MICROS: Final = 1_000_000
 #:
 #: Derived, never invented: it is exactly what the most expensive *correct*
 #: forecast can spend -- the dearest first look, plus its web research, plus
-#: every ensemble member spending its entire retry allowance. The
+#: arguing the other side, plus every ensemble member spending its entire retry
+#: allowance. The
 #: intended headroom above that worst case is **zero**, and that is a deliberate
 #: choice in both directions (issue #394):
 #:
@@ -133,6 +141,7 @@ DEFAULT_PER_MEMBER_VOTE_CEILING_MICROS: Final = 1_000_000
 DEFAULT_PER_FORECAST_BUDGET_MICROS: Final = (
     STAGE0_PRIOR_COST_MICROS
     + FULL_PIPELINE_RESEARCH_COST_MICROS
+    + CHALLENGE_COST_MICROS
     + DEFAULT_VOTE_ENSEMBLE_SIZE * DEFAULT_PER_MEMBER_VOTE_CEILING_MICROS
 )
 
