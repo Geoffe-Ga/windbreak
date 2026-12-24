@@ -205,6 +205,28 @@ class CapitalConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class SavingsConfig:
+    """The savings plan's pretend paydays (SPEC §1.3, issue #665).
+
+    Attributes:
+        first_payday: The day the first pretend paycheck arrives, as an ISO
+            date, or ``None`` for no paydays. One already gone arrives on the
+            first beat, along with any since.
+        payday_every_days: How many days apart paydays are.
+        payday_micros: What each payday adds to the pretend war chest.
+        pretend_pocket_micros: The most that is ever moved into the pretend
+            pocket. It ships at the first real step, so paper practises the size
+            that real money would start at. The real limit is
+            :attr:`CapitalConfig.micro_cap_micros`.
+    """
+
+    first_payday: str | None = field(default=None, metadata={_CONVERT: "iso_date"})
+    payday_every_days: int = 14
+    payday_micros: int = 100000000
+    pretend_pocket_micros: int = 200000000
+
+
+@dataclass(frozen=True, slots=True)
 class RiskConfig:
     """Risk-kernel thresholds and time-to-live limits.
 
@@ -1032,6 +1054,7 @@ class WindbreakConfig:
     mode_ceiling: str = "paper"
     exchange: ExchangeConfig = field(default_factory=ExchangeConfig)
     capital: CapitalConfig = field(default_factory=CapitalConfig)
+    savings: SavingsConfig = field(default_factory=SavingsConfig)
     risk: RiskConfig = field(default_factory=RiskConfig)
     correlation: CorrelationConfig = field(default_factory=CorrelationConfig)
     screener: ScreenerConfig = field(default_factory=ScreenerConfig)

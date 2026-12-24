@@ -40,6 +40,7 @@ from windbreak.config.schema import (
     ModelRef,
     OpsConfig,
     RiskConfig,
+    SavingsConfig,
     ScreenerConfig,
     WindbreakConfig,
 )
@@ -73,6 +74,7 @@ __all__ = [
     "ModelRef",
     "OpsConfig",
     "RiskConfig",
+    "SavingsConfig",
     "ScreenerConfig",
     "WindbreakConfig",
     "canonical_json",
