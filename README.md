@@ -65,7 +65,7 @@ they stand until measured results say otherwise.
 `windbreak` is a local-first daemon that:
 
 1. Screens prediction markets for questions where careful research can plausibly beat the crowd.
-2. Asks AI models for probability estimates with checked citations. Today the first look, the web research, the case against the first answer and the final votes are real AI. Finding the base rate is still a placeholder, and replacing it is part of the build plan's first stage.
+2. Asks AI models for probability estimates with checked citations. The first look, the base rate, the web research, the case against the first answer and the final votes are all real AI.
 3. Compares those estimates against live executable order books.
 4. May create order intents — none of which can reach an exchange unless approved by an independent, veto-holding **Risk Kernel** and submitted through a token-verifying, credential-isolated **Order Gateway**.
 

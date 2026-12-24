@@ -108,6 +108,7 @@ class _Wire:
         self.venue_hosts: set[str] = set()
         self.ai_status = 200
         self.findings: list[dict[str, str]] = [research_replies.finding()]
+        self.base_rate: Mapping[str, object] | None = None
         self.listings: tuple[Listing, ...] | None = None
         self.web = _Web()
 
@@ -157,7 +158,7 @@ class _Wire:
         if "tools" in body:
             asked, reply = (
                 self.research_requests,
-                _RESEARCH_REPLIES[url](self.findings),
+                _RESEARCH_REPLIES[url](self.findings, base_rate=self.base_rate),
             )
         elif research_replies.CASE_REQUEST_OPENING in str(body):
             asked, reply = self.case_requests, _CASE_REPLIES[url]
@@ -365,6 +366,27 @@ def test_the_same_model_researches_first_with_its_one_key(
     [created] = _rows(tmp_path, "ForecastCreated")
     assert research["forecast_id"] == created["forecast_id"]
     assert research_replies.NEWS_QUOTE in str(research["findings"])
+
+
+def test_the_stored_record_shows_the_base_rate_its_source_and_the_parts(
+    wire: _Wire, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #652's first criterion, through the command the owner runs."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", _ANTHROPIC_CANARY)
+    wire.base_rate = research_replies.BASE_RATE
+
+    assert _run(tmp_path) == 0
+
+    [row] = _rows(tmp_path, "ResearchRecorded")
+    assert row["parts"] == list(research_replies.PARTS)
+    assert row["base_rate"] == {
+        "outcome": "checked",
+        "rate_ppm": 250_000,
+        "reference": "The bank cut at a meeting",
+        "url": research_replies.NEWS_URL,
+        "quote": research_replies.COUNT_QUOTE,
+    }
+    assert "25%, going by the quote from" in str(wire.ai_requests[0]["body"])
 
 
 def test_the_model_argues_against_itself_before_it_answers(

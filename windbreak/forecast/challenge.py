@@ -36,7 +36,7 @@ if TYPE_CHECKING:
     from windbreak.forecast.budget import ModelRateTable, TokenUsage
     from windbreak.forecast.cassettes import LlmTransport
     from windbreak.forecast.providers.retry import RetrySchedule
-    from windbreak.forecast.sanitize import ResearchQuote
+    from windbreak.forecast.sanitize import Exhibit
 
 #: The longest argument kept, in characters.
 MAX_CASE_CHARS: Final = 1_500
@@ -91,7 +91,9 @@ class Counterargument:
         if self.first_answer_ppm is None:
             return None
         side = "NO" if self.first_answer_ppm >= _EVEN_PPM else "YES"
-        return PanelNote(label=f"the best case for {side}", text=self.case)
+        return PanelNote(
+            label=f"the best case for {side}, one-sided on purpose", text=self.case
+        )
 
     def summary(self) -> str:
         """Say on the forecast's record what was argued, or that nothing was."""
@@ -118,7 +120,7 @@ class Challenger(Protocol):
         self,
         market: NormalizedMarket,
         *,
-        quotes: tuple[ResearchQuote, ...],
+        quotes: tuple[Exhibit, ...],
         asked_at: datetime,
     ) -> Counterargument:
         """Argue the other side of ``market``.
@@ -166,7 +168,7 @@ class AiChallenger:
         self,
         market: NormalizedMarket,
         *,
-        quotes: tuple[ResearchQuote, ...],
+        quotes: tuple[Exhibit, ...],
         asked_at: datetime,
     ) -> Counterargument:
         """Have the model answer ``market``, then argue against its answer.
@@ -227,7 +229,7 @@ class AiChallenger:
 def build_challenge_prompt(
     market: NormalizedMarket,
     *,
-    quotes: tuple[ResearchQuote, ...],
+    quotes: tuple[Exhibit, ...],
     asked_at: datetime,
 ) -> str:
     """Write the request the model gets.

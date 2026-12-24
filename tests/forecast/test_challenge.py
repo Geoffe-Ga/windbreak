@@ -106,10 +106,14 @@ def test_the_case_is_made_for_the_side_the_model_did_not_take(
     result = challenge(_Model(_reply(answer)))
 
     note = result.note()
-    assert note == PanelNote(label=f"the best case for {side}", text=_CASE)
+    assert note == PanelNote(
+        label=f"the best case for {side}, one-sided on purpose", text=_CASE
+    )
     assert str(answer) not in str(note)
     assert result.first_answer_ppm == answer
-    assert result.summary() == f"the best case for {side}: {_CASE}"
+    assert (
+        result.summary() == f"the best case for {side}, one-sided on purpose: {_CASE}"
+    )
 
 
 def test_the_model_reads_the_checked_quotes_and_not_the_price(
@@ -178,7 +182,9 @@ def test_a_reply_that_is_not_what_was_asked_for_is_thrown_away(
 def test_the_votes_see_the_case_as_data_after_the_quotes(
     market: NormalizedMarket, baseline: BaselineQuoteSnapshot
 ) -> None:
-    """It is marked as one-sided and untrusted, and the quotes keep their place."""
+    """It is marked as a model's own words and untrusted, and the quotes keep their
+    place.
+    """
     note = PanelNote(label="the best case for NO", text=_CASE)
     with_quotes = build_vote_prompt(market, baseline, 0, _QUOTES)
 
@@ -186,8 +192,8 @@ def test_the_votes_see_the_case_as_data_after_the_quotes(
 
     assert prompt.startswith(with_quotes)
     added = prompt.removeprefix(with_quotes)
-    assert "argue one side on purpose" in added
-    assert "It isn't evidence" in added
+    assert "Notes another AI model wrote" in added
+    assert "They aren't evidence" in added
     assert added.endswith(
         f'field="the best case for NO">>>\n{_CASE}\n<<<END-UNTRUSTED-DATA>>>'
     )

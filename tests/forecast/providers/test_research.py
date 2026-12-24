@@ -13,7 +13,11 @@ import pytest
 
 from tests.research_replies import (
     ANTHROPIC_URL,
+    BASE_RATE,
+    COUNT_QUOTE,
+    NEWS_URL,
     OPENAI_URL,
+    PARTS,
     anthropic_reply,
     finding,
     openai_reply,
@@ -28,6 +32,7 @@ from windbreak.forecast.providers.research import (
     MAX_FINDINGS,
     MAX_SEARCHES,
     AnthropicResearchModel,
+    BaseRate,
     Finding,
     OpenAiResearchModel,
 )
@@ -98,7 +103,7 @@ def test_findings_searches_and_tokens_are_read(
     answer = _model(build, _Vendor(reply([finding()], searches=3))).ask("a question")
 
     sent = finding()
-    assert answer.findings == (
+    assert answer.found.findings == (
         Finding(url=sent["url"], quote=sent["quote"], statement=sent["finding"]),
     )
     assert answer.searches == 3
@@ -112,7 +117,46 @@ def test_finding_nothing_is_an_answer(
     """An empty list isn't a broken reply, and its searches still count."""
     answer = _model(build, _Vendor(reply([], searches=1))).ask("a question")
 
-    assert (answer.findings, answer.searches) == ((), 1)
+    assert (answer.found.findings, answer.searches) == ((), 1)
+
+
+@pytest.mark.parametrize(("build", "reply"), _VENDORS)
+def test_the_parts_and_the_base_rate_are_read(
+    build: Callable[..., Any], reply: Callable[..., dict[str, Any]]
+) -> None:
+    """Issue #652: the model splits the question and says how often it happens."""
+    found = _model(build, _Vendor(reply([], base_rate=BASE_RATE))).ask("q").found
+
+    assert found.parts == PARTS
+    assert found.base_rate == BaseRate(
+        reference="The bank cut at a meeting",
+        rate_ppm=250_000,
+        url=NEWS_URL,
+        quote=COUNT_QUOTE,
+    )
+
+
+@pytest.mark.parametrize(("build", "reply"), _VENDORS)
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {"rate_ppm": 1_000_001},
+        {"rate_ppm": -1},
+        {"rate_ppm": 0.25},
+        {"rate_ppm": True},
+        {"rate_ppm": "one in four"},
+        {"quote": None},
+    ],
+    ids=["over", "under", "fraction", "bool", "words", "no-quote"],
+)
+def test_a_base_rate_that_is_not_one_refuses_the_reply(
+    build: Callable[..., Any], reply: Callable[..., dict[str, Any]], broken: Any
+) -> None:
+    """It is never rounded, scaled or dropped without saying so."""
+    http = _Vendor(reply([finding()], base_rate={**BASE_RATE, **broken}))
+
+    with pytest.raises(ProviderMalformedResponseError):
+        _model(build, http).ask("a question")
 
 
 def test_an_anthropic_request_searches_and_records_and_nothing_else() -> None:
@@ -136,7 +180,7 @@ def test_an_anthropic_request_searches_and_records_and_nothing_else() -> None:
         "max_uses": MAX_SEARCHES,
     }
     assert (record["name"], record["strict"]) == ("record_findings", True)
-    assert record["input_schema"]["required"] == ["findings"]
+    assert record["input_schema"]["required"] == ["parts", "base_rate", "findings"]
 
 
 def test_an_openai_request_searches_and_records_and_nothing_else() -> None:
@@ -155,7 +199,8 @@ def test_an_openai_request_searches_and_records_and_nothing_else() -> None:
         "filters": {"blocked_domains": ["a.example", "b.example"]},
     }
     assert (record["type"], record["name"]) == ("function", "record_findings")
-    assert (record["strict"], record["parameters"]["required"]) == (True, ["findings"])
+    assert record["strict"] is True
+    assert record["parameters"]["required"] == ["parts", "base_rate", "findings"]
 
 
 def test_a_paused_anthropic_turn_is_carried_on_and_billed_as_a_whole() -> None:
@@ -169,7 +214,7 @@ def test_a_paused_anthropic_turn_is_carried_on_and_billed_as_a_whole() -> None:
 
     answer = _model(AnthropicResearchModel, http).ask("a question")
 
-    assert len(answer.findings) == 1
+    assert len(answer.found.findings) == 1
     assert answer.searches == 3
     assert answer.usage == TokenUsage(40_000, 2_000)
     assert http.bodies[1]["messages"] == [
@@ -245,7 +290,7 @@ def test_only_the_first_findings_are_kept(
 
     answer = _model(build, _Vendor(reply(many))).ask("a question")
 
-    assert [found.url for found in answer.findings] == [
+    assert [found.url for found in answer.found.findings] == [
         entry["url"] for entry in many[:MAX_FINDINGS]
     ]
 

@@ -28,7 +28,12 @@ from windbreak.connector.resilience import MaintenanceHaltError
 from windbreak.forecast.challenge import Counterargument
 from windbreak.forecast.providers import ProviderForecast, ProviderTimeoutError
 from windbreak.forecast.records import Citation
-from windbreak.forecast.research import CheckedFinding, ResearchResult
+from windbreak.forecast.research import (
+    BASE_RATE_NOT_FOUND,
+    CheckedBaseRate,
+    CheckedFinding,
+    ResearchResult,
+)
 from windbreak.forecast.sanitize import Exhibit, PanelNote, ResearchQuote
 from windbreak.ledger.store import SqliteLedgerStore
 from windbreak.numeric import ContractCentis, PricePips
@@ -206,6 +211,8 @@ class _Research:
             else CheckedFinding("quote_not_found", url, _QUOTE, "A cut is likely.")
         )
         return ResearchResult(
+            parts=(),
+            base_rate=CheckedBaseRate(self._failure_code or BASE_RATE_NOT_FOUND),
             findings=() if self._failure_code else (finding,),
             searches=2,
             cost_micros=_RESEARCH_COST_MICROS,
@@ -343,7 +350,7 @@ def test_an_answer_is_stored_as_the_ai_gave_it(store: SqliteLedgerStore) -> None
     assert ai.calls == 1
     assert ai.quotes == (
         ResearchQuote(url="https://news.example/fed", text=_QUOTE),
-        PanelNote(label="the best case for NO", text=_CASE),
+        PanelNote(label="the best case for NO, one-sided on purpose", text=_CASE),
     )
     [created] = _rows(store, "ForecastCreated")
     assert created["ai_probability_ppm"] == 620_000

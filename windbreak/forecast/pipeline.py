@@ -746,22 +746,31 @@ def assess_source_reliability(verdicts: tuple[CitationVerdict, ...]) -> tuple[st
     return tuple(_source_note(verdict) for verdict in verdicts)
 
 
+#: What the record says of the steps only an AI model does, in a run without one.
+_NO_GROUNDWORK_SUMMARY: Final = (
+    "Base rate: not done (no AI model does it in this run)\n\n"
+    "Parts: not done (no AI model does it in this run)"
+)
+
+
 @dataclass(frozen=True, slots=True)
 class _Evidence:
     """What the research stages give the votes to go on.
 
     Attributes:
         citations: The sources, kept on the record.
-        quotes: The checked quotes the votes are shown.
+        quotes: What the votes are shown: the checked quotes, and the base rate.
         source_notes: What the record says about the sources.
+        summary: What the record says about the base rate and the parts.
         verified_count: How many sources count toward live eligibility.
         cost_micros: What the research cost, in micros.
         abstention_reason: Why there is nothing to vote on, or ``None``.
     """
 
     citations: tuple[Citation, ...]
-    quotes: tuple[ResearchQuote, ...]
+    quotes: tuple[Exhibit, ...]
     source_notes: tuple[str, ...]
+    summary: str
     verified_count: int
     cost_micros: int
     abstention_reason: str | None
@@ -800,6 +809,7 @@ def _recorded_evidence(
         citations=research.citations,
         quotes=_verified_quotes(verdicts),
         source_notes=assess_source_reliability(verdicts),
+        summary=_NO_GROUNDWORK_SUMMARY,
         verified_count=verified_count,
         cost_micros=research.searches * search_price_micros,
         abstention_reason=None if verified_count else ABSTENTION_NO_VERIFIED_CITATIONS,
@@ -837,8 +847,9 @@ def _researched_evidence(
         )
     return _Evidence(
         citations=result.citations,
-        quotes=result.quotes,
+        quotes=result.exhibits,
         source_notes=result.source_notes(),
+        summary=result.summary(),
         verified_count=result.source_count,
         cost_micros=result.cost_micros,
         abstention_reason=result.abstention_reason,
@@ -849,7 +860,7 @@ def _argue_other_side(
     challenger: Challenger | None,
     market: NormalizedMarket,
     *,
-    quotes: tuple[ResearchQuote, ...],
+    quotes: tuple[Exhibit, ...],
     created_at: datetime,
     ledger: ForecastLedgerWriter | None,
 ) -> Counterargument | None:
@@ -1357,11 +1368,15 @@ def blend_estimate(
     return BlendedEstimate(ai_ppm=ai_ppm, blend_ppm=blend, low_ppm=low, high_ppm=high)
 
 
-def _build_rationale(criteria: str, counterargument: Counterargument | None) -> str:
+def _build_rationale(
+    criteria: str, groundwork: str, counterargument: Counterargument | None
+) -> str:
     """Assemble the deterministic rationale markdown.
 
     Args:
         criteria: The extracted resolution criteria.
+        groundwork: The base rate and the question's parts, or that they weren't
+            found.
         counterargument: What came of arguing the other side, or ``None`` when no
             model was there to do it.
 
@@ -1376,6 +1391,7 @@ def _build_rationale(criteria: str, counterargument: Counterargument | None) -> 
     return (
         "## Rationale\n\n"
         f"Resolution criteria: {criteria}\n\n"
+        f"{groundwork}\n\n"
         f"Case against the first answer: {summary}\n"
     )
 
@@ -2007,6 +2023,7 @@ def _aggregate_into_record(
     question_hash: str,
     citations: tuple[Citation, ...],
     criteria: str,
+    groundwork: str,
     counterargument: Counterargument | None,
     price_weight_ppm: int,
     source_notes: tuple[str, ...],
@@ -2037,6 +2054,7 @@ def _aggregate_into_record(
         citations: The verified supporting citations; the surviving forecasts'
             provider-reported citations are appended for the audit trail.
         criteria: The extracted resolution criteria, for the rationale.
+        groundwork: The base rate and the question's parts, for the rationale.
         counterargument: What came of arguing the other side, for the rationale.
         price_weight_ppm: How much of the blend is the price, in ppm.
         source_notes: The per-citation source-quality notes.
@@ -2064,7 +2082,7 @@ def _aggregate_into_record(
         aggregate.probability_ppm, calibration_map, ledger, created_at
     )
     estimate = blend_estimate(calibrated_ppm, aggregate, baseline, price_weight_ppm)
-    rationale = _build_rationale(criteria, counterargument)
+    rationale = _build_rationale(criteria, groundwork, counterargument)
     # Computed as a statement (never short-circuited) so a PROVIDER_GATE_HELD is
     # ledgered even when the canary gate also blocks the run.
     provider_gate_ok = _provider_gate_open(
@@ -2318,6 +2336,7 @@ def run_pipeline(
         question_hash=question_hash,
         citations=evidence.citations,
         criteria=criteria,
+        groundwork=evidence.summary,
         counterargument=counterargument,
         price_weight_ppm=price_weight_ppm,
         source_notes=evidence.source_notes,

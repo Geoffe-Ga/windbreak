@@ -1856,6 +1856,10 @@ class ResearchRecorded(Event):
         findings: One mapping per finding with its ``outcome``, ``url``,
             ``quote`` and ``statement``. Only one whose outcome is ``"checked"``
             had its quote found on its page.
+        parts: The smaller questions the model split this one into (issue #652).
+        base_rate: How often things like this happen: ``rate_ppm``, what was
+            counted (``reference``), its ``url`` and ``quote``, and an ``outcome``
+            that is ``"checked"`` only when the quote was found on its page.
     """
 
     forecast_id: str
@@ -1865,6 +1869,8 @@ class ResearchRecorded(Event):
     cost_micros: int
     failure_code: str
     findings: tuple[Mapping[str, str], ...]
+    parts: tuple[str, ...]
+    base_rate: Mapping[str, object]
     event_type: str = field(init=False)
     payload_schema_version: int = field(init=False)
     payload: dict[str, object] = field(init=False)
@@ -1879,6 +1885,8 @@ class ResearchRecorded(Event):
             "cost_micros": self.cost_micros,
             "failure_code": self.failure_code,
             "findings": [dict(finding) for finding in self.findings],
+            "parts": list(self.parts),
+            "base_rate": dict(self.base_rate),
         }
         _derive_typed_event(self, payload)
 
@@ -1912,6 +1920,8 @@ def research_recorded(
         cost_micros=cast("int", payload["cost_micros"]),
         failure_code=cast("str", payload["failure_code"]),
         findings=tuple(cast("list[Mapping[str, str]]", payload["findings"])),
+        parts=tuple(cast("list[str]", payload["parts"])),
+        base_rate=cast("Mapping[str, object]", payload["base_rate"]),
     )
 
 

@@ -1208,6 +1208,14 @@ def test_a_research_run_round_trips_with_every_finding() -> None:
             }
             for outcome in ("checked", "quote_not_found")
         ],
+        "parts": ["Is inflation still falling?"],
+        "base_rate": {
+            "outcome": "checked",
+            "rate_ppm": 250_000,
+            "reference": "The bank cut at a meeting",
+            "url": "https://news.example/fed",
+            "quote": "cut at nine of its last 36 meetings",
+        },
     }
 
     event = research_recorded(

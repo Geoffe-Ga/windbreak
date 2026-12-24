@@ -55,6 +55,10 @@ Will the Fed cut rates in March? AI 62%, market 55%, blend 57%. Settles March 18
   is looked up on its page. Only the ones that are really there reach the model
   when it's asked for its number. The ledger's `ResearchRecorded` row lists every
   finding with its link and quote, and why any was thrown out.
+- **It looks for a base rate while it does.** That is how often things like this
+  have happened, from a page that counted them. The same row holds it with its
+  link and quote, and the smaller questions the model split this one into. When
+  no page counts it, the row says `no_source` and no number takes its place.
 - **Then it argues against itself.** The model gives a first answer and makes the
   best case that it is wrong, and it sees that case before it gives the answer
   that counts. The ledger's `CounterargumentRecorded` row holds the first answer
@@ -369,7 +373,10 @@ windbreak run --paper-books-dir ... --cassette-path ... --ledger-path ... \
   - A `ResearchRecorded` row in the ledger lists every finding, its link and
     quote, and what became of it: `checked`, or why not (`quote_not_found`,
     `unreachable`, `repeated`, `quote_length`, `site_not_allowed`, `page_limit`,
-    `publication_date_invalid`, `rejected`).
+    `publication_date_invalid`, `rejected`). It also holds the question's `parts`
+    and the `base_rate`, marked the same way, or `no_source` when no page counts
+    how often this happens. Read the base rate against its quote now and then:
+    the quote is known to be on the page, but nothing checks the model's sum.
   - When no quote survives, the forecast abstains before any vote is bought.
     `research_failed` means the model gave no readable answer, so check the key
     and the model name. `no_sources_found` and `no_quote_checked` are about the

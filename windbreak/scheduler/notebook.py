@@ -222,7 +222,8 @@ class _Groundwork:
     def exhibits(self) -> tuple[Exhibit, ...]:
         """Return what the model is shown beside the question."""
         note = None if self.counterargument is None else self.counterargument.note()
-        return self.research.quotes if note is None else (*self.research.quotes, note)
+        shown = self.research.exhibits
+        return shown if note is None else (*shown, note)
 
     @property
     def cost_micros(self) -> int:
@@ -468,7 +469,9 @@ def _prepare(
         if research.failure_code:
             raise _NoForecastError(NoForecastReason.AI_NO_ANSWER, research.failure_code)
         raise _NoForecastError(NoForecastReason.NO_EVIDENCE, research.abstention_reason)
-    argued = ai.challenger.challenge(market, quotes=research.quotes, asked_at=asked_at)
+    argued = ai.challenger.challenge(
+        market, quotes=research.exhibits, asked_at=asked_at
+    )
     work = replace(work, counterargument=argued)
     return _charge_step(deps, market, work, argued.cost_micros, asked_at)
 
