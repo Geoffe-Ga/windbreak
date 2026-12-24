@@ -1045,13 +1045,41 @@ corruption, not a determined local attacker.
 
 ### Weekly reports
 
-Each PAPER tick calls `windbreak.reports.weekly.maybe_write_weekly`, which
-writes at most one `weekly-YYYY-MM-DD.md` file per ISO calendar week into
-`--report-dir` (idempotent: repeated calls within the same ISO week return the
-already-written file untouched). The stub carries markdown section headers
-(`Equity vs floor`, `Positions`, `Decisions`) each with a `No data yet.` body
--- populating the real bodies from ledgered data is a later documentation
-pass.
+Read the note, which is one phone screen (issue #660):
+
+```bash
+windbreak weekly-note --ledger-path /path/to/state/ledger.db
+```
+
+```text
+# Weekly note, December 24
+
+- Forecasts this week: 14
+- Markets scored so far: 42
+
+Average error (0 is perfect, 25 is a coin flip):
+
+- AI: 18.4
+- Market price: 17.1
+- The two blended: 16.9
+
+Too early to tell which is best: that takes 100 scored markets.
+
+AI bill: $1.23 this week, $4.56 this month.
+```
+
+- **Average error** is the squared distance between the chance given and what
+  happened, averaged over one forecast from each settled market. Always saying 50%
+  scores 25.
+- **Tries with no AI answer** shows up as its own line when there were any.
+- **AI bill** is every research charge on the ledger, failed calls included.
+- It only reads the ledger. Run `windbreak read-results` first to score markets
+  that have settled since.
+
+The paper loop also writes it. Each tick calls
+`windbreak.reports.weekly.maybe_write_weekly`, which writes at most one
+`weekly-YYYY-MM-DD.md` file per ISO calendar week into `--report-dir`. The file
+opens with the note, and the detail behind it follows.
 
 If `--report-dir` is not a directory -- a volume that came back as a regular
 file, which is what a bad bind mount looks like -- the tick fails with a single
@@ -1256,8 +1284,6 @@ verb removes, reached one command later.
   (issue #79); its bearer token comes only from `WINDBREAK_DASHBOARD_TOKEN`
   and its port only from `config.dashboard.port` -- there is no `--port` or
   `--token` CLI flag.
-- Weekly reports are structural stubs (`No data yet.` bodies); the real
-  report content is a later pass.
 - Evaluation metrics only move once results are on the ledger. `windbreak
   forecast` and `windbreak read-results` fetch them (see "Reading results from
   Kalshi"), and the PAPER loop doesn't yet.
