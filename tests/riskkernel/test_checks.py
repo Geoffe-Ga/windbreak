@@ -275,7 +275,10 @@ def test_jurisdiction_product_eligibility_fails_closed_on_unknown_jurisdiction()
     )
 
     assert result.vetoed is True
-    assert result.reason == "jurisdiction eligibility unknown or missing"
+    assert result.reason == (
+        "the owner hasn't stated they may trade this market's category "
+        "(exchange.trading_permission)"
+    )
 
 
 def test_jurisdiction_product_eligibility_fails_closed_on_unprovable_product() -> None:

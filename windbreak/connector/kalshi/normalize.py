@@ -32,7 +32,7 @@ silently mis-normalized (SPEC S1.1 invariant 2; SPEC S7.1).
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Final, cast
@@ -84,7 +84,10 @@ _BINARY: Final = "binary"
 #: The normalized market-type Kalshi binaries map to (SPEC S6.2).
 _NORMALIZED_MARKET_TYPE: Final = "fully_collateralized_binary"
 
-#: Kalshi exposes no eligibility signal, so jurisdiction is always unknown
+#: What a market is stamped when the owner has said they may trade its category.
+_JURISDICTION_ELIGIBLE: Final = "eligible"
+
+#: Kalshi exposes no eligibility signal, so jurisdiction is otherwise unknown
 #: (SPEC S20 Q3) -- never inferred as ``"eligible"``.
 _JURISDICTION_UNKNOWN: Final = "unknown"
 
@@ -393,14 +396,23 @@ def _category(market: Mapping[str, Any], event: Mapping[str, Any]) -> str:
     raise KeyError("category")
 
 
+def nothing_stated(_category: str) -> bool:
+    """Accept no category: what holds until the owner states otherwise."""
+    return False
+
+
 def normalize_market(
-    raw_market: Mapping[str, object], raw_event: Mapping[str, object] | None
+    raw_market: Mapping[str, object],
+    raw_event: Mapping[str, object] | None,
+    *,
+    may_trade: Callable[[str], bool] = nothing_stated,
 ) -> NormalizedMarket:
     """Normalize one raw Kalshi binary market into a :class:`NormalizedMarket`.
 
     Cents-denominated fields convert to pips by exact multiplication; the
-    jurisdiction status is always ``"unknown"`` (SPEC S20 Q3, since Kalshi
-    exposes no per-market eligibility signal); and the group id is the event
+    jurisdiction status is ``"unknown"`` unless ``may_trade`` accepts the market's
+    category, since Kalshi exposes no per-market eligibility signal (SPEC S20 Q3,
+    issue #667); and the group id is the event
     ticker exactly when the parent event is mutually exclusive, feeding
     downstream coherence checks across the event's outcomes (SPEC S8.7).
     :meth:`NormalizedMarket.__post_init__` remains the loud backstop for any
@@ -423,6 +435,8 @@ def normalize_market(
     Args:
         raw_market: The raw Kalshi market payload (a ``/markets`` list entry).
         raw_event: The market's parent event payload, or None when standalone.
+        may_trade: Says whether the owner has stated they may trade a category.
+            Without one, no market is eligible.
 
     Returns:
         The normalized market.
@@ -437,13 +451,14 @@ def normalize_market(
     market = _as_mapping(raw_market)
     event = _as_mapping(raw_event) if raw_event is not None else {}
     group_id = market["event_ticker"] if _is_grouped(raw_event) else None
+    category = _category(market, event)
     return NormalizedMarket(
         exchange=KALSHI_EXCHANGE,
         ticker=market["ticker"],
         event_ticker=market["event_ticker"],
         title=_title(market, event),
         resolution_criteria=_resolution_criteria(market),
-        category=_category(market, event),
+        category=category,
         close_time=_parse_dt(market["close_time"], field="close_time"),
         expected_resolution_time=_parse_optional_dt(
             market.get("expected_expiration_time"), field="expected_expiration_time"
@@ -453,7 +468,9 @@ def normalize_market(
         min_order_contract_centis=MIN_ORDER_CONTRACT_CENTIS,
         fractional_trading_enabled=False,
         mutually_exclusive_group_id=group_id,
-        jurisdiction_status=_JURISDICTION_UNKNOWN,
+        jurisdiction_status=(
+            _JURISDICTION_ELIGIBLE if may_trade(category) else _JURISDICTION_UNKNOWN
+        ),
         raw_exchange_payload_hash=payload_hash(raw_market),
         volume_24h_micros=_volume_24h_micros(market),
         event_title=event.get("title") or None,

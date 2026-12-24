@@ -27,6 +27,9 @@ market; `unknown` additionally raises an alert (the
 [`SECURITY.md`](SECURITY.md), fails closed on any cached market that is
 `unknown` or `ineligible`). Related configuration:
 
+- `config.exchange.trading_permission` — the owner's own statement of which
+  categories they may trade where they live, with who said so and when (issue
+  #667). It is the only thing that makes a live Kalshi market `eligible`.
 - `config.exchange.require_jurisdiction_eligible` — whether jurisdiction
   eligibility is enforced at all (defaults to enforced).
 - `config.exchange.product_allowlist` / `config.exchange.product_blocklist` —
@@ -53,10 +56,13 @@ deductions:
   `NormalizedMarket` field can hold the tokens those lists are written in terms
   of, so wiring them would require a human-supplied product vocabulary. They have
   no production readers today.
-- **Kalshi supplies no eligibility signal.** `normalize_market` stamps every
-  Kalshi market `jurisdiction_status="unknown"`, so on a live Kalshi path this
-  check vetoes every order by design. Only a market carrying real eligibility
-  metadata can clear it.
+- **Kalshi supplies no eligibility signal, so the owner does.**
+  `normalize_market` stamps a Kalshi market `jurisdiction_status="unknown"`
+  unless the owner has stated its category in `exchange.trading_permission`. With
+  nothing stated, this check vetoes every order on a live market. The statement
+  records what the owner said. The program doesn't check it, and it isn't legal
+  advice: whether trading a category is lawful for you is a question for a
+  professional.
 
 ## Out-of-scope products and categories (SPEC §1.2)
 

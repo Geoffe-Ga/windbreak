@@ -162,6 +162,26 @@ class HorizonDays:
 
 
 @dataclass(frozen=True, slots=True)
+class TradingPermission:
+    """The owner's statement of what they may trade where they live (issue #667).
+
+    The exchange doesn't say who may trade a market, and this program can't work
+    it out, so the owner states it once. Nothing on a live market is bet on
+    without it. It records what the owner said and is no legal judgement of ours.
+
+    Attributes:
+        categories: The exchange's own category names the owner says they may
+            trade, such as ``Economics``. Capitals and outer spaces don't matter.
+        stated_by: Who said so. A label for the record, such as ``owner``.
+        stated_at: When, as an ISO-8601 instant with a UTC offset.
+    """
+
+    categories: tuple[str, ...] = ()
+    stated_by: str = ""
+    stated_at: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class ExchangeConfig:
     """Exchange connectivity and product-eligibility policy."""
 
@@ -170,6 +190,7 @@ class ExchangeConfig:
     product_allowlist: tuple[str, ...] = ("predictions",)
     product_blocklist: tuple[str, ...] = ("perps", "margin")
     require_jurisdiction_eligible: bool = True
+    trading_permission: TradingPermission = field(default_factory=TradingPermission)
 
 
 @dataclass(frozen=True, slots=True)
@@ -831,12 +852,18 @@ class ProviderGateConfig:
     (``min_resolved_for_calibration`` / ``brier_skill_required_ppm``) -- the same
     statistical bar, applied per provider rather than to the ensemble.
 
+    Parked by default (issue #667). The owner's gates in SPEC S1.3 score the
+    forecasts as a whole, and holding each provider to its own bar first kept the
+    paper run from ever placing a bet.
+
     Attributes:
+        enabled: Whether an unproven provider holds its forecasts back at all.
         min_resolved: Minimum resolved forecasts a provider needs to be proven.
         min_brier_skill_ppm: Minimum Brier skill over baseline, in ppm, a
             provider needs to be proven.
     """
 
+    enabled: bool = False
     min_resolved: int = 150
     min_brier_skill_ppm: int = 10000
 
