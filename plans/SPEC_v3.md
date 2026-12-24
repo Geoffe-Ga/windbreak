@@ -876,7 +876,7 @@ The RUNBOOK covers: start/stop/pause/kill/re-arm; restore from backup; rotate ke
 2. Demo-environment fidelity (order semantics, fees, fractional support) — decides whether PAPER runs against demo or PaperExchange-over-production-read-only data.
 3. How jurisdiction/product eligibility is actually exposed by the exchange API, and the fallback when it isn't. **Answered (issue #667):** Kalshi doesn't expose it. The owner states the categories they may trade, and everything else is refused.
 4. Actual exchange idle-cash interest terms → `idle_cash_apr_ppm`.
-5. Correlation-bucket taxonomy governance: seed list vs. LLM-derived tags, and the human-override workflow.
+5. Correlation-bucket taxonomy governance: seed list vs. LLM-derived tags, and the human-override workflow. **Answered (issue #669):** the AI picks from the seed list and can't add to it. The owner overrides a market under `correlation.tags`.
 6. Whether Risk Kernel and Order Gateway may share a host but never a process (recommended: same host acceptable for v1; document the upgrade path to separate hosts).
 7. Canary question-set composition and drift tolerance.
 8. Whether promotion gates should require stricter confidence than 95% given the power analysis at N=300 with realistic clustering.

@@ -877,7 +877,9 @@ def test_a_market_the_first_look_disputes_gets_the_full_forecast(
         tmp_path=tmp_path,
     )
 
-    assert openai.models == [_FIRST_LOOK_MODEL, "gpt-6.2-sol", "gpt-6.1-terra"]
+    votes = ["gpt-6.2-sol", "gpt-6.1-terra"]
+    label_question = "gpt-6.2-sol"  # What the market depends on (issue #669).
+    assert openai.models == [_FIRST_LOOK_MODEL, *votes, label_question]
     [look] = _payloads(pairs, _FIRST_LOOK_EVENT)
     assert (look["outcome"], look["first_look_ppm"]) == ("researched", _LIVE_VOTE_PPM)
     assert len(_payloads(pairs, _VOTE_EVENT)) == 3

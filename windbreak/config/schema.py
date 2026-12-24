@@ -289,9 +289,9 @@ class CorrelationTagConfig:
     """One operator-declared correlation-bucket assignment (SPEC S9.9, #407).
 
     SPEC S9.9 describes bucket tagging as "LLM-assisted ... human-overridable,
-    stored as data". This is the *stored as data* half, and it is the only
-    honest producer of a :class:`~windbreak.selector.correlation.CorrelationTag`
-    that exists today.
+    stored as data". This is the *human-overridable* half: a market named here
+    uses this label, and :mod:`windbreak.scheduler.labels` never asks the AI
+    about it (issue #669).
 
     Deriving a bucket from venue metadata was considered and rejected. A
     correlation bucket is a claim about which markets move *together*; the seed
@@ -329,7 +329,7 @@ class CorrelationConfig:
     """The operator's declared correlation-bucket assignments (SPEC S9.9, #407).
 
     Empty by default, and an empty declaration is *not* permissive: a market
-    absent from :attr:`tags` is unbucketable, and
+    absent from :attr:`tags` and not labelled by the AI is unbucketable, and
     :func:`windbreak.scheduler.exposure.project_exposure` refuses to size it
     rather than letting the per-bucket cap read a fabricated zero exposure.
 
