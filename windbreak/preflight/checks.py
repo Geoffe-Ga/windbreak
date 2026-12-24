@@ -32,6 +32,11 @@ if TYPE_CHECKING:
     from windbreak.config import WindbreakConfig
     from windbreak.connector.models import NormalizedMarket
 
+#: The environment variable the exchange trading key is read from. Only the Order
+#: Gateway's process may have it (SPEC S5.2), and whatever loads the key must read
+#: this name, or the leak check below looks for the wrong one.
+TRADE_KEY_VAR = "WINDBREAK_TRADE_KEY"
+
 #: Permission bits (group + other) that make a secrets file world-readable; a
 #: locked-down key must have none of them set (SPEC S15).
 _GROUP_OTHER_PERMISSION_MASK = 0o077
@@ -144,6 +149,9 @@ class EnvTradeKeyLeakProber:
     :data:`os.environ` -- mirroring the env-mapping seam pattern of
     :class:`windbreak.riskkernel.signing.SigningKeyHandle` so tests can drive a
     plain dict and never touch the process environment (SPEC S5.2).
+
+    It answers for the process it runs in, so run ``preflight`` from any process but
+    the Order Gateway's: that one is meant to hold the key, and would always fail.
 
     Attributes:
         environ: The environment mapping to inspect. Excluded from the

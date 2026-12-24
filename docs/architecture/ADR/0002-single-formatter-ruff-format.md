@@ -113,8 +113,6 @@ follows from "one formatter, one linter, no duplicated enforcement":
     `tests/toolchain/test_quality_standards_table.py` now fails the suite if
     any quality-standards row names an unpinned tool, so this instinct is
     enforced rather than merely recorded.
-  Likewise, adopting ruff's `TRY`/`FURB` rule
-  categories as an enforced gate (rather than just removing the standalone
-  `tryceratops`/`refurb` tools) is deferred behind a separate cleanup of the
-  106 pre-existing violations; it should be filed and tracked as its own
-  issue before those categories are added to `[tool.ruff.lint].select`.
+  - **Resolved for `TRY` and `FURB`** by #109: both are in
+    `[tool.ruff.lint].select`, apart from `TRY003` and `TRY004`. The reasons are
+    beside the list.

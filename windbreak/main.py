@@ -256,10 +256,6 @@ _DEFAULT_HEARTBEAT_INTERVAL = 5.0
 #: Default alert body dispatched by the ``alert-test`` subcommand.
 _DEFAULT_ALERT_MESSAGE = "test alert"
 
-#: The environment variable a leaked trade key would surface in; the preflight
-#: leak check (SPEC S5.2) fails closed if it is visible to this process.
-_TRADE_KEY_ENV_VAR = "WINDBREAK_TRADE_KEY"
-
 #: Default fixture/state directories for the ``drill`` verb when unspecified.
 _DEFAULT_DRILL_FIXTURE_DIR = Path("drills/fixtures")
 _DEFAULT_DRILL_STATE_DIR = Path("drills/state")
@@ -2012,6 +2008,7 @@ def _run_preflight(args: argparse.Namespace) -> int:
     """
     from windbreak.connector import FakeExchange
     from windbreak.preflight import (
+        TRADE_KEY_VAR,
         EnvTradeKeyLeakProber,
         KeyScopeProbe,
         render_table,
@@ -2045,7 +2042,7 @@ def _run_preflight(args: argparse.Namespace) -> int:
     report = run_preflight(
         connector=connector,
         scope_prober=_NullScopeProber(),
-        leak_prober=EnvTradeKeyLeakProber(environ=os.environ, var=_TRADE_KEY_ENV_VAR),
+        leak_prober=EnvTradeKeyLeakProber(environ=os.environ, var=TRADE_KEY_VAR),
         eligible_markets=connector.list_markets(),
         alert_dispatcher=dispatcher,
         secrets_paths=tuple(args.secrets_file or ()),

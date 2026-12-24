@@ -533,7 +533,7 @@ def _enforced_maintainability_floor() -> Decimal | None:
     gating = [line for line in invocations if line in _complexity_script_commands()]
     if not gating:
         return None
-    return Decimal("20")
+    return Decimal(20)
 
 
 def _enforced_mutation_floor() -> Decimal:

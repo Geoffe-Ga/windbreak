@@ -56,7 +56,7 @@ repos:
   rev: 1.9.3
   hooks:
   - id: bandit
-    files: ^windbreak/
+    files: ^(windbreak|scripts)/
     args:
     - -c
     - pyproject.toml

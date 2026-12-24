@@ -119,6 +119,16 @@ def test_mypy_hook_scope_and_typecheck_script_are_kept_in_lockstep() -> None:
     )
 
 
+def test_the_security_scan_covers_the_scripts_in_both_places() -> None:
+    """The commit hook and `scripts/security.sh` scan the same two folders (#210)."""
+    trigger = _find_hook("PyCQA/bandit", "bandit")["files"]
+    script = (_REPO_ROOT / "scripts" / "security.sh").read_text(encoding="utf-8")
+
+    assert re.search(trigger, "windbreak/main.py")
+    assert re.search(trigger, "scripts/metrics_probe.py")
+    assert " -r windbreak/ scripts/ " in script
+
+
 def test_mypy_hook_has_pass_filenames_false() -> None:
     """The mypy hook must declare `pass_filenames: false`.
 

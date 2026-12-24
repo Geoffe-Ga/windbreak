@@ -87,7 +87,7 @@ echo "=== Security Checks (Bandit) ==="
 if $VERBOSE; then
     echo "Running Bandit security scanner..."
 fi
-"$BANDIT" -c pyproject.toml -r windbreak/ || { echo "✗ Bandit found issues" >&2; exit 1; }
+"$BANDIT" -c pyproject.toml -r windbreak/ scripts/ || { echo "✗ Bandit found issues" >&2; exit 1; }
 
 echo "=== Security Checks (pip-audit) ==="
 

@@ -136,6 +136,16 @@ select = [
     "TCH",    # flake8-type-checking
     "RUF",    # Ruff-specific rules
     "D1",     # pydocstyle: the "missing docstring" family -- see below
+    "FURB",   # refurb
+    # tryceratops, minus two rules (issue #109). TRY003 wants no message written
+    # where an error is raised, and nearly every error here says what went wrong
+    # and what to do. TRY004 wants TypeError for a value of the wrong type, but the
+    # readers of files, ledger rows and AI replies refuse one with the ValueError
+    # their callers already catch: another type would crash where they now refuse.
+    "TRY002",
+    "TRY2",
+    "TRY3",
+    "TRY4",
 ]
 ignore = []
 

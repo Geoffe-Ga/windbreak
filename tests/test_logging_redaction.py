@@ -486,7 +486,7 @@ class TestConfigureLogging:
         logger = logging.getLogger("windbreak.test")
 
         try:
-            raise ValueError("token leak sk-TRACE1234567")
+            int("token leak sk-TRACE1234567")
         except ValueError:
             logger.exception("failed")
 
