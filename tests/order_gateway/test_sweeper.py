@@ -29,9 +29,10 @@ sketch -- flagged for the implementer where the sketch leaves a choice open):
       `windbreak.ledger.events` derives `event_type` from `type(self).__name__`
       via `_derive_typed_event`, and nothing in the issue asks `MarketFreeze`
       to special-case that.
-    * The move-breach reference price is the side-matched top of book at
-      sweep time -- best `yes_bids[0].price` for a `"yes"` resting order, best
-      `yes_asks[0].price` for a `"no"` one -- compared against the order's own
+    * The move-breach reference price is the best bid for the order's own side
+      at sweep time -- `yes_bids[0].price` for a `"yes"` resting order, what
+      `yes_asks[0].price` leaves of the dollar for a `"no"` one (issue #668) --
+      compared against the order's own
       limit price (`RestingOrderMeta.baseline_price_pips`, captured once at
       placement, never updated thereafter). All three pip quantities are
       plain `int`s (SPEC S6.1, no floats).
@@ -235,6 +236,7 @@ def _place_resting_order(
     idempotency_key: str,
     size: ContractCentis = _DEFAULT_SIZE,
     action: str = "buy",
+    outcome: str = "yes",
 ) -> tuple[str, str]:
     """Place a fully-resting intent through `gateway` at a non-crossing price.
 
@@ -249,13 +251,14 @@ def _place_resting_order(
         size: The order size, in contract-centis.
         action: The trade action; `"buy"` (an opening BUY_TO_OPEN) by
             default.
+        outcome: The side the order is on; `"yes"` by default.
 
     Returns:
         The `(client_order_id, venue_order_id)` pair for the resting order.
     """
     intent = make_intent(
         market_ticker=market_ticker,
-        outcome="yes",
+        outcome=outcome,
         action=action,
         price=price,
         size=size,
@@ -563,6 +566,36 @@ def test_sweep_once_does_not_freeze_on_an_exactly_two_tick_move(
     assert exchange.get_open_orders() != ()
     assert gateway.tracked_orders() != ()
     assert gateway.resting_meta(order_id) is not None
+    store.close()
+
+
+@pytest.mark.parametrize(
+    ("limit", "frozen"), [(5_100, ()), (4_900, ()), (4_700, (_BOUNDARY_TICKER,))]
+)
+def test_a_waiting_no_order_is_watched_in_no_prices(
+    tmp_path: Path, limit: int, frozen: tuple[str, ...]
+) -> None:
+    """With YES asked at 4_900, the best NO bid is 5_100.
+
+    Compared with the YES price itself, an order right at the top of the NO book
+    would look like it had moved (issue #668).
+    """
+    exchange = _gap_move_exchange()
+    store = SqliteLedgerStore(tmp_path / "ledger.db")
+    gateway = _build_gateway_over(exchange, store, WriteAheadLog(tmp_path / "wal"))
+    assert gateway.recover().halted is False
+    _place_resting_order(
+        gateway,
+        market_ticker=_BOUNDARY_TICKER,
+        price=PricePips(limit),
+        idempotency_key="idem-no-order",
+        outcome="no",
+    )
+    clock = _MutableClock(DEFAULT_NOW_EPOCH_S + 5)
+
+    outcome = _build_sweeper(gateway, exchange, store, clock=clock).sweep_once()
+
+    assert outcome.frozen_tickers == frozen
     store.close()
 
 
