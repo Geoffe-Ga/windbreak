@@ -1828,44 +1828,40 @@ def test_paper_verification_breaches_once_the_exchange_actually_trades() -> None
 # so an unhandled raise there would escape `RiskKernel.run_verification_cycle`
 # and the heartbeat loop above it -- crashing the kernel with no ledgered breach
 # and no HALT, i.e. the exact opposite of failing closed. The two tests below
-# pin the fail-closed contract: an unreadable venue lands as a recorded BREACH.
+# pin what happens instead: an unreadable venue is recorded, refuses every order
+# while it lasts, and stops nothing for good (issue #673).
 
 
-def test_unreadable_venue_records_a_breach_instead_of_raising() -> None:
-    """A connector that raises mid-observation yields a recorded BREACH.
+def test_unreadable_venue_is_recorded_instead_of_raising() -> None:
+    """A connector that raises mid-observation yields a recorded UNREADABLE.
 
     Every dimension is reported not-ok (an unobservable venue has verified
     nothing), the observed cash floors to zero and the whole expected balance
     becomes drift, so the snapshot can only tighten the equity floor, never
-    loosen it. Exactly one `VerificationMismatch` event is recorded and the
-    reconciliation-mismatch alert carries the underlying failure.
+    loosen it. Exactly one `VerificationUnreadable` event is recorded and the
+    alert carries the underlying failure. A second cycle isn't alerted again.
     """
     _, verifier, writer, sink = _two_sided_paper_exchange()
 
     snapshot = verifier.run_cycle(now_epoch_s=DEFAULT_NOW_EPOCH_S)
 
-    assert snapshot.outcome is VerificationOutcome.BREACH
+    assert snapshot.outcome is VerificationOutcome.UNREADABLE
     assert snapshot.balance_ok is False
     assert snapshot.position_ok is False
     assert snapshot.open_order_ok is False
     assert snapshot.semantics_fully_known is False
     assert snapshot.exchange_verified_available_cash == MoneyMicros(0)
     assert snapshot.verified_at_epoch_s == DEFAULT_NOW_EPOCH_S
-    assert len(_events_of_type(writer, "VerificationMismatch")) == 1
-    mismatch_calls = [
-        call for call in sink.calls if call[0] is AlertType.RECONCILIATION_MISMATCH
-    ]
+    assert len(_events_of_type(writer, "VerificationUnreadable")) == 1
+    assert _events_of_type(writer, "VerificationMismatch") == []
+    verifier.run_cycle(now_epoch_s=DEFAULT_NOW_EPOCH_S + 1)
+    mismatch_calls = [call for call in sink.calls if call[0] is AlertType.OUTAGE]
     assert len(mismatch_calls) == 1
     assert "MKT-DEEP" in mismatch_calls[0][2]
 
 
-def test_unreadable_venue_halts_the_kernel_through_the_heartbeat_path() -> None:
-    """The breach reaches HALT through `RiskKernel.run_verification_cycle`.
-
-    The raise must not escape the heartbeat loop: the kernel transitions to
-    `Mode.HALT` and records its `VerificationMismatchHalt` alongside the
-    verifier's own `VerificationMismatch`.
-    """
+def test_unreadable_venue_does_not_halt_the_kernel() -> None:
+    """The raise must not escape the heartbeat loop, and must not stop it."""
     _, verifier, writer, _ = _two_sided_paper_exchange()
     kernel = RiskKernel(
         writer,
@@ -1876,6 +1872,6 @@ def test_unreadable_venue_halts_the_kernel_through_the_heartbeat_path() -> None:
 
     kernel.run_verification_cycle()
 
-    assert kernel.mode is Mode.HALT
-    assert len(_events_of_type(writer, "VerificationMismatch")) == 1
-    assert len(_events_of_type(writer, "VerificationMismatchHalt")) == 1
+    assert kernel.mode is Mode.LIVE
+    assert len(_events_of_type(writer, "VerificationUnreadable")) == 1
+    assert _events_of_type(writer, "VerificationMismatchHalt") == []

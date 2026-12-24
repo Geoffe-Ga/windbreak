@@ -166,6 +166,7 @@ if TYPE_CHECKING:
         NormalizedMarket,
         OrderBookSnapshot,
     )
+    from windbreak.connector.past_account import PastAccount
 
 __all__ = [
     "COMPLEMENT_PIPS",
@@ -192,6 +193,10 @@ COMPLEMENT_PIPS: Final[int] = PIPS_PER_DOLLAR
 #: What this account calls each of the venue's endings. One that isn't here
 #: hasn't happened yet.
 _ANSWER_BY_ENDING: Final = {"yes": "yes", "no": "no", "voided": "void"}
+
+#: What a YES contract pays under each answer. A void pays whatever the venue
+#: says, which the books don't keep.
+_YES_PAYS_BY_RESULT: Final = {"yes": PricePips(PIPS_PER_DOLLAR), "no": PricePips(0)}
 
 #: Cash leaving the account always rounds *up*: an overstated debit is the safe
 #: error, mirroring :mod:`windbreak.connector.fills`'s money rounding. Every
@@ -297,10 +302,8 @@ class TwoSidedPositionError(RuntimeError):
     represent.
 
     Refusing is safe for the kernel's own cycle:
-    :meth:`~windbreak.riskkernel.verification.ReadOnlyVerifier.run_cycle` grades
-    a connector that raises as a ``BREACH`` and records it before alerting, so
-    this error halts the kernel through the audited path instead of escaping the
-    heartbeat loop.
+    :meth:`~windbreak.riskkernel.verification.ReadOnlyVerifier.run_cycle` records
+    a connector that raises as ``UNREADABLE``, and no order passes while it is.
 
     Attributes:
         ticker: The market held on both sides.
@@ -357,18 +360,71 @@ class _SettledMarket:
     """What a settled market held, kept in case its result is corrected.
 
     Attributes:
-        yes_pays: What each YES contract pays, as last heard.
+        result: The answer, as last heard.
+        yes_pays: What each YES contract pays, as last heard. ``None`` after a
+            restart when the market was void: the books keep what it paid, not
+            the split.
         held_centis: Each side's size when it settled, in contract-centis.
         paid_micros: What it has paid so far, in micros.
         reports: How many settlements it has been reported in.
     """
 
-    yes_pays: PricePips
+    result: Literal["yes", "no", "void"]
+    yes_pays: PricePips | None
     held_centis: dict[Literal["yes", "no"], int] = field(
         default_factory=lambda: {"yes": 0, "no": 0}
     )
     paid_micros: int = 0
     reports: int = 0
+
+
+def _order_cash_micros(
+    price: PricePips, quantity: ContractCentis, fees: FeeModel
+) -> int:
+    """Return the cash ``quantity`` at ``price`` moves, in micros.
+
+    Both sides are priced in their own frame: a NO order's notional is its NO
+    price times its size, matching how positions are folded from the fill log,
+    so a NO reservation is never taken at the YES complement.
+
+    Args:
+        price: The trade or limit price, in that side's own pips.
+        quantity: The size, in contract-centis; must be positive, which every
+            emitted fill and every resting remainder is.
+        fees: The fee schedule it was placed at.
+
+    Returns:
+        The book cost plus the venue's worst-case trading fee, in micros.
+    """
+    book_cost = money_from_price_and_count(
+        price, quantity, rounding=_MONEY_ROUNDING
+    ).value
+    return book_cost + fees.max_trading_fee_micros(price.value, quantity.value)
+
+
+def _still_to_come(
+    results: Iterable[RecordedResult], ticker: str, heard: str
+) -> list[RecordedResult]:
+    """Drop one market's recorded results up to the last one already applied.
+
+    Args:
+        results: The recorded results, oldest first.
+        ticker: The market.
+        heard: The answer the books hold for it.
+
+    Returns:
+        Every other market's results, and what this one still has to say.
+    """
+    numbered = tuple(enumerate(results))
+    applied = [
+        index
+        for index, result in numbered
+        if result.ticker == ticker and result.result == heard
+    ]
+    last = max(applied, default=-1)
+    return [
+        result for index, result in numbered if result.ticker != ticker or index > last
+    ]
 
 
 def _position_row(
@@ -784,6 +840,59 @@ class PaperExchange:
         self._results_to_come = sorted(self._history.results, key=lambda r: r.at)
         self._settled: dict[str, _SettledMarket] = {}
         self._settled_fill_ids: set[str] = set()
+        self._cancelled_order_ids: list[str] = []
+        # What each fill and each waiting order cost, worked out once. The venue
+        # can change its fees, and a bet keeps the fee it was placed at.
+        self._costs: dict[tuple[str, int], int] = {}
+
+    def restore(self, past: PastAccount) -> None:
+        """Pick the account up where an earlier run left it (issue #673).
+
+        The account lives only in this program, so without this a restart would
+        forget every bet, payday and payout. It has to be called before anything
+        is traded.
+
+        An order still waiting when the program stopped is cancelled, and
+        reported as such. A result the books already hold isn't applied again.
+
+        Args:
+            past: What the books say happened, oldest first.
+        """
+        self._fills.extend(past.fills)
+        self._cash_movements.extend(past.cash_movements)
+        self._settlements.extend(past.settlements)
+        self._cancelled_order_ids.extend(past.waiting_order_ids)
+        self._fill_seq = past.last_fill_number
+        self._order_seq = past.last_order_number
+        for fill in past.fills:
+            self._costs[fill.id, fill.quantity.value] = past.fill_cash_micros[fill.id]
+        for settlement in past.settlements:
+            self._restore_settlement(settlement)
+        for ticker, market in self._settled.items():
+            self._results_to_come = _still_to_come(
+                self._results_to_come, ticker, market.result
+            )
+
+    def _restore_settlement(self, settlement: Settlement) -> None:
+        """Close the market one booked settlement closed, or correct its result.
+
+        Args:
+            settlement: The settlement, as the books hold it.
+        """
+        ticker = settlement.ticker
+        pays = _YES_PAYS_BY_RESULT.get(settlement.result)
+        market = self._settled.get(ticker)
+        if market is None:
+            market = _SettledMarket(result=settlement.result, yes_pays=pays)
+            self._settled[ticker] = market
+            for fill in self._fills:
+                if fill.ticker == ticker:
+                    market.held_centis[fill.side] += fill.quantity.value
+                    self._settled_fill_ids.add(fill.id)
+        market.result = settlement.result
+        market.yes_pays = pays
+        market.paid_micros += settlement.payout.value
+        market.reports += 1
 
     @classmethod
     def from_fixture_dir(
@@ -1041,23 +1150,16 @@ class PaperExchange:
     def _cash_spent_micros(self) -> int:
         """Return the cash this exchange's own fills have spent, in micros.
 
-        The fee is re-derived per fill from the same
-        :meth:`~windbreak.connector.fees.FeeModel.max_trading_fee_micros` call
-        the taker walk charged per consumed level -- and a taker walk emits
-        exactly one :class:`~windbreak.connector.models.Fill` per consumed level
-        (the ``PER_FILL_RECORDS`` invariant the constructor enforces) -- so this
-        reconstruction reproduces the walk's fee exactly rather than
-        approximating it. A resting trade-through fill is charged on the same
-        schedule.
+        Each fill keeps the fee it was placed at (:meth:`_cost_micros`). A taker
+        walk emits exactly one :class:`~windbreak.connector.models.Fill` per
+        consumed level (the ``PER_FILL_RECORDS`` invariant the constructor
+        enforces), so this is the walk's fee exactly.
 
         Returns:
             The total book cost plus fees across every simulated fill, in
             micros.
         """
-        return sum(
-            self._order_cash_micros(fill.ticker, fill.price, fill.quantity)
-            for fill in self._fills
-        )
+        return sum(self.fill_cash_micros(fill).value for fill in self._fills)
 
     def _cash_received_micros(self) -> int:
         """Return the cash that came in without a trade, less what left, in micros."""
@@ -1089,9 +1191,7 @@ class PaperExchange:
             The fill's book cost plus the venue's worst-case trading fee, in
             micros.
         """
-        return MoneyMicros(
-            self._order_cash_micros(fill.ticker, fill.price, fill.quantity)
-        )
+        return MoneyMicros(self._cost_micros(fill))
 
     def _reserved_micros(self) -> int:
         """Return the cash this exchange's resting orders have pledged, in micros.
@@ -1156,35 +1256,28 @@ class PaperExchange:
             The book cost plus the venue's worst-case trading fee on ``order``,
             in micros -- the exact amount :meth:`get_balances` withholds for it.
         """
-        return MoneyMicros(
-            self._order_cash_micros(order.ticker, order.price, order.quantity)
-        )
+        return MoneyMicros(self._cost_micros(order))
 
-    def _order_cash_micros(
-        self, ticker: str, price: PricePips, quantity: ContractCentis
+    def _cost_micros(
+        self, trade: Fill | OpenOrder, fees: FeeModel | None = None
     ) -> int:
-        """Return the cash ``quantity`` at ``price`` moves on ``ticker``, in micros.
+        """Return what a fill or a waiting order costs, worked out only once.
 
-        Both sides are priced in their own frame: a NO order's notional is its
-        NO price times its size, matching how :meth:`get_positions` folds the
-        fill log, so a NO reservation is never taken at the YES complement.
+        Asking again would use today's fee, so a venue that changed its fees
+        would make every past bet look like money nobody can explain.
 
         Args:
-            ticker: The market the cash moves on (selects the fee schedule).
-            price: The trade or limit price, in that side's own pips.
-            quantity: The size, in contract-centis; must be positive, which
-                every emitted fill and every resting remainder is.
+            trade: The fill or the waiting order.
+            fees: The fees it was placed at, when the caller has just read them.
 
         Returns:
-            The book cost plus the venue's worst-case trading fee, in micros.
+            Its book cost plus the fee, in micros.
         """
-        book_cost = money_from_price_and_count(
-            price, quantity, rounding=_MONEY_ROUNDING
-        ).value
-        fee = self.get_fee_model(ticker).max_trading_fee_micros(
-            price.value, quantity.value
-        )
-        return book_cost + fee
+        key = (trade.id, trade.quantity.value)
+        if key not in self._costs:
+            schedule = self.get_fee_model(trade.ticker) if fees is None else fees
+            self._costs[key] = _order_cash_micros(trade.price, trade.quantity, schedule)
+        return self._costs[key]
 
     def get_positions(self) -> tuple[Position, ...]:
         """Return the holdings this exchange's own fills have accumulated.
@@ -1277,7 +1370,7 @@ class PaperExchange:
         """
         closing = [f for f in self._open_fills() if f.ticker == result.ticker]
         dropped = self._drop_resting(result.ticker)
-        market = _SettledMarket(yes_pays=result.yes_pays)
+        market = _SettledMarket(result=result.result, yes_pays=result.yes_pays)
         for fill in closing:
             market.held_centis[fill.side] += fill.quantity.value
         market.paid_micros = self._payout_micros(result, market)
@@ -1296,15 +1389,22 @@ class PaperExchange:
     def _correct(self, result: RecordedResult, market: _SettledMarket) -> None:
         """Pay or take back the difference a corrected result makes.
 
+        The same answer at the same money isn't a correction. A void market's
+        split is heard again after a restart, and that alone reports nothing.
+
         Args:
             result: The market and how it settled after all.
             market: What was held in it, and what it has paid so far.
         """
+        same_answer = market.result == result.result
+        market.result = result.result
         market.yes_pays = result.yes_pays
         if not any(market.held_centis.values()):
             return
         payout = self._payout_micros(result, market)
         change = payout - market.paid_micros
+        if same_answer and change == 0:
+            return
         market.paid_micros = payout
         self._report(result, market, change)
 
@@ -1611,17 +1711,21 @@ class PaperExchange:
         if normalized_intent.ticker in self._settled:
             raise UnknownMarketError(normalized_intent.ticker)
         step = self._current_step(normalized_intent.ticker)
+        fees = self.get_fee_model(normalized_intent.ticker)
         result = walk_taker_fill(
             self._taker_levels(normalized_intent, step.book),
             normalized_intent.price,
             normalized_intent.quantity,
-            self.get_fee_model(normalized_intent.ticker),
+            fees,
             haircut_ppm=self.haircut_ppm,
             max_participation_ppm=self.max_participation_ppm,
         )
         fills = self._emit_taker_fills(normalized_intent, result.consumed, step.book)
         remainder = normalized_intent.quantity.value - result.filled.value
         resting = self._rest_remainder(normalized_intent, remainder)
+        for trade in (*fills, resting):
+            if trade is not None:
+                self._cost_micros(trade, fees)
         return PaperPlacement(fills=fills, resting_order=resting)
 
     def _taker_levels(
@@ -1766,7 +1870,17 @@ class PaperExchange:
         Args:
             order_id: The identifier of the resting order to cancel.
         """
-        self._resting = [order for order in self._resting if order.id != order_id]
+        kept = [order for order in self._resting if order.id != order_id]
+        if len(kept) < len(self._resting):
+            self._cancelled_order_ids.append(order_id)
+        self._resting = kept
+
+    def get_cancelled_order_ids(self) -> tuple[str, ...]:
+        """Return every waiting order that was cancelled, oldest first.
+
+        One a settlement cancelled isn't here: the settlement names it.
+        """
+        return tuple(self._cancelled_order_ids)
 
 
 class LiveBookPaperExchange(PaperExchange):

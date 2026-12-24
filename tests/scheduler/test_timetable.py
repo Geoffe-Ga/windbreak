@@ -10,6 +10,7 @@ import pytest
 
 from tests.forecast.test_records import _record
 from windbreak.config.schema import RefreshConfig
+from windbreak.forecast.pipeline import ABSTENTION_PROVIDER_UNAVAILABLE
 from windbreak.forecast.records import (
     Citation,
     forecast_record_from_payload,
@@ -20,19 +21,22 @@ from windbreak.ledger.store import SqliteLedgerStore
 from windbreak.scheduler.timetable import (
     DUE_FIRST,
     DUE_PRICE_MOVE,
+    DUE_RETRY,
     DUE_SCHEDULE,
     ForecastRecorded,
     Timetable,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
     from pathlib import Path
 
     from windbreak.forecast.records import ForecastRecord
+    from windbreak.ledger.events import Event
 
 _NOW = datetime(2026, 12, 24, 12, tzinfo=UTC)
 _HOUR = timedelta(hours=1)
+_SECOND = timedelta(seconds=1)
 
 
 @pytest.fixture
@@ -229,6 +233,81 @@ def test_a_restart_goes_by_the_newest_look_of_either_kind(
     newest = 6_000 if forecast_first else 5_000
     assert timetable.due("A", newest, at=_NOW + _HOUR) is None
     assert timetable.due("A", 11_000 - newest, at=_NOW + _HOUR) == DUE_PRICE_MOVE
+
+
+def _unreached() -> ForecastRecord:
+    """Return what comes of asking an AI that can't be reached."""
+    return replace(
+        _forecast(),
+        eligible_for_live=False,
+        abstention_reason=ABSTENTION_PROVIDER_UNAVAILABLE,
+    )
+
+
+def _first_look_failed(timetable: Timetable) -> None:
+    """Note a first look at market A that got no answer."""
+    timetable.no_answer("A")
+    timetable.looked("A", 5_000, None, at=_NOW)
+
+
+def _votes_failed(timetable: Timetable) -> None:
+    """Note votes on market A that no provider answered."""
+    timetable.looked("A", 5_000, _unreached(), at=_NOW)
+
+
+@pytest.mark.parametrize("fail", [_first_look_failed, _votes_failed])
+def test_an_ai_that_didn_t_answer_is_asked_again_within_the_hour(
+    fail: Callable[[Timetable], None],
+) -> None:
+    """An outage doesn't cost the market its day (issue #673)."""
+    timetable = _timetable()
+    fail(timetable)
+
+    assert timetable.due("A", 5_000, at=_NOW + _HOUR - _SECOND) is None
+    assert timetable.due("A", 5_000, at=_NOW + _HOUR) == DUE_RETRY
+
+    timetable.looked("A", 5_000, _forecast(at=_NOW + _HOUR), at=_NOW + _HOUR)
+
+    assert timetable.due("A", 5_000, at=_NOW + 3 * _HOUR) is None
+
+
+def test_an_outage_in_one_market_says_nothing_about_another() -> None:
+    """Market B's first look said no, and that stands for the day."""
+    timetable = _timetable()
+    timetable.no_answer("A")
+    timetable.looked("B", 5_000, None, at=_NOW)
+
+    assert timetable.due("B", 5_000, at=_NOW + _HOUR) is None
+
+
+@pytest.mark.parametrize("kind", ["votes", "first look"])
+def test_a_restart_remembers_that_the_ai_didn_t_answer(
+    store: SqliteLedgerStore, kind: str
+) -> None:
+    """The retry is due an hour after the outage, not after the restart."""
+    row: Event = replace(
+        _created(5_000), abstention_reason=ABSTENTION_PROVIDER_UNAVAILABLE
+    )
+    if kind == "first look":
+        row = FirstLookRecorded(
+            component="scheduler",
+            market_ticker="A",
+            outcome="failed",
+            first_look_ppm=None,
+            price_ppm=500_000,
+            threshold_ppm=50_000,
+            forced=False,
+            provider="anthropic",
+            model_version="cheap",
+            cost_micros=0,
+            failure_code="timeout",
+        )
+    store.append(row)
+
+    timetable = _restarted(store, _NOW + timedelta(minutes=30))
+
+    assert timetable.due("A", 5_000, at=_NOW + timedelta(minutes=30)) is None
+    assert timetable.due("A", 5_000, at=_NOW + _HOUR) == DUE_RETRY
 
 
 @pytest.mark.parametrize("published", [_NOW, None])

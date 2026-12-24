@@ -3,7 +3,8 @@
 Each cycle the kernel cross-checks a :class:`ReadOnlyVenueView`'s
 exchange-verified balances, positions, and open orders against
 ledger-derived :class:`LedgerExpectations`, classifies the result as
-:class:`VerificationOutcome` ``CLEAN`` / ``DRIFT_WITHIN_TOLERANCE`` / ``BREACH``,
+:class:`VerificationOutcome` ``CLEAN`` / ``DRIFT_WITHIN_TOLERANCE`` / ``BREACH``
+/ ``UNREADABLE``,
 fires an operator alert for any held market whose jurisdiction is unknown, fires
 a reconciliation-mismatch alert on a breach, and records exactly one bare
 :class:`~windbreak.ledger.events.Event` per cycle. The resulting
@@ -14,12 +15,11 @@ verified-cash and reconciliation-buffer terms).
 Balance and position drift are tolerance-graded: a nonzero diff within tolerance
 is drift (still ``ok``), a diff beyond tolerance is a breach. Open orders are
 discrete, so any set difference at all is a breach. A connector that raises
-while being observed is itself graded a breach and recorded on the same audited
-path (:meth:`ReadOnlyVerifier._unobservable_venue_breach`), never allowed to
-escape the cycle -- an escaping exception would skip the record *and* the HALT
-that snapshot drives. Every value on this path is
-a :mod:`windbreak.numeric` scaled integer -- never a float (SPEC S6.1, enforced
-by ``scripts/lint_no_floats.py``) -- and every recorded payload leaf is an
+while being observed is graded ``UNREADABLE`` and recorded too
+(:meth:`ReadOnlyVerifier._unreadable`): no order passes until a cycle can read the
+venue again, and then betting carries on by itself (issue #673). Every value on
+this path is a :mod:`windbreak.numeric` scaled integer -- never a float (SPEC S6.1,
+enforced by ``scripts/lint_no_floats.py``) -- and every recorded payload leaf is an
 ``int``, ``str``, or ``bool``.
 
 The venue seam is typed as
@@ -76,10 +76,9 @@ _UNKNOWN_JURISDICTION = "unknown"
 #: How every reconciliation-mismatch alert ends: what it means for the owner.
 _NO_NEW_BETS = "No new bets until it's sorted out."
 
-#: The reconciliation-mismatch alert body dispatched when the venue could not be
-#: observed at all. The raising call's message is appended, so the operator sees
-#: *why* (e.g. a two-sided holding the connector refuses to net into one row).
-_UNREADABLE_MESSAGE = "exchange verification could not observe the venue"
+#: The alert when the venue can't be read. The raising call's message is added, so
+#: the operator sees why.
+_UNREADABLE_MESSAGE = "The account can't be read. No new bets until it can."
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,11 +138,20 @@ class VerificationOutcome(enum.Enum):
             every drift stayed within its tolerance; not a breach.
         BREACH: At least one dimension drifted beyond tolerance, or the
             open-order sets differed at all.
+        UNREADABLE: The venue could not be read, so nothing was compared.
     """
 
     CLEAN = enum.auto()
     DRIFT_WITHIN_TOLERANCE = enum.auto()
     BREACH = enum.auto()
+    UNREADABLE = enum.auto()
+
+
+#: The outcomes the operator hears about, and as what.
+_ALERT_BY_PROBLEM = {
+    VerificationOutcome.BREACH: AlertType.RECONCILIATION_MISMATCH,
+    VerificationOutcome.UNREADABLE: AlertType.OUTAGE,
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,6 +189,7 @@ _EVENT_TYPE_BY_OUTCOME: dict[VerificationOutcome, str] = {
     VerificationOutcome.CLEAN: "VerificationPassed",
     VerificationOutcome.DRIFT_WITHIN_TOLERANCE: "VerificationDrift",
     VerificationOutcome.BREACH: "VerificationMismatch",
+    VerificationOutcome.UNREADABLE: "VerificationUnreadable",
 }
 
 #: The verification ``event_type`` values whose recorded cash may seed the cash
@@ -221,6 +230,10 @@ _FILL_POSITION_DELTA_KEY = "position_delta_centis"
 #: The ledger ``event_type`` booking one order's arrival on the venue's resting
 #: book (see :class:`~windbreak.ledger.events.RestingOrderAccounted`).
 _RESTING_ORDER_ACCOUNTED_EVENT_TYPE = "RestingOrderAccounted"
+
+#: The ledger ``event_type`` booking a waiting order that was cancelled (see
+#: :class:`~windbreak.ledger.events.RestingOrderCancelled`).
+_RESTING_ORDER_CANCELLED_EVENT_TYPE = "RestingOrderCancelled"
 
 #: The ledger ``event_type`` booking a payday or other money in (see
 #: :class:`~windbreak.ledger.events.CashMovementAccounted`).
@@ -852,7 +865,7 @@ class LedgerExpectationSource:
 
     The baseline is not frozen forever, though. When a ``fill_accounting`` feed
     is supplied it advances -- from *ledgered evidence only* (issues #365 and
-    #390). The feed delivers four kinds of durable, hash-chained entry, and
+    #390). The feed delivers five kinds of durable, hash-chained entry, and
     between them they cover all three dimensions:
 
     * a :class:`~windbreak.ledger.events.FillAccounted`, booked once at
@@ -864,7 +877,9 @@ class LedgerExpectationSource:
       it; and
     * a :class:`~windbreak.ledger.events.CashMovementAccounted` for a payday and
       a :class:`~windbreak.ledger.events.SettlementAccounted` for a market that
-      settled (issue #662), so neither one reads as money nobody can explain.
+      settled (issue #662), so neither one reads as money nobody can explain; and
+    * a :class:`~windbreak.ledger.events.RestingOrderCancelled` for a waiting
+      order that was cancelled (issue #673), which gives back what it held.
 
     Each :meth:`get_expectations` call folds whatever the feed has newly drained
     onto the running expectation. Without the fill entries the baseline stayed at
@@ -894,11 +909,10 @@ class LedgerExpectationSource:
     (:func:`_released_by`), so however unevenly an order fills the released
     total is the reserved total exactly -- no drift, no leftover micro. A venue
     that withholds nothing books ``0`` and has no reservation invented for it.
-    Two residuals stay, both closed: an order captured from the *connector* at
-    startup carries no reservation to release (its collateral is already inside
-    the seeded cash baseline), and a cancel releases collateral no entry books
-    at all -- in each case the venue moves further than the books explain and
-    the cycle still breaches.
+    One residual stays, and it is closed: an order captured from the *connector*
+    at startup carries no reservation to release (its collateral is already
+    inside the seeded cash baseline), so the venue moves further than the books
+    explain and the cycle still breaches.
 
     Fail closed: an entry whose accounting cannot be reconstructed (a malformed
     payload leaf, or an event the seam should never have delivered) is never
@@ -1038,10 +1052,10 @@ class LedgerExpectationSource:
     def _advance(self, event: Event) -> LedgerExpectations | None:
         """Return the expectation advanced by one booked entry, or ``None``.
 
-        The seam promises four kinds of entry -- a booked fill, a settlement, a
-        payday, and an order's arrival -- so an event of any other type means it
-        is not delivering what it promised, which is a gap in the books rather
-        than a row to skip.
+        The seam promises five kinds of entry -- a booked fill, a settlement, a
+        payday, an order's arrival, and its cancelling -- so an event of any
+        other type means it is not delivering what it promised, which is a gap in
+        the books rather than a row to skip.
 
         Args:
             event: The event drained from the fill-accounting seam.
@@ -1055,19 +1069,36 @@ class LedgerExpectationSource:
         if event.event_type in _TRADE_EVENT_TYPES:
             return self._with_trade(event)
         if event.event_type == _RESTING_ORDER_ACCOUNTED_EVENT_TYPE:
-            arrival = _resting_entry(event)
-            if arrival is None or arrival.venue_order_id in self._open_orders:
+            return self._with_new_order(event)
+        if event.event_type == _RESTING_ORDER_CANCELLED_EVENT_TYPE:
+            freed = self._drop([event.payload.get(_VENUE_ORDER_ID_KEY)])
+            if freed is None:
                 return None
-            self._open_orders[arrival.venue_order_id] = _RestingOrder(
-                total_centis=arrival.quantity_centis,
-                consumed_centis=0,
-                reserved_micros=arrival.reserved_micros,
-                released_micros=0,
-            )
-            return _with_arrival(
-                self._expectations, self._open_orders, arrival.reserved_micros
-            )
+            return _with_arrival(self._expectations, self._open_orders, -freed)
         return None
+
+    def _with_new_order(self, event: Event) -> LedgerExpectations | None:
+        """Return the expectation with one more waiting order, or ``None``.
+
+        Args:
+            event: The booked arrival.
+
+        Returns:
+            The advanced expectation, or ``None`` when the entry can't be read
+            or names an order that is already waiting.
+        """
+        arrival = _resting_entry(event)
+        if arrival is None or arrival.venue_order_id in self._open_orders:
+            return None
+        self._open_orders[arrival.venue_order_id] = _RestingOrder(
+            total_centis=arrival.quantity_centis,
+            consumed_centis=0,
+            reserved_micros=arrival.reserved_micros,
+            released_micros=0,
+        )
+        return _with_arrival(
+            self._expectations, self._open_orders, arrival.reserved_micros
+        )
 
     def _with_trade(self, event: Event) -> LedgerExpectations | None:
         """Return the expectation advanced by a fill or a settlement, or ``None``.
@@ -1091,7 +1122,7 @@ class LedgerExpectationSource:
         )
 
     def _drop(self, order_ids: object) -> int | None:
-        """Forget the waiting orders a settlement cancelled (issue #664).
+        """Forget waiting orders that were cancelled (issues #664 and #673).
 
         Args:
             order_ids: The entry's own list of them, not yet checked.
@@ -1104,9 +1135,10 @@ class LedgerExpectationSource:
             return None
         freed = 0
         for order_id in order_ids:
-            order = self._open_orders.pop(order_id, None)
-            if order is None:
+            known = isinstance(order_id, str) and order_id in self._open_orders
+            if not known:
                 return None
+            order = self._open_orders.pop(order_id)
             freed += order.reserved_micros - order.released_micros
         return freed
 
@@ -1211,27 +1243,25 @@ class ReadOnlyVerifier:
         self._tolerances = tolerances
         self._dispatcher = dispatcher
         self._ledger_writer = ledger_writer
+        self._last_outcome: VerificationOutcome | None = None
 
     def run_cycle(self, now_epoch_s: int) -> VerificationSnapshot:
         """Run one verification cycle and return its snapshot.
 
         Fetches the venue's balances, positions, open orders, and balance
         semantics; diffs each against the ledger expectations; grades the
-        outcome; fires a jurisdiction-unknown alert for each held market whose
-        jurisdiction is unknown and a reconciliation-mismatch alert on a breach;
-        and records exactly one bare event.
+        outcome; records exactly one bare event; fires a reconciliation-mismatch
+        alert when a breach starts, and a jurisdiction-unknown alert for each held
+        market whose jurisdiction is unknown.
 
-        A connector that *raises* while being observed is graded a breach rather
-        than allowed to propagate: see :meth:`_unobservable_venue_breach` for why
-        an escaping exception here would defeat the very halt this cycle exists
-        to drive.
+        A connector that *raises* while being observed is graded ``UNREADABLE``
+        rather than allowed to propagate: see :meth:`_unreadable`.
 
         Args:
             now_epoch_s: The epoch second to stamp the snapshot at.
 
         Returns:
-            The :class:`VerificationSnapshot` describing the cycle -- a forced
-            ``BREACH`` snapshot when the venue could not be observed at all.
+            The :class:`VerificationSnapshot` describing the cycle.
         """
         expectations = self._expectation_source.get_expectations()
         try:
@@ -1239,8 +1269,8 @@ class ReadOnlyVerifier:
             open_orders = self._connector.get_open_orders()
             observed_cash = self._connector.get_balances().available
             semantics_known = self._connector.get_balance_semantics().is_fully_known()
-        except Exception as exc:  # Fail-closed: an unobservable venue is a breach.
-            return self._unobservable_venue_breach(now_epoch_s, expectations, exc)
+        except Exception as exc:  # Fail closed: nothing passes until it's readable.
+            return self._unreadable(now_epoch_s, expectations, exc)
 
         cash_drift = self._cash_drift(observed_cash, expectations)
         position_drift = self._position_drift(positions, expectations)
@@ -1264,61 +1294,40 @@ class ReadOnlyVerifier:
             cash_drift=cash_drift,
             semantics_fully_known=semantics_known,
         )
-        # Record the audit event before any alerting: alert dispatch performs
-        # per-ticker ``get_market`` lookups, and recording the cycle's outcome
-        # first ensures a raise there can never lose the ledgered verification
-        # event (nor, at the process level, the HALT this snapshot drives).
-        self._record(snapshot)
+        self._settle(snapshot, _mismatch_message(snapshot, expectations))
         self._alert_unknown_jurisdictions(positions, open_orders)
-        if outcome is VerificationOutcome.BREACH:
-            self._dispatcher.dispatch(
-                AlertType.RECONCILIATION_MISMATCH,
-                _mismatch_message(snapshot, expectations),
-            )
         return snapshot
 
-    def _unobservable_venue_breach(
+    def _unreadable(
         self,
         now_epoch_s: int,
         expectations: LedgerExpectations,
         exc: Exception,
         /,
     ) -> VerificationSnapshot:
-        """Record a forced ``BREACH`` for a venue that could not be observed.
+        """Record a cycle in which the venue could not be read (issue #673).
 
-        A connector read can raise -- ``PaperExchange.get_positions`` refuses to
-        net a two-sided holding into one row, and a live adapter can fail its
-        transport -- and those reads happen *before* :meth:`_record`. Letting
-        such a raise propagate would take it straight out through
-        ``RiskKernel.run_verification_cycle`` and the kernel's heartbeat loop,
-        which hold no handler: the process would die with no ledgered
-        verification event, no reconciliation alert, and -- worst -- no
-        ``HALT``, since the halt is driven by the very snapshot that never got
-        returned. A connector refusing to describe the account is the strongest
-        possible reason to stop trading, so it is graded a breach here and
-        recorded on the same audited path a drift-beyond-tolerance breach takes.
+        A dropped connection says nothing about the money, so it isn't a mismatch
+        and stops nothing for good. It still has to refuse every order while it
+        lasts. So every part is reported as not matching, the cash as zero and
+        the whole expected balance as drift: the checks can only get stricter.
+        The next cycle that reads the venue replaces all of it.
 
-        Every dimension is reported not-ok because an unobservable venue has
-        verified none of them, and the outcome is forced rather than derived:
-        against an all-flat expectation the ordinary grading would score
-        "observed nothing" as ``CLEAN``, which is exactly the fabricated healthy
-        state fail-closed exists to prevent. The observed cash is reported as
-        zero and the whole expected balance therefore becomes drift (via the
-        same :meth:`_cash_drift` every cycle uses), so the snapshot can only
-        tighten the equity floor it feeds, never loosen it.
+        The raise can't be let through. It would leave the kernel's own heartbeat
+        loop, which has no handler, before anything was recorded.
 
         Args:
             now_epoch_s: The epoch second to stamp the snapshot at.
-            expectations: The expectations the unobserved venue would have been
-                diffed against; supplies the cash the drift is measured from.
+            expectations: The expectations the venue would have been compared
+                with; supplies the cash the drift is measured from.
             exc: The exception the connector raised, reported to the operator in
                 the alert body.
 
         Returns:
-            The forced ``BREACH`` snapshot, already recorded.
+            The ``UNREADABLE`` snapshot, already recorded.
         """
         snapshot = VerificationSnapshot(
-            outcome=VerificationOutcome.BREACH,
+            outcome=VerificationOutcome.UNREADABLE,
             balance_ok=False,
             position_ok=False,
             open_order_ok=False,
@@ -1327,13 +1336,25 @@ class ReadOnlyVerifier:
             cash_drift=self._cash_drift(MoneyMicros(0), expectations),
             semantics_fully_known=False,
         )
-        # Same ordering guarantee as the ordinary path: the audit event lands
-        # before any alerting, so a raising dispatcher cannot lose the breach.
-        self._record(snapshot)
-        self._dispatcher.dispatch(
-            AlertType.RECONCILIATION_MISMATCH, f"{_UNREADABLE_MESSAGE}: {exc}"
-        )
+        self._settle(snapshot, f"{_UNREADABLE_MESSAGE} ({exc})")
         return snapshot
+
+    def _settle(self, snapshot: VerificationSnapshot, message: str) -> None:
+        """Record one cycle, and say so when it's the start of a problem.
+
+        The event lands before any alert, so an alert that fails can't lose it.
+        A problem that lasts is alerted once, not on every beat.
+
+        Args:
+            snapshot: The cycle's result.
+            message: What to tell the operator if it's a problem.
+        """
+        self._record(snapshot)
+        started = snapshot.outcome is not self._last_outcome
+        self._last_outcome = snapshot.outcome
+        alert = _ALERT_BY_PROBLEM.get(snapshot.outcome)
+        if started and alert is not None:
+            self._dispatcher.dispatch(alert, message)
 
     def _cash_drift(
         self, observed_cash: MoneyMicros, expectations: LedgerExpectations

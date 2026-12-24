@@ -63,18 +63,15 @@ the market it targets, not about missing feeds; the stock fixtures' surviving
 reasons are measured, reason by reason, in
 ``tests/integration/test_paper_verification.py``.
 
-Verification is also the loop's one HALT path. The baseline the cycle
-reconciles against is read from the venue once, at startup, and after that it
-moves only with entries on the ledger: fills, orders coming to rest, money paid
-in or moved, and settled bets (``LedgerExpectationSource``; see
-:func:`_build_verifier` for why it is never read from the venue again). An
-account that moved in any other way grades a ``BREACH`` and the kernel
-transitions to ``HALT``. From that tick onward the
-loop walks no candidates, so it buys no research and mints no intent for an
-approval to veto (issue #526); ``HALT`` has no transition back to a trading
-mode, so only a restart clears it. That is the honest fail-closed reading of
-"our books cannot account for the venue" -- and it is the reason an always-on
-PAPER deployment must watch :attr:`TickOutcome.kernel_halted`.
+Verification is also how the loop stops for the owner. The baseline the cycle
+reconciles against is the account's opening money, and after that it moves only
+with entries on the ledger: fills, orders coming to rest, money paid in or moved,
+and settled bets (``LedgerExpectationSource``; see :func:`_build_verifier` for why
+it is never read from the venue again). An account that moved in any other way
+grades a ``BREACH``, which engages the kill switch, and only the owner lifts that
+(issue #673). From that tick onward the loop walks no candidates, so it buys no
+research (issue #526). An account that can't be read refuses that beat's orders and
+stops nothing for good.
 
 Money and equity fields are scaled integers (micros/centis/pips), never floats
 (SPEC S6.1); this package is on ``scripts/lint_no_floats.py``'s denylist.
@@ -219,6 +216,7 @@ from windbreak.scheduler.forecast_desk import (
 )
 from windbreak.scheduler.labels import Labeller, read_labels
 from windbreak.scheduler.owner_messages import OwnerMessages
+from windbreak.scheduler.paper_restart import read_past_account
 from windbreak.scheduler.pocket import Pocket, read_pocket, restart_to_record
 from windbreak.scheduler.provider_wiring import (
     FirstLookFactory,
@@ -560,6 +558,12 @@ class _SqliteKernelLedgerWriter:
         self._store.append(event)
 
 
+#: The answers that leave the account unproven: money set aside for a bet stays
+#: set aside.
+_BOOKS_UNPROVEN: Final = frozenset(
+    {VerificationOutcome.BREACH, VerificationOutcome.UNREADABLE}
+)
+
 #: What the research budget raises when it refuses to spend. Exactly these three:
 #: any wider and an unrelated pipeline failure would read as a budget halt.
 _BUDGET_HALTS = (
@@ -579,13 +583,16 @@ _FIRST_LOOK_OUTCOMES: Final[dict[str, str]] = {
 class _FirstLookLedgerWriter:
     """Persists each first-look decision as a ``FirstLookRecorded`` row."""
 
-    def __init__(self, store: SqliteLedgerStore) -> None:
+    def __init__(self, store: SqliteLedgerStore, timetable: Timetable) -> None:
         """Bind the writer to a ledger store.
 
         Args:
             store: The append-only store every decision is persisted to.
+            timetable: What is told when the first look got no answer, so the
+                market is tried again sooner (issue #673).
         """
         self._store = store
+        self._timetable = timetable
 
     def record(self, event: TriageEvent) -> None:
         """Append one decision, and warn when the first look got no answer.
@@ -609,6 +616,7 @@ class _FirstLookLedgerWriter:
         )
         self._store.append(row)
         if event.event_type == TRIAGE_FAILED_EVENT:
+            self._timetable.no_answer(row.market_ticker)
             _LOGGER.warning(
                 "no first look at %s, so no forecast: %s %s answered %s",
                 row.market_ticker,
@@ -1527,8 +1535,8 @@ def read_open_position_centis(
       one and a netted YES-plus-NO reports flat while both legs and their
       collateral are live. Substituting zero here would be a *claim* that the
       account is flat: precisely the fabricated healthy zero the connector just
-      declined to invent. The check keeps vetoing, and the loud half of the
-      response is :func:`_verification_stage`'s forced ``BREACH``.
+      declined to invent. The check keeps vetoing, and
+      :func:`_verification_stage` records the venue as unreadable.
 
     Args:
         exchange: The paper exchange whose fill log defines the holding.
@@ -2679,28 +2687,15 @@ def _build_verifier(
     """Wire the PAPER loop's read-only verification cycle (issue #353).
 
     Mirrors ``windbreak.main._build_verifier``'s live composition, over the same
-    hash-chained ``store``: a :class:`~windbreak.riskkernel.verification.\
-LedgerExpectationSource` folds the replayed history *once, here at startup*
-    into one frozen baseline, and the verifier diffs the venue against it each
-    cycle. That freeze is what makes the comparison falsifiable rather than a
-    tautology. Every PAPER dimension falls back to this view's startup capture
-    (nothing stamps ``component="riskkernel"`` position snapshots), so the
-    baseline is the account *as it stood before this process traded*: flat,
-    with the fixture's opening cash and no resting orders. Since issue #352 the
-    exchange derives its balances and positions from its own fill log, so every
-    later cycle compares a live, moving observation against that fixed
-    baseline -- a comparison that can, and on any real fill does, fail.
-
-    That baseline no longer stays frozen for the life of the process. Until
-    issue #365 it did, and the consequence was that the first PAPER fill moved
-    the venue away from the only baseline the ledger could justify -- fills were
-    not ledgered with amounts, so no ledgered fact could update it -- the next
-    cycle graded ``BREACH``, the kernel HALTed per issue #32, and only a restart
-    cleared it. An always-on PAPER deployment could not survive its own first
-    fill.
+    hash-chained ``store``. The books start from the account as it opened: flat,
+    with the fixture's opening cash and nothing waiting. That is why this has to
+    run before :meth:`~windbreak.connector.paper.PaperExchange.restore`. Every
+    row booked since is then added up, those of earlier runs included, so the
+    kernel's sums and the account's are worked out separately from the same rows
+    and a restart is checked like any other beat (issue #673).
 
     A :class:`~windbreak.scheduler.fill_accounting.LedgerFillAccountingFeed`
-    now advances it from *ledgered evidence*. The paired
+    advances the books from *ledgered evidence*. The paired
     :class:`~windbreak.scheduler.fill_accounting.LedgerFillBookkeeper` books
     each execution once, durably, into this same hash chain, and -- since issue
     #390 -- each order that comes to rest, so the open-order dimension advances
@@ -2716,11 +2711,8 @@ LedgerExpectationSource` folds the replayed history *once, here at startup*
       ``FillAccounted`` rows a shared ``ledger`` volume happens to carry, is
       exactly the cross-process contamination
       ``_own_component_events`` was written to stop.
-    * **Where the cursor starts.** At the chain head *as of this call*, which is
-      the ledger position the baseline above was captured over. Entries booked
-      by an earlier process are already reflected in that baseline -- a fresh
-      ``PaperExchange`` opens flat -- so folding them again would advance the
-      expectation past cash the venue never moved.
+    * **Where the cursor starts.** At the first row, because the account it
+      starts from is the one that hadn't traded yet.
 
     This is not the issue #352 tautology returning. A booked entry is frozen at
     execution and describes one discrete movement; the observation is the
@@ -2746,8 +2738,7 @@ LedgerExpectationSource` folds the replayed history *once, here at startup*
     :func:`build_paper_deps` documents the one door it arrives through.
 
     Args:
-        store: The hash-chained ledger whose replayed history seeds the
-            baseline.
+        store: The hash-chained ledger the booked rows are read from.
         config: The configuration supplying the two drift tolerances.
         view: The narrow read-only venue view the cycle observes through -- it
             exposes no ``place_order``/``cancel_order`` (SPEC S1.1 invariant 3).
@@ -2758,16 +2749,10 @@ LedgerExpectationSource` folds the replayed history *once, here at startup*
     Returns:
         The composed :class:`~windbreak.riskkernel.verification.ReadOnlyVerifier`.
     """
-    history = events_from_records(store.read_all())
-    head = store.head()
-    feed = LedgerFillAccountingFeed(
-        store,
-        component=_COMPONENT,
-        after_sequence=0 if head is None else head.sequence_number,
-    )
+    feed = LedgerFillAccountingFeed(store, component=_COMPONENT, after_sequence=0)
     return ReadOnlyVerifier(
         connector=view,
-        expectation_source=LedgerExpectationSource(history, view, fill_accounting=feed),
+        expectation_source=LedgerExpectationSource((), view, fill_accounting=feed),
         tolerances=VerificationTolerances(
             balance_tolerance=MoneyMicros(
                 config.risk.verification_balance_tolerance_micros
@@ -2936,8 +2921,8 @@ def _build_approval(
     mode_machine = ModeStateMachine(
         mode_ceiling=Mode.from_config(config.mode_ceiling), mode=Mode.PAPER
     )
-    ledger = ReservationLedger(writer)
     history = events_from_records(store.read_all())
+    ledger = ReservationLedger(writer, history=history)
     kernel = RiskKernel.from_events(
         history,
         writer,
@@ -3289,7 +3274,10 @@ def build_paper_deps(
     # component -- the label `_build_verifier`'s feed is told to trust. The
     # bookkeeper is built before the verifier so no execution can slip between
     # the baseline capture and the first booking (issue #365).
-    fill_bookkeeper = LedgerFillBookkeeper(store, exchange, component=_COMPONENT)
+    history = store.read_all()
+    fill_bookkeeper = LedgerFillBookkeeper(
+        store, exchange, component=_COMPONENT, booked=history
+    )
     approval, kernel, reservations = _build_approval(
         store,
         config,
@@ -3302,7 +3290,11 @@ def build_paper_deps(
         # and cancelling resting orders is this seam's entire purpose (#480).
         VenueCancelAllSink(exchange),
     )
+    # After the verifier, which counts up from the account as it opened, and
+    # before the gateway, which looks at what's waiting on it (issue #673).
+    exchange.restore(read_past_account(history, component=_COMPONENT))
     gateway = _build_gateway(exchange, store, key, resolved_clock, ledger_path)
+    _stop_if_halted(kernel, gateway)
     reconciler = Reconciler(
         gateway,
         ledger_reader=store,
@@ -3398,9 +3390,11 @@ class TickOutcome:
             candidates at that point, so ``forecast_ids`` covers only the
             markets reached before the ceiling bit.
         kernel_halted: Whether the Risk Kernel is in ``HALT`` at the end of this
-            tick -- today only a verification ``BREACH`` puts it there (issue
-            #32). A halted kernel cannot trade and cannot transition back to
-            a mode that can, so an always-on driver must treat this as "stop
+            tick. Only a verification ``BREACH`` puts it there (issue #32), and
+            only when ``risk.kill_after_consecutive_mismatches`` is above one:
+            at one, the breach kills instead (issue #673). A halted kernel
+            cannot trade and cannot transition back to a mode that
+            can, so an always-on driver must treat this as "stop
             and get a human", not as a transient; since issue #526 it also
             stops paying for research from the halting tick onward. Reported
             per tick rather than raised, because the tick
@@ -3599,7 +3593,7 @@ def _forecast_stage(
             baseline,
             first_look=deps.first_look(deps.transport),
             run_full=run_full,
-            ledger=_FirstLookLedgerWriter(deps.store),
+            ledger=_FirstLookLedgerWriter(deps.store, deps.timetable),
             created_at=created_at,
             budget=deps.budget,
             triage_threshold_ppm=deps.config.forecast.triage_threshold_ppm,
@@ -4122,17 +4116,32 @@ def _settled_order_ids(exchange: PaperExchange) -> frozenset[str]:
 def _reconcile_to_fixpoint(deps: PaperTickDeps) -> None:
     """Run the reconciler to a bounded fixpoint (never unbounded).
 
+    An order nothing explains stops the gateway for good, so it's made a stop the
+    owner is told about and can lift (issue #673).
+
     Args:
         deps: The tick's dependency bundle.
     """
     previous = None
     for _ in range(_RECONCILE_MAX_CYCLES):
         if deps.gateway.halted:
-            return
+            break
         outcome = deps.reconciler.run_once()
         if outcome.halted or outcome == previous:
-            return
+            break
         previous = outcome
+    _stop_if_halted(deps.kernel, deps.gateway)
+
+
+def _stop_if_halted(kernel: RiskKernel, gateway: OrderGateway) -> None:
+    """Engage the kill switch when the gateway has halted (issue #673).
+
+    Args:
+        kernel: The kernel holding the switch. Already killed, nothing changes.
+        gateway: The gateway that may have halted.
+    """
+    if gateway.halted:
+        kernel.engage_kill(KillTrigger.AUTO_RECONCILIATION)
 
 
 def _route_intent(
@@ -4150,6 +4159,8 @@ def _route_intent(
         gateway did not ack).
     """
     result = deps.gateway.process_intent(intent, token)
+    # Booked at once, so a program that stops here still knows about the bet.
+    deps.fill_bookkeeper.book_new()
     _reconcile_to_fixpoint(deps)
     return result.ack.filled.value if result.ack is not None else 0
 
@@ -4417,9 +4428,8 @@ def _equity_and_positions_stage(deps: PaperTickDeps, now_epoch_s: int) -> int:
     netted one and a netted YES-plus-NO reports flat while both legs and their
     collateral are live. Letting that escape would abort the tick -- and a
     stage that kills the loop is not failing closed, it is failing silent (the
-    same reasoning :func:`_forecast_stage` applies to a budget breach and
-    :meth:`~windbreak.riskkernel.verification.ReadOnlyVerifier._unobservable_venue_breach`
-    applies to an unobservable venue). So instead:
+    same reasoning :func:`_forecast_stage` applies to a budget breach). So
+    instead:
 
     * **No** ``PositionsSnapshotRecorded`` is appended. An empty row list would
       be the fabricated healthy zero the connector just refused to invent, and
@@ -4430,12 +4440,11 @@ def _equity_and_positions_stage(deps: PaperTickDeps, now_epoch_s: int) -> int:
       ``daily_loss_limit`` baseline :func:`start_of_day_equity_micros` reads
       back -- tightening the check, never loosening it.
 
-    The loud half of the response is the verification cycle's, not this stage's:
-    :func:`_verification_stage` observes the same connector at the *top* of every
-    tick, before anything can route, and grades a refusing venue a forced
-    ``BREACH`` that HALTs the kernel and records ``VerificationMismatchHalt``.
-    So a two-sided holding stops trading on the very next tick through the
-    audited path, and this stage's duty is only to neither lie nor die.
+    Refusing orders is the verification cycle's job, not this stage's:
+    :func:`_verification_stage` reads the same connector at the *top* of every
+    tick, before anything can route, and records a venue that refuses as
+    ``VerificationUnreadable``. Nothing passes while that lasts, and this stage's
+    duty is only to neither lie nor die.
 
     Args:
         deps: The tick's dependency bundle.
@@ -4589,9 +4598,8 @@ def _verification_stage(deps: PaperTickDeps) -> None:
     ``VerificationMismatch`` event, retains the snapshot for this tick's
     approvals, and on a ``BREACH`` transitions the kernel to ``HALT`` and
     records a ``VerificationMismatchHalt`` (issue #32). A venue the view cannot
-    even describe -- ``PaperExchange.get_positions`` refuses to net a two-sided
-    holding -- is graded a forced breach there rather than escaping as an
-    exception, so an unobservable venue halts instead of killing the tick.
+    read is recorded as ``VerificationUnreadable``, and refuses this tick's orders
+    and no later one's (issue #673).
 
     Every execution the venue has reported, and every order it has come to rest,
     is booked into the ledger first (issues #365 and #390), so the expectation
@@ -4629,13 +4637,13 @@ def _release_spent_reservations(deps: PaperTickDeps) -> None:
     cost is already out of the balance. Holding it any longer counts it twice,
     and the next bet is refused for money that isn't at risk.
 
-    Nothing is let go when the books didn't match.
+    Nothing is let go when the books didn't match or couldn't be checked.
 
     Args:
         deps: The tick's dependency bundle.
     """
     snapshot = deps.kernel.latest_verification
-    if snapshot is None or snapshot.outcome is VerificationOutcome.BREACH:
+    if snapshot is None or snapshot.outcome in _BOOKS_UNPROVEN:
         return
     deps.reservations.release_all_active(reason="the verified balance shows it")
 
@@ -5137,10 +5145,9 @@ def run_single_tick(deps: PaperTickDeps, *, beat: int) -> TickOutcome:
     "start of day" mean "a moment ago", which is not the figure
     ``daily_loss_limit`` is defined against.
 
-    A cycle that grades a ``BREACH`` halts the kernel instead (issue #32); the
-    tick still completes and still ledgers its heartbeat, equity sample, and
-    positions snapshot, but it walks no candidates from that tick onward and
-    :attr:`TickOutcome.kernel_halted` says so.
+    A cycle that grades a ``BREACH`` stops the kernel instead (issues #32 and
+    #673); the tick still completes and still ledgers its heartbeat, equity sample, and
+    positions snapshot, but it walks no candidates from that tick onward.
 
     Since issue #441 the tick *opens* by polling the operator's kill/re-arm
     files (:func:`_kill_stage`) and walks **no** candidates at all while the
@@ -5149,7 +5156,8 @@ def run_single_tick(deps: PaperTickDeps, *, beat: int) -> TickOutcome:
     anything else happens; the ``AUTO_RECONCILIATION`` auto-kill that fires
     inside the verification cycle once
     ``risk.kill_after_consecutive_mismatches`` consecutive breaches have
-    accumulated; and that same cycle's single-breach ``HALT``. The mode is
+    accumulated (one, unless configured higher); and the ``HALT`` that a breach
+    below that count leads to. The mode is
     therefore read *after* the cycle, so none of them needs its own path.
 
     Since issue #526 the gate is not the kill switch's alone. What it asks is

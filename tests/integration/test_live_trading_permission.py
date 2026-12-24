@@ -148,8 +148,9 @@ def test_a_stated_category_is_bet_on(tmp_path: Path) -> None:
     """A real price in, a paper fill out, with no provider track record needed."""
     assert _run(tmp_path, _STATED.format(category="economics")) == 0
 
-    (approved,) = _rows(tmp_path, "IntentApproved")
-    assert approved["reasons"] == []
+    approved = _rows(tmp_path, "IntentApproved")
+    assert approved
+    assert all(row["reasons"] == [] for row in approved)
     assert _rows(tmp_path, "OrderTransitionLedgered") != []
     assert _rows(tmp_path, "ProviderGateHeld") == []
 

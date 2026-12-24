@@ -8,6 +8,7 @@ pay for. The market prices, the payday and the result are all recorded in
 from __future__ import annotations
 
 import dataclasses
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final
 
 from tests.scheduler.test_paper_intent_barriers import (
@@ -134,4 +135,7 @@ def build_story(
         market_data=market_data,
         live_ticker=None if market_data is None else FIRST_MARKET,
     )
+    # The ledger dates its rows by the story's clock too, or a restarted story
+    # would find rows from another day.
+    deps.store._now = lambda: datetime.fromtimestamp(clock.now, UTC)
     return dataclasses.replace(deps, transport=_NearCertainVoteTransport())

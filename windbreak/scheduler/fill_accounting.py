@@ -54,19 +54,21 @@ Every value on this path is a :mod:`windbreak.numeric` scaled integer or a plain
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Final, Protocol
 
 from windbreak.ledger.events import (
     CashMovementAccounted,
     FillAccounted,
     RestingOrderAccounted,
+    RestingOrderCancelled,
     SettlementAccounted,
 )
 from windbreak.ledger.store import events_from_records
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterable, Iterator
 
     from windbreak.connector.models import CashMovement, Fill, OpenOrder, Settlement
     from windbreak.ledger.events import Event
@@ -86,6 +88,19 @@ _CASH_MOVEMENT_ACCOUNTED_EVENT_TYPE = "CashMovementAccounted"
 #: The ledger ``event_type`` booked settlements carry (issue #662).
 _SETTLEMENT_ACCOUNTED_EVENT_TYPE = "SettlementAccounted"
 
+#: The ledger ``event_type`` booked cancellations carry (issue #673).
+_RESTING_ORDER_CANCELLED_EVENT_TYPE = "RestingOrderCancelled"
+
+#: The field that names what each kind of entry is about. Two entries of one kind
+#: never share it.
+_ID_FIELD_BY_EVENT_TYPE: Final = {
+    _FILL_ACCOUNTED_EVENT_TYPE: "fill_id",
+    _RESTING_ORDER_ACCOUNTED_EVENT_TYPE: "venue_order_id",
+    _RESTING_ORDER_CANCELLED_EVENT_TYPE: "venue_order_id",
+    _CASH_MOVEMENT_ACCOUNTED_EVENT_TYPE: "movement_id",
+    _SETTLEMENT_ACCOUNTED_EVENT_TYPE: "settlement_id",
+}
+
 #: Every entry kind the feed hands the kernel, and therefore every kind the
 #: kernel's fold must know how to apply. Anything else on the seam is a gap in
 #: the books, never a row to skip.
@@ -94,6 +109,7 @@ _ACCOUNTING_EVENT_TYPES: tuple[str, ...] = (
     _FILL_ACCOUNTED_EVENT_TYPE,
     _CASH_MOVEMENT_ACCOUNTED_EVENT_TYPE,
     _SETTLEMENT_ACCOUNTED_EVENT_TYPE,
+    _RESTING_ORDER_CANCELLED_EVENT_TYPE,
 )
 
 #: An instant no real fill can precede, used as the ``get_fills`` lower bound.
@@ -194,6 +210,10 @@ class AccountSource(FillSource, Protocol):
         """Return every settlement that touched the account, oldest first."""
         ...
 
+    def get_cancelled_order_ids(self) -> tuple[str, ...]:
+        """Return every waiting order cancelled so far, oldest first."""
+        ...
+
 
 class FillLedgerWriter(Protocol):
     """The append-only seam booked entries are written through."""
@@ -250,14 +270,17 @@ def _position_delta_centis(fill: Fill) -> int:
 class LedgerFillBookkeeper:
     """Books everything that moves an account into the ledger, once each.
 
-    The de-duplication sets are per-process and per-instance, which is the
-    correct scope: the feed's cursor starts at the chain head the expectation's
-    baseline was captured over, so entries booked by an earlier process are
-    already reflected in that baseline and are never folded again.
+    What an earlier run booked counts as booked, because the paper account
+    carries on from it and reports it all again (issue #673).
     """
 
     def __init__(
-        self, writer: FillLedgerWriter, venue: AccountSource, *, component: str
+        self,
+        writer: FillLedgerWriter,
+        venue: AccountSource,
+        *,
+        component: str,
+        booked: Iterable[LedgerRecord] = (),
     ) -> None:
         """Bind the bookkeeper to one ledger and one venue.
 
@@ -268,14 +291,20 @@ class LedgerFillBookkeeper:
                 the same label the paired :class:`LedgerFillAccountingFeed` is
                 told to trust; that pairing is this account's identity on a
                 ledger shared by several processes.
+            booked: The ledger as an earlier run left it. Only entries with the
+                same component count.
         """
         self._writer = writer
         self._venue = venue
         self._component = component
-        self._booked: set[str] = set()
-        self._booked_orders: set[str] = set()
-        self._booked_movements: set[str] = set()
-        self._booked_settlements: set[str] = set()
+        self._booked: dict[str, set[str]] = {
+            event_type: set() for event_type in _ID_FIELD_BY_EVENT_TYPE
+        }
+        for record in booked:
+            id_field = _ID_FIELD_BY_EVENT_TYPE.get(record.event_type)
+            if id_field is not None and record.component == component:
+                entry = json.loads(record.payload_json)["data"]
+                self._booked[record.event_type].add(entry[id_field])
 
     def book_new(self) -> int:
         """Book everything the venue has reported and nobody has booked yet.
@@ -297,13 +326,31 @@ class LedgerFillBookkeeper:
             + self._book_arrivals()
             + self._book_fills()
             + self._book_settlements()
+            + self._book_cancellations()
         )
+
+    def _book_cancellations(self) -> int:
+        """Book every cancelled order not yet booked, and return how many were."""
+        already = self._booked[_RESTING_ORDER_CANCELLED_EVENT_TYPE]
+        booked = 0
+        for order_id in self._venue.get_cancelled_order_ids():
+            if order_id in already:
+                continue
+            self._writer.append(
+                RestingOrderCancelled(
+                    component=self._component, venue_order_id=order_id
+                )
+            )
+            already.add(order_id)
+            booked += 1
+        return booked
 
     def _book_cash_movements(self) -> int:
         """Book every payday not yet booked, and return how many were."""
+        already = self._booked[_CASH_MOVEMENT_ACCOUNTED_EVENT_TYPE]
         booked = 0
         for movement in self._venue.get_cash_movements():
-            if movement.id in self._booked_movements:
+            if movement.id in already:
                 continue
             self._writer.append(
                 CashMovementAccounted(
@@ -314,15 +361,16 @@ class LedgerFillBookkeeper:
                     happened_at=movement.ts.isoformat(),
                 )
             )
-            self._booked_movements.add(movement.id)
+            already.add(movement.id)
             booked += 1
         return booked
 
     def _book_settlements(self) -> int:
         """Book every settlement not yet booked, and return how many were."""
+        already = self._booked[_SETTLEMENT_ACCOUNTED_EVENT_TYPE]
         booked = 0
         for settlement in self._venue.get_settlements():
-            if settlement.id in self._booked_settlements:
+            if settlement.id in already:
                 continue
             self._writer.append(
                 SettlementAccounted(
@@ -336,7 +384,7 @@ class LedgerFillBookkeeper:
                     happened_at=settlement.ts.isoformat(),
                 )
             )
-            self._booked_settlements.add(settlement.id)
+            already.add(settlement.id)
             booked += 1
         return booked
 
@@ -359,9 +407,10 @@ class LedgerFillBookkeeper:
         Returns:
             The number of arrival entries appended.
         """
+        already = self._booked[_RESTING_ORDER_ACCOUNTED_EVENT_TYPE]
         booked = 0
         for order in self._venue.get_rested_orders():
-            if order.id in self._booked_orders:
+            if order.id in already:
                 continue
             self._writer.append(
                 RestingOrderAccounted(
@@ -374,7 +423,7 @@ class LedgerFillBookkeeper:
                     ),
                 )
             )
-            self._booked_orders.add(order.id)
+            already.add(order.id)
             booked += 1
         return booked
 
@@ -384,9 +433,10 @@ class LedgerFillBookkeeper:
         Returns:
             The number of fill entries appended.
         """
+        already = self._booked[_FILL_ACCOUNTED_EVENT_TYPE]
         booked = 0
         for fill in self._venue.get_fills(_EPOCH_FLOOR):
-            if fill.id in self._booked:
+            if fill.id in already:
                 continue
             self._writer.append(
                 FillAccounted(
@@ -400,7 +450,7 @@ class LedgerFillBookkeeper:
                     happened_at=fill.ts.isoformat(),
                 )
             )
-            self._booked.add(fill.id)
+            already.add(fill.id)
             booked += 1
         return booked
 

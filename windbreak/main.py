@@ -22,6 +22,8 @@ from importlib import metadata
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
+import requests
+
 from windbreak import __version__ as _source_version
 from windbreak.alerts import (
     AlertDispatcher,
@@ -41,6 +43,8 @@ from windbreak.config import (
     load_config,
     load_default_config,
 )
+from windbreak.connector.kalshi.client import KalshiApiError
+from windbreak.connector.resilience import ConnectorHaltError, MaintenanceHaltError
 from windbreak.drills.catalog import DRILL_NAMES
 from windbreak.drills.context import bind_paper_context, bind_production_context
 from windbreak.evaluation.ingest import (
@@ -171,6 +175,15 @@ MODE_UNKNOWN = "UNKNOWN"
 #: outage pages once but a halt arriving behind it still pages on its own --
 #: and, crucially, neither condition's arrival re-pages the other.
 _ESCALATION_BEAT_FAILED = "beat-failed"
+
+#: The escalation kind of a beat that failed because the exchange couldn't be
+#: reached. It clears by itself, so the owner isn't told to restart (issue #673).
+_ESCALATION_OUTAGE = "outage"
+
+#: The first HTTP status that means the server is in trouble, and the one that
+#: means it was asked too often.
+_FIRST_SERVER_ERROR_STATUS = 500
+_TOO_MANY_REQUESTS_STATUS = 429
 
 #: Escalation kind recorded when a beat reported a halted Risk Kernel.
 _ESCALATION_KERNEL_HALT = "kernel-halt"
@@ -1213,6 +1226,32 @@ class BeatReport:
     research_halted: bool = False
 
 
+def _is_outage(exc: Exception) -> bool:
+    """Say whether a beat failed only because the exchange couldn't be reached.
+
+    Args:
+        exc: What the beat raised.
+
+    Returns:
+        ``True`` for a dropped connection, a pause or trouble at the exchange.
+        Anything else, such as a full disk, needs the owner.
+    """
+    if isinstance(exc, KalshiApiError):
+        status = exc.status_code
+        return status >= _FIRST_SERVER_ERROR_STATUS or (
+            status == _TOO_MANY_REQUESTS_STATUS
+        )
+    return isinstance(
+        exc,
+        (
+            ConnectorHaltError,
+            MaintenanceHaltError,
+            requests.ConnectionError,
+            requests.Timeout,
+        ),
+    )
+
+
 class BeatSupervisor:
     """Run one beat's hook so a failure or a halt is survivable *and* louder.
 
@@ -1297,19 +1336,16 @@ class BeatSupervisor:
         try:
             report = on_beat(seq)
         except Exception as exc:
+            kind = _ESCALATION_OUTAGE if _is_outage(exc) else _ESCALATION_BEAT_FAILED
             self._settle(
-                {
-                    _ESCALATION_BEAT_FAILED: (
-                        f"beat seq={seq} failed: {type(exc).__name__}: {exc}"
-                    )
-                },
+                {kind: f"beat seq={seq} failed: {type(exc).__name__}: {exc}"},
                 exc=exc,
             )
             if self._mode_writer is not None:
                 self._mode_writer.record(seq, MODE_TICK_FAILED)
             return MODE_TICK_FAILED
         if report is None:
-            self._settle({_ESCALATION_BEAT_FAILED: None})
+            self._settle({_ESCALATION_BEAT_FAILED: None, _ESCALATION_OUTAGE: None})
             return MODE_RESEARCH
         if report.research_halted:
             _LOGGER.warning(
@@ -1324,7 +1360,11 @@ class BeatSupervisor:
             else None
         )
         self._settle(
-            {_ESCALATION_BEAT_FAILED: None, _ESCALATION_KERNEL_HALT: halt_message}
+            {
+                _ESCALATION_BEAT_FAILED: None,
+                _ESCALATION_OUTAGE: None,
+                _ESCALATION_KERNEL_HALT: halt_message,
+            }
         )
         if not report.stopped and not self._active:
             self._dispatcher.running_again()
@@ -1391,8 +1431,9 @@ class BeatSupervisor:
         """Log this beat's escalation, alerting once per transition into it.
 
         Args:
-            kind: The escalation kind, one of :data:`_ESCALATION_BEAT_FAILED`
-                or :data:`_ESCALATION_KERNEL_HALT`. Alerts deduplicate on it,
+            kind: The escalation kind, one of :data:`_ESCALATION_BEAT_FAILED`,
+                :data:`_ESCALATION_OUTAGE` or
+                :data:`_ESCALATION_KERNEL_HALT`. Alerts deduplicate on it,
                 so a condition that persists pages once and a *different*
                 condition arriving behind it still pages.
             message: The operator-facing line, logged and dispatched verbatim.
@@ -1405,7 +1446,10 @@ class BeatSupervisor:
         first_beat = kind not in self._active
         self._active[kind] = 0
         if first_beat:
-            self._dispatcher.dispatch(AlertType.HALT_KILL, message)
+            outage = kind == _ESCALATION_OUTAGE
+            self._dispatcher.dispatch(
+                AlertType.OUTAGE if outage else AlertType.HALT_KILL, message
+            )
 
 
 class LedgerAlertWriter:

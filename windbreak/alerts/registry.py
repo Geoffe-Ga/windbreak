@@ -1,8 +1,8 @@
 """SPEC Section 14 alert catalog: types, severities, and CLI tokens.
 
 Defines :class:`AlertType` (the 14 verbatim SPEC S14 alert strings, one internal
-SPEC T12 crosscheck addition, ``GATE_COMPUTATION_MISMATCH``, and the two messages
-an ordinary month brings the owner), :class:`AlertSeverity`, the
+SPEC T12 crosscheck addition, ``GATE_COMPUTATION_MISMATCH``, the two messages an
+ordinary month brings the owner, and an outage), :class:`AlertSeverity`, the
 :data:`ALERT_REGISTRY` mapping each type to a severity, a human-readable
 description and what the owner should do, and :func:`cli_token`, which derives a
 shell-safe identifier used by the hidden ``alert-test`` CLI subcommand.
@@ -47,12 +47,13 @@ _SEVERITY_LOG_LEVELS: Final[Mapping[AlertSeverity, int]] = MappingProxyType(
 
 
 class AlertType(enum.Enum):
-    """Operator alert types: the 14 verbatim SPEC S14 members plus three more.
+    """Operator alert types: the 14 verbatim SPEC S14 members plus four more.
 
     The first 14 members are the alert strings defined verbatim in SPEC
     Section 14. ``GATE_COMPUTATION_MISMATCH`` is an internal SPEC T12 crosscheck
     addition (issue #186), not part of the closed S14 set. ``PAYDAY_REMINDER``
     and ``MONTHLY_STATEMENT`` aren't about anything wrong (issue #690).
+    ``OUTAGE`` is something wrong that clears by itself (issue #673).
     """
 
     MODE_CHANGE = "mode change"
@@ -74,6 +75,7 @@ class AlertType(enum.Enum):
     GATE_COMPUTATION_MISMATCH = "gate computation mismatch"
     PAYDAY_REMINDER = "payday reminder"
     MONTHLY_STATEMENT = "monthly statement"
+    OUTAGE = "outage"
 
 
 @dataclass(frozen=True)
@@ -190,6 +192,12 @@ ALERT_REGISTRY: Final[Mapping[AlertType, AlertRegistration]] = MappingProxyType(
         ),
         AlertType.MONTHLY_STATEMENT: AlertRegistration(
             AlertSeverity.INFO, "A month has ended, and this is its statement.", ""
+        ),
+        AlertType.OUTAGE: AlertRegistration(
+            AlertSeverity.WARNING,
+            "The exchange or the account can't be reached.",
+            "Nothing, if it's short: the bot carries on by itself when it's over. If "
+            "it lasts, check your internet connection and the exchange's status page.",
         ),
     }
 )

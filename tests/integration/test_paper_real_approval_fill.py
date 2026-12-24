@@ -441,6 +441,7 @@ def test_a_real_kernel_approval_fills_and_ledgers_a_golden_sequence(
         ("OrderTransitionLedgered", "REQUEST_SUBMISSION"),
         ("OrderTransitionLedgered", "SUBMIT"),
         ("OrderTransitionLedgered", "ACK"),
+        ("FillAccounted", TICKER),
         ("ModeHeartbeat", ""),
         ("EquitySampled", ""),
         ("PositionsSnapshotRecorded", ""),

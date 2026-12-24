@@ -612,6 +612,18 @@ It never holds both sides of one market. If the AI changes its mind, the bet
 stands until the market settles and the decision ends with
 `fail:one_side_only: holding=yes wanted=no`.
 
+#### Restarting the program (issue #673)
+
+The paper account is only in memory, so a restart rebuilds it from the ledger:
+every bet, payday and payout, at the price and fee each one had. Give it the same
+`--ledger-path` and the run carries on where it stopped.
+
+- An order that was still waiting is cancelled, and a `RestingOrderCancelled` row
+  frees the money it held.
+- The first beat checks the rebuilt account against the books like any other.
+- A ledger from before bets kept their price is refused at startup. Start again
+  with a new ledger file.
+
 #### Money coming and going (issue #663)
 
 Deposits, transfers out and interest are booked as `CashMovementAccounted`, and
@@ -744,27 +756,41 @@ A refused order leaves an `IntentVetoed` row with every reason. The exchange's
 status is read on every beat and never assumed, so "exchange not open for
 trading" means the venue is shut and "stale or missing" means there's no reading.
 
-**Operationally important -- a verification breach HALTs the kernel.** The
-baseline the cycle reconciles against is frozen at process start from the
-venue's own opening state, and the ledger records no fill amounts that could
-update it. So the first tick after any real paper fill grades a `BREACH`: the
-kernel transitions to `HALT` (issue #32), records `VerificationMismatch` and
-`VerificationMismatchHalt`, the per-tick `ModeHeartbeat` starts reporting
-`HALT` instead of `PAPER`, and `TickOutcome.kernel_halted` is `True`. From that
-tick onward -- **including the tick that discovered the breach** -- the loop
-walks no markets, runs no forecast, and spends no research money, for the same
-reason a killed loop does not (issue #526): a mode that may not trade must not
-buy forecasts nothing can act on. **Watch `kernel_halted`**: a halted loop
-keeps ticking, keeps reconciling and keeps ledgering, but it is no longer a
-trading loop, and only a restart re-baselines it. That is the fail-closed
-reading of
-"our books cannot account for the venue" -- the alternative, re-reading the
-expectation off the same connector each cycle, would make all three
-reconciliation dimensions structurally incapable of failing.
+**Money the books can't explain stops the bot until you lift it (issue #673).**
+Every beat compares the account with the ledger. The ledger's side starts from the
+opening balance and moves only with what was booked: bets, waiting orders, money
+paid in or moved, and settled bets. It is never read back from the exchange, or the
+two could never disagree. If they do, the beat records `VerificationMismatch` with
+the amount, turns on the kill switch (trigger `AUTO_RECONCILIATION`) and buys no
+more forecasts. See "What clears by itself and what waits for you" below.
 
 The verification path holds a `ReadOnlyConnectorView`
 (`windbreak/connector/readonly.py`), not the `PaperExchange` itself, so it has
 no `place_order`/`cancel_order` attribute at all (SPEC S1.1 invariant 3).
+
+#### What clears by itself and what waits for you (issue #673)
+
+Three things stop the bot until you say otherwise, and a restart doesn't lift them:
+
+| What stopped it | What it looks like |
+| --- | --- |
+| You did | `KillEngaged` with the trigger you used, such as `KILL_FILE` |
+| The pocket lost its limit | `KillEngaged` with trigger `POCKET_STOP` |
+| Money or an order moved and nothing in the books explains it | `VerificationMismatch` or `ReconciliationHalted`, then `KillEngaged` with trigger `AUTO_RECONCILIATION` |
+
+To lift one, find out what happened, then re-arm and restart as described below.
+Look first: the restart takes its books from the ledger, so if the account is still
+wrong the bot stops again.
+
+Everything else clears by itself. No bet is made while it lasts, and betting
+resumes on the first beat after it ends:
+
+| What went wrong | What happens meanwhile |
+| --- | --- |
+| The internet or the exchange can't be reached | The beat fails (`mode=TICK_FAILED`), one `outage` alert, and the next beat tries again |
+| The account can't be read | `VerificationUnreadable`, one `outage` alert, and every bet is refused |
+| The exchange has paused or closed | Every bet is refused as "exchange not open for trading" |
+| The AI doesn't answer | The market is asked about again an hour later |
 
 **Stopping the PAPER loop with the kill switch (issue #441).**
 `windbreak kill --state-dir <dir>` writes a `KILL` file, and the PAPER loop
@@ -797,11 +823,12 @@ recorded on the hash chain, so a restart comes back `KILLED` even if the `KILL`
 file has been deleted; the file is belt-and-suspenders, the ledger is
 authoritative.
 
-`config.risk.kill_after_consecutive_mismatches` (default 3) is the same switch's
+`config.risk.kill_after_consecutive_mismatches` (default 1) is the same switch's
 automatic trigger: that many *consecutive* reconciliation `BREACH` outcomes
-engage it with trigger `AUTO_RECONCILIATION`, and any non-breach cycle resets
-the run. The first breach still drives the kernel to `HALT` (SPEC §32); a
-sustained run of them kills.
+engage it with trigger `AUTO_RECONCILIATION`. A beat that read the account and
+found it right starts the count again; one that couldn't read it leaves the count
+alone. Raise the setting and the first breach drives the kernel to `HALT`
+instead, which a restart clears.
 
 To re-arm, type the phrase for the engaged kill's sequence number verbatim (see
 "Re-arming, and why it needs a restart" below). Stopping the process with a
@@ -860,8 +887,8 @@ the code:
 
 Read the bottom three rows together: `PAUSED`, `HALT` and `KILLED` reach only
 each other. Once a running loop is in any of them, no sequence of transitions
-returns it to a trading mode, so a restart is the only way back for a re-arm and
-for a verification halt alike.
+returns it to a trading mode, so a restart is the only way back. A restart lifts
+`HALT` and a re-armed `PAUSED`, but never `KILLED`.
 
 **Resting orders are cancelled, and the row says whether they were.** The
 `CancelAllDirective` a kill emits is delivered to the venue, not merely
@@ -1313,10 +1340,8 @@ verb removes, reached one command later.
 
 ### Known limitations (summary)
 
-- A verification `BREACH` HALTs the kernel and it stays halted for the life of
-  the process (see "What one PAPER tick actually does"), and a halted loop
-  researches nothing from that tick onward (issue #526). Watch
-  `TickOutcome.kernel_halted` and the `ModeHeartbeat` mode.
+- Money that nothing in the books explains turns on the kill switch, and a
+  restart doesn't clear it (see "What clears by itself and what waits for you").
 - On a **live Kalshi** path the jurisdiction check vetoes every market whose
   category you haven't stated you may trade -- see "Saying which markets you may
   trade".
@@ -1542,8 +1567,8 @@ prerequisite for any unattended run.
 ### What reaches you, and what doesn't (issue #690)
 
 An ordinary month sends one reminder on each payday and one statement, on the
-first beat after the month ends (UTC). Any other message means there is something
-for you to do, and it ends with what that is.
+first beat after the month ends (UTC). Any other message ends with what to do about
+it.
 
 - **One stop is one message.** The alarms that follow from it are logged and
   recorded, not sent. Once the bot has run again, the next stop is sent.
@@ -1553,6 +1578,8 @@ for you to do, and it ends with what that is.
   nothing failed, it was never meant for you.
 - **A message that no sink took** isn't counted as sent. A stop goes out with its
   next alarm, and a reminder or a statement is tried again an hour later.
+- **An outage is the one message that may need nothing from you.** It is sent once,
+  as `outage`, and the bot carries on when it's over (issue #673).
 - `OwnerMessageSent` rows on the ledger are why a restart repeats nothing.
 - `windbreak alert-test` sends any type, held back or not.
 
@@ -1941,6 +1968,9 @@ so once a day: `due_because` is `first`, `schedule` or `price_move`, and
 `share_micros` is what today could spend. If markets wait most days, the monthly
 limit buys fewer forecasts than the screen finds markets for: lower
 `screener.max_candidates_per_tick`, raise `every_hours`, or raise the limit.
+
+If the AI doesn't answer, the market is asked about again an hour later, with
+`due_because` set to `retry` (issue #673).
 
 A live forecast takes minutes, so it is made beside the loop, one at a time (issue
 #670). The beats go on, and so does the off switch. The first beat after the answer

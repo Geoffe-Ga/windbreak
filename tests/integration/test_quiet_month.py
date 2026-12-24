@@ -13,6 +13,7 @@ from datetime import date
 from typing import TYPE_CHECKING
 
 import pytest
+import requests
 
 from tests.savings_story import (
     PAYDAY_MICROS,
@@ -156,6 +157,50 @@ def _drop_a_kill_file(run: _Run, folder: Path) -> None:
     state = folder / "state"
     state.mkdir(exist_ok=True)
     (state / KILL_FILENAME).write_text("", encoding="utf-8")
+
+
+def _lose_the_connection(run: _Run) -> None:
+    """Fail the read that every beat starts its prices with."""
+
+    def _refuse(ticker: str) -> None:
+        """Fail the way a dropped connection does."""
+        raise requests.ConnectionError(f"no answer about {ticker}")
+
+    run.deps.exchange.__dict__["get_order_book"] = _refuse
+
+
+def _lose_the_account(run: _Run) -> None:
+    """Fail the read that every beat checks the books against."""
+
+    def _refuse() -> None:
+        """Fail the way a dropped connection does."""
+        raise requests.ConnectionError("no answer about the account")
+
+    run.deps.exchange.__dict__["get_balance_semantics"] = _refuse
+
+
+@pytest.mark.parametrize("outage", [_lose_the_connection, _lose_the_account])
+def test_an_outage_is_one_message_that_asks_for_nothing(
+    tmp_path: Path, phone: _Phone, outage: Callable[[_Run], None]
+) -> None:
+    """It never says to restart, and a real stop right after it is still sent."""
+    run = _Run(tmp_path, StoryClock(), phone)
+    run.beat()
+
+    outage(run)
+    for _ in range(3):
+        run.beat()
+    [(kind, words)] = phone.received
+    assert kind is AlertType.OUTAGE
+    assert "What to do: Nothing, if it's short" in words
+    assert "start the bot again" not in words
+
+    _break_the_ledger(run, tmp_path)
+    run.beat()
+    assert [kind for kind, _ in phone.received] == [
+        AlertType.OUTAGE,
+        AlertType.HALT_KILL,
+    ]
 
 
 def _break_the_ledger(run: _Run, folder: Path) -> None:

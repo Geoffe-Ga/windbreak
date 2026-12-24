@@ -36,7 +36,7 @@ from windbreak.riskkernel.tokens import DEFAULT_TOKEN_TTL_SECONDS
 from windbreak.tokens.verify import ApprovalTokenClaims
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterable, Iterator
 
     from windbreak.riskkernel.checks import Decision, OrderIntent
     from windbreak.riskkernel.context import EvaluationContext
@@ -91,17 +91,29 @@ class ReservationLedger:
     for the same intent or key.
     """
 
-    def __init__(self, writer: KernelLedgerWriter) -> None:
-        """Initialize an empty ledger writing to ``writer``.
+    def __init__(
+        self, writer: KernelLedgerWriter, *, history: Iterable[Event] = ()
+    ) -> None:
+        """Initialize a ledger with nothing reserved, writing to ``writer``.
 
         Args:
             writer: The seam every reservation event is recorded through.
+            history: What earlier runs recorded. The money they set aside is long
+                settled, but an order they placed must not be placed again: a
+                forecast can outlive a restart (issue #673).
         """
         self._writer = writer
         self._lock = threading.RLock()
         self._active: dict[str, Reservation] = {}
         self._seen_intent_ids: set[str] = set()
         self._seen_idempotency_keys: set[str] = set()
+        for event in history:
+            if (event.event_type, event.component) == (
+                _RESERVATION_CREATED_EVENT,
+                _COMPONENT,
+            ):
+                self._seen_intent_ids.add(str(event.payload["intent_id"]))
+                self._seen_idempotency_keys.add(str(event.payload["idempotency_key"]))
         self._sequence = 0
 
     @property

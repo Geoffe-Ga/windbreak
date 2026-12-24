@@ -69,6 +69,7 @@ from windbreak.ledger.events import (
     Event,
     FillAccounted,
     RestingOrderAccounted,
+    RestingOrderCancelled,
     SettlementAccounted,
 )
 from windbreak.numeric.types import ContractCentis, MoneyMicros, PricePips
@@ -515,6 +516,49 @@ def test_a_gap_mid_batch_keeps_the_fills_that_preceded_it() -> None:
     source = LedgerExpectationSource([], venue, fill_accounting=feed)
 
     assert source.get_expectations().expected_available_cash == MoneyMicros(95_000_000)
+
+
+def test_a_cancelled_order_gives_back_what_it_held() -> None:
+    """The money is free and the order is no longer expected (issue #673)."""
+    venue = _MutableVenue(available=MoneyMicros(100_000_000))
+    arrival = RestingOrderAccounted(
+        component="scheduler",
+        venue_order_id="paper-order-1",
+        ticker=_TICKER,
+        resting_quantity_centis=100,
+        reserved_collateral_micros=3_000_000,
+    )
+    cancelled = RestingOrderCancelled(
+        component="scheduler", venue_order_id="paper-order-1"
+    )
+    feed = _StubFeed(batches=[(arrival,), (cancelled,)])
+    source = LedgerExpectationSource([], venue, fill_accounting=feed)
+
+    waiting = source.get_expectations()
+    after = source.get_expectations()
+
+    assert waiting.expected_available_cash == MoneyMicros(97_000_000)
+    assert waiting.expected_open_order_ids == {"paper-order-1"}
+    assert after.expected_available_cash == MoneyMicros(100_000_000)
+    assert after.expected_open_order_ids == frozenset()
+
+
+@pytest.mark.parametrize("order_id", ["paper-order-9", None, ["paper-order-1"]])
+def test_cancelling_an_order_the_books_don_t_know_is_a_gap(order_id: object) -> None:
+    """The books can't free money they never saw held back."""
+    venue = _MutableVenue(available=MoneyMicros(100_000_000))
+    unknown = Event(
+        event_type="RestingOrderCancelled",
+        component="scheduler",
+        payload_schema_version=1,
+        payload={"venue_order_id": order_id},
+    )
+    feed = _StubFeed(batches=[(unknown,), (_booked_fill(),)])
+    source = LedgerExpectationSource([], venue, fill_accounting=feed)
+
+    source.get_expectations()
+
+    assert source.get_expectations().expected_available_cash == MoneyMicros(100_000_000)
 
 
 def test_a_foreign_event_type_on_the_feed_is_treated_as_a_gap() -> None:

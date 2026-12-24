@@ -86,6 +86,13 @@ _MISMATCH_MESSAGE = (
     "No new bets until it's sorted out."
 )
 
+#: What the stop that follows says.
+_STOP_MESSAGE = (
+    "kill switch engaged; trading halted, positions held; money or an order moved "
+    "and nothing in the books explains it, so there are no new bets until you have "
+    "looked, re-armed and restarted the bot"
+)
+
 #: A webhook destination whose *path* is a bearer token, of the shape issue
 #: #274 found `_denied()` echoing whole. Every one of these fragments is
 #: searched for individually in the ledger bytes, so a leak of any part of it
@@ -389,8 +396,15 @@ def test_a_paper_loop_with_no_configured_sink_still_beats_and_logs(
         record.getMessage()
         for record in caplog.records
         if record.name == "windbreak.alerts" and record.levelno == logging.CRITICAL
-    ] == [as_sent(AlertType.RECONCILIATION_MISMATCH, _MISMATCH_MESSAGE)]
-    assert _ledgered_alerts(ledger_path) == [("critical", _MISMATCH_MESSAGE)]
+    ] == [
+        as_sent(AlertType.RECONCILIATION_MISMATCH, _MISMATCH_MESSAGE),
+        _STOP_MESSAGE,
+    ]
+    ledgered = _ledgered_alerts(ledger_path)
+    assert set(ledgered) == {
+        ("critical", _MISMATCH_MESSAGE),
+        ("critical", _STOP_MESSAGE),
+    }
 
 
 def test_a_paper_run_with_an_undeliverable_sink_never_builds_its_bundle(
@@ -706,7 +720,7 @@ def test_no_substring_of_a_token_bearing_sink_url_reaches_the_ledger(
     # was never built and never dialled would satisfy "no token in the ledger"
     # for the wrong reason, forever. These two pin that the secret really was
     # live in the process at the moment the alert was recorded.
-    assert dialled == [_TOKEN_URL]
+    assert dialled == [_TOKEN_URL, _TOKEN_URL]
     assert "VerificationMismatch" in event_types
     assert [
         fragment

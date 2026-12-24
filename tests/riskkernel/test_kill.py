@@ -424,9 +424,9 @@ def test_kill_rearmed_event_type_equals_its_class_name_and_is_registered() -> No
 # --- RiskConfig.kill_after_consecutive_mismatches -------------------------------
 
 
-def test_risk_config_kill_after_consecutive_mismatches_defaults_to_three() -> None:
-    """`RiskConfig().kill_after_consecutive_mismatches` defaults to 3."""
-    assert RiskConfig().kill_after_consecutive_mismatches == 3
+def test_unexplained_money_waits_for_the_owner_from_the_first_time() -> None:
+    """`RiskConfig().kill_after_consecutive_mismatches` defaults to 1 (#673)."""
+    assert RiskConfig().kill_after_consecutive_mismatches == 1
 
 
 # --- KillSwitch.kill(): the four triggers, each producing one KillEngaged -------
@@ -931,6 +931,36 @@ def test_reconciliation_monitor_resets_its_count_on_any_non_breach_outcome(
     assert machine.mode != Mode.KILLED
 
 
+def test_reconciliation_monitor_ignores_a_cycle_that_read_nothing() -> None:
+    """An outage neither adds to the count nor starts it again (issue #673)."""
+    switch, _writer, machine, _sink = _build_switch()
+    monitor = ReconciliationMismatchMonitor(switch, threshold=2)
+
+    for _ in range(5):
+        monitor.observe(VerificationOutcome.UNREADABLE)
+    monitor.observe(VerificationOutcome.BREACH)
+    monitor.observe(VerificationOutcome.UNREADABLE)
+    assert machine.mode != Mode.KILLED
+
+    monitor.observe(VerificationOutcome.BREACH)
+    assert machine.mode == Mode.KILLED
+
+
+def test_reconciliation_monitor_kills_once_for_one_run_of_breaches() -> None:
+    """The mismatch outlasts the owner's re-arm, and doesn't undo it (#673)."""
+    switch, writer, _machine, _sink = _build_switch()
+    monitor = ReconciliationMismatchMonitor(switch, threshold=1)
+    monitor.observe(VerificationOutcome.BREACH)
+    switch.rearm(switch.expected_rearm_phrase(1))
+
+    monitor.observe(VerificationOutcome.BREACH)
+    assert [e.event_type for e in writer.events].count("KillEngaged") == 1
+
+    monitor.observe(VerificationOutcome.CLEAN)
+    monitor.observe(VerificationOutcome.BREACH)
+    assert [e.event_type for e in writer.events].count("KillEngaged") == 2
+
+
 def test_reconciliation_monitor_threshold_threaded_from_risk_config() -> None:
     """A monitor built with `RiskConfig().kill_after_consecutive_mismatches`
     kills on the default-configured 3rd consecutive breach, not before.
@@ -969,7 +999,7 @@ def test_sustained_verification_breach_through_kernel_auto_kills_on_nth_cycle() 
     (`mode in {HALT, KILLED}`) sees it and no-ops -- so the kernel lands on
     `KILLED`, never bounces back to `HALT`.
     """
-    threshold = RiskConfig().kill_after_consecutive_mismatches
+    threshold = 3
     writer = InMemoryKernelLedgerWriter()
     mode_machine = ModeStateMachine(mode_ceiling=Mode.LIVE, mode=Mode.LIVE)
     alert_sink = _FakeAlertSink()

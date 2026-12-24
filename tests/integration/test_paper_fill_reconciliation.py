@@ -48,6 +48,8 @@ from windbreak.riskkernel.modes import Mode
 if TYPE_CHECKING:
     from pathlib import Path
 
+    import pytest
+
     from windbreak.config.schema import WindbreakConfig
     from windbreak.scheduler.loop import PaperTickDeps
 
@@ -311,8 +313,8 @@ def test_a_resting_order_reconciles_on_every_dimension_including_cash(
     assert "RestingOrderAccounted" in event_types
     assert _cash_drifts(deps) == [0, 0]
     assert "VerificationMismatch" not in event_types
-    assert "VerificationMismatchHalt" not in event_types
-    assert deps.kernel.mode is not Mode.HALT
+    assert "VerificationMismatch" not in event_types
+    assert deps.kernel.mode is Mode.PAPER
     assert outcome.kernel_halted is False
     deps.store.verify_chain()
 
@@ -361,12 +363,13 @@ def test_a_resting_order_that_left_the_venue_unexplained_still_breaches(
     paper_config: WindbreakConfig,
     research_tools_factory,
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Non-vacuity for the open-order dimension: an unexplained retirement fails.
 
     The order rests and is booked, so the expectation legitimately carries its
     id and the previous test's cycle graded that dimension clean. Then it leaves
-    the venue with no fill behind it -- a cancel, and nothing in the books
+    the venue with no fill and no cancel behind it, and nothing in the books
     explains the disappearance. Were the expectation re-derived from the venue's
     own open-order view each cycle the two would agree by construction and this
     could never fail, which is the issue #352 tautology sixteen closed issues in
@@ -388,11 +391,43 @@ def test_a_resting_order_that_left_the_venue_unexplained_still_breaches(
     order_id = _partially_fill_the_account(deps)
     run_single_tick(deps, beat=2)
 
+    monkeypatch.setattr(deps.exchange, "get_open_orders", lambda: ())
+    run_single_tick(deps, beat=3)
+
+    assert order_id
+    assert _open_order_verdicts(deps) == [True, True, False]
+    assert deps.kernel.mode is Mode.KILLED
+
+
+def test_a_cancelled_order_is_explained(
+    books_dir: Path,
+    cassette_path: Path,
+    report_dir: Path,
+    paper_config: WindbreakConfig,
+    research_tools_factory,
+    tmp_path: Path,
+) -> None:
+    """The off switch cancels what's waiting, and the books follow (#673)."""
+    from windbreak.scheduler.loop import run_single_tick
+
+    deps = _build_deps(
+        books_dir=books_dir,
+        cassette_path=cassette_path,
+        ledger_path=ledger_path_for(tmp_path),
+        report_dir=report_dir,
+        config=paper_config,
+        research_tools_factory=research_tools_factory,
+    )
+    run_single_tick(deps, beat=1)
+    order_id = _partially_fill_the_account(deps)
+    run_single_tick(deps, beat=2)
+
     deps.exchange.cancel_order(order_id)
     run_single_tick(deps, beat=3)
 
-    assert _open_order_verdicts(deps) == [True, True, False]
-    assert deps.kernel.mode is Mode.HALT
+    assert _open_order_verdicts(deps) == [True, True, True]
+    assert deps.kernel.latest_verification.cash_drift.value == 0
+    assert deps.kernel.mode is Mode.PAPER
 
 
 def test_a_paper_loop_keeps_ticking_after_a_fill(
@@ -426,8 +461,8 @@ def test_a_paper_loop_keeps_ticking_after_a_fill(
     event_types = [record.event_type for record in deps.store.read_all()]
     assert "FillAccounted" in event_types
     assert "VerificationMismatch" not in event_types
-    assert "VerificationMismatchHalt" not in event_types
-    assert deps.kernel.mode is not Mode.HALT
+    assert "VerificationMismatch" not in event_types
+    assert deps.kernel.mode is Mode.PAPER
     assert outcome.kernel_halted is False
     deps.store.verify_chain()
 
@@ -463,8 +498,8 @@ def test_a_paper_loop_keeps_ticking_across_several_fills(
 
     event_types = [record.event_type for record in deps.store.read_all()]
     assert event_types.count("FillAccounted") == 3
-    assert "VerificationMismatchHalt" not in event_types
-    assert deps.kernel.mode is not Mode.HALT
+    assert "VerificationMismatch" not in event_types
+    assert deps.kernel.mode is Mode.PAPER
 
 
 def test_a_venue_movement_nobody_booked_still_halts_the_loop(
@@ -500,14 +535,13 @@ def test_a_venue_movement_nobody_booked_still_halts_the_loop(
         available=MoneyMicros(opening.available.value - 7_000_000),
         fetched_at=opening.fetched_at,
     )
-    outcome = run_single_tick(deps, beat=2)
+    run_single_tick(deps, beat=2)
 
     event_types = [record.event_type for record in deps.store.read_all()]
     assert "FillAccounted" not in event_types
     assert "VerificationMismatch" in event_types
-    assert "VerificationMismatchHalt" in event_types
-    assert deps.kernel.mode is Mode.HALT
-    assert outcome.kernel_halted is True
+    assert "KillEngaged" in event_types
+    assert deps.kernel.mode is Mode.KILLED
 
 
 def test_a_fill_the_books_understate_still_halts_the_loop(
@@ -544,9 +578,8 @@ def test_a_fill_the_books_understate_still_halts_the_loop(
         available=MoneyMicros(opening.available.value - 3_000_000),
         fetched_at=opening.fetched_at,
     )
-    outcome = run_single_tick(deps, beat=2)
+    run_single_tick(deps, beat=2)
 
     event_types = [record.event_type for record in deps.store.read_all()]
     assert "FillAccounted" in event_types
-    assert "VerificationMismatchHalt" in event_types
-    assert outcome.kernel_halted is True
+    assert "KillEngaged" in event_types
