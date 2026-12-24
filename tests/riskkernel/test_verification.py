@@ -1877,6 +1877,8 @@ def test_unreadable_venue_is_recorded_instead_of_raising() -> None:
     alert carries the underlying failure. A second cycle isn't alerted again.
     """
     _, verifier, writer, sink = _two_sided_paper_exchange()
+    untouched = PaperExchange.from_fixture_dir(_BOOKS_DIR / "deep_walk")
+    expected_cash = untouched.get_balances().available
 
     snapshot = verifier.run_cycle(now_epoch_s=DEFAULT_NOW_EPOCH_S)
 
@@ -1886,6 +1888,7 @@ def test_unreadable_venue_is_recorded_instead_of_raising() -> None:
     assert snapshot.open_order_ok is False
     assert snapshot.semantics_fully_known is False
     assert snapshot.exchange_verified_available_cash == MoneyMicros(0)
+    assert snapshot.cash_drift == expected_cash
     assert snapshot.verified_at_epoch_s == DEFAULT_NOW_EPOCH_S
     assert len(_events_of_type(writer, "VerificationUnreadable")) == 1
     assert _events_of_type(writer, "VerificationMismatch") == []

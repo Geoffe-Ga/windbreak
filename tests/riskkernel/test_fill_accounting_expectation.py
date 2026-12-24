@@ -857,6 +857,38 @@ def test_a_non_positive_booked_resting_quantity_is_a_gap() -> None:
     assert source.get_expectations().expected_available_cash == MoneyMicros(100_000_000)
 
 
+def test_the_smallest_waiting_order_is_still_an_order() -> None:
+    """One contract-centi waiting is booked like any other order."""
+    venue = _MutableVenue(available=MoneyMicros(100_000_000))
+    feed = _StubFeed(batches=[(_booked_resting_order(resting_quantity_centis=1),)])
+    source = LedgerExpectationSource([], venue, fill_accounting=feed)
+
+    assert source.get_expectations().expected_open_order_ids == {"paper-order-1"}
+
+
+def test_a_fill_that_doesn_t_say_how_much_it_moved_is_a_gap() -> None:
+    """Its cash can be read but its size can't, so neither is booked."""
+    venue = _MutableVenue(available=MoneyMicros(100_000_000))
+    malformed = Event(
+        event_type="FillAccounted",
+        component="scheduler",
+        payload_schema_version=1,
+        payload={
+            "fill_id": "paper-fill-1",
+            "ticker": _TICKER,
+            "cash_delta_micros": -5_000_000,
+            "position_delta_centis": "100",
+            "venue_order_id": "",
+        },
+    )
+    feed = _StubFeed(batches=[(malformed,), (_booked_fill(),)])
+    source = LedgerExpectationSource([], venue, fill_accounting=feed)
+
+    source.get_expectations()
+
+    assert source.get_expectations().expected_available_cash == MoneyMicros(100_000_000)
+
+
 def test_the_open_order_baseline_still_carries_the_startup_capture() -> None:
     """Booking changes only the advance; the startup seed is untouched.
 
@@ -1382,6 +1414,33 @@ def test_a_settlement_gives_back_what_its_waiting_orders_held() -> None:
     freed = source.get_expectations()
 
     assert freed.expected_available_cash == MoneyMicros(5_000_000)
+    assert freed.expected_open_order_ids == frozenset()
+
+
+def test_a_settlement_frees_every_order_s_money_that_is_still_held() -> None:
+    """Two orders waited, and one had half filled and already let half go."""
+    venue = _MutableVenue(MoneyMicros(5_000_000))
+    arrivals = tuple(
+        _booked_resting_order(
+            venue_order_id=name,
+            resting_quantity_centis=100,
+            reserved_collateral_micros=held,
+        )
+        for name, held in (("rest-1", 600_000), ("rest-2", 1_000_000))
+    )
+    half_filled = _booked_fill(
+        cash_delta_micros=-300_000, position_delta_centis=50, venue_order_id="rest-1"
+    )
+    settled = _settlement_naming(["rest-1", "rest-2"])
+    source = LedgerExpectationSource(
+        (),
+        venue,
+        fill_accounting=_StubFeed(batches=[(*arrivals, half_filled, settled)]),
+    )
+
+    freed = source.get_expectations()
+
+    assert freed.expected_available_cash == MoneyMicros(4_700_000)
     assert freed.expected_open_order_ids == frozenset()
 
 
