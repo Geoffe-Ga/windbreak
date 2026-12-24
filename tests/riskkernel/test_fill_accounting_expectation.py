@@ -43,6 +43,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
+import pytest
+
 from windbreak.alerts.dispatch import AlertDispatcher, LoggingLedgerWriter
 from windbreak.connector.models import (
     BalanceSemantics,
@@ -1272,3 +1274,63 @@ def test_a_payday_with_no_readable_amount_is_a_gap() -> None:
 
     assert source.get_expectations().expected_available_cash == MoneyMicros(0)
     assert source.get_expectations().expected_available_cash == MoneyMicros(0)
+
+
+def _settlement_naming(order_ids: object) -> Event:
+    """Build a settlement entry that says it cancelled ``order_ids``."""
+    return Event(
+        event_type="SettlementAccounted",
+        component="scheduler",
+        payload_schema_version=2,
+        payload={
+            "settlement_id": "settled-1",
+            "ticker": _TICKER,
+            "result": "yes",
+            "cash_delta_micros": 0,
+            "position_delta_centis": 0,
+            "released_order_ids": order_ids,
+        },
+    )
+
+
+def test_a_settlement_gives_back_what_its_waiting_orders_held() -> None:
+    """The order is expected to be gone and its money to be free (issue #664)."""
+    venue = _MutableVenue(MoneyMicros(5_000_000))
+    rested = RestingOrderAccounted(
+        component="scheduler",
+        venue_order_id="rest-1",
+        ticker=_TICKER,
+        resting_quantity_centis=100,
+        reserved_collateral_micros=600_000,
+    )
+    source = LedgerExpectationSource(
+        (),
+        venue,
+        fill_accounting=_StubFeed(
+            batches=[(rested,), (_settlement_naming(["rest-1"]),)]
+        ),
+    )
+    held = source.get_expectations()
+    assert held.expected_available_cash == MoneyMicros(4_400_000)
+
+    freed = source.get_expectations()
+
+    assert freed.expected_available_cash == MoneyMicros(5_000_000)
+    assert freed.expected_open_order_ids == frozenset()
+
+
+@pytest.mark.parametrize("order_ids", [["never-seen"], "rest-1", None])
+def test_a_settlement_the_books_can_t_follow_is_a_gap(order_ids: object) -> None:
+    """A settlement naming an unknown order stops the books from moving on."""
+    venue = _MutableVenue(MoneyMicros(5_000_000))
+    source = LedgerExpectationSource(
+        (),
+        venue,
+        fill_accounting=_StubFeed(
+            batches=[(_settlement_naming(order_ids),), (_payday(),)]
+        ),
+    )
+    before = source.get_expectations()
+
+    assert source.get_expectations() == before
+    assert before.expected_available_cash == MoneyMicros(5_000_000)

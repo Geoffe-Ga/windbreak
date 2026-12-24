@@ -119,7 +119,9 @@ def build_statement(records: Iterable[LedgerRecord]) -> Statement | None:
     paid_in = [entry for entry in movements if entry["kind"] != "interest"]
     fills = _booked(rows, "FillAccounted")
     settlements = _booked(rows, "SettlementAccounted")
-    settled = {entry["ticker"] for entry in settlements}
+    settled = {entry["ticker"] for entry in settlements} & {
+        fill["ticker"] for fill in fills
+    }
     open_fills = [fill for fill in fills if fill["ticker"] not in settled]
     return Statement(
         paid_in_micros=_total(paid_in),

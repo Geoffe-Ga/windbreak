@@ -3,14 +3,17 @@
 The Reconciler periodically diffs the Gateway's tracked resting orders against
 the venue's live open-order and fill truth, folding out-of-band effects a real
 venue fill feed would surface asynchronously. It follows a **closed allowlist**:
-exactly two benign heals are permitted, and everything else halts (SPEC S3.2 --
-when in doubt, halt):
+only the benign heals below are permitted, and everything else halts (SPEC S3.2
+-- when in doubt, halt):
 
     * a Gateway-placed resting order that filled out-of-band (tracked order gone
       from the venue, with a corroborating fill) is a benign missed fill: the
       Reconciler ledgers the ``FILL`` edge and a
       :class:`~windbreak.ledger.events.ReconciliationHealed`, and -- for a close
       -- retires that order's in-flight-closing tally, returning its headroom.
+    * an order the venue says it cancelled because the market settled (issue
+      #664) has expired: the Reconciler ledgers the ``EXPIRE`` edge and a heal.
+      Only a report that names the order counts.
 
 Any unexplained mismatch -- a resting order the Gateway never placed
 (``foreign_open_order``), or a tracked order that vanished with no corroborating
@@ -38,6 +41,8 @@ from windbreak.order_gateway.recovery import fold_ledger_states, matched_fill_ce
 from windbreak.order_gateway.state_machine import OrderEvent, OrderState
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from windbreak.connector.models import OpenOrder
     from windbreak.order_gateway.gateway import OrderGateway
     from windbreak.order_gateway.ledger_writer import GatewayLedgerWriter
@@ -69,6 +74,19 @@ _HALT_DETAIL: dict[str, str] = {
 }
 
 
+#: What each benign heal is recorded as: its action, and a line of detail.
+_HEAL_DETAIL: dict[OrderEvent, tuple[str, str]] = {
+    OrderEvent.FILL: (
+        "fill_confirmed",
+        "matched an out-of-band fill on a tracked resting order",
+    ),
+    OrderEvent.EXPIRE: (
+        "market_settled",
+        "the venue cancelled a tracked resting order when its market settled",
+    ),
+}
+
+
 @dataclass(frozen=True, slots=True)
 class ReconcileOutcome:
     """The frozen result of one :meth:`Reconciler.run_once` cycle.
@@ -92,6 +110,7 @@ class Reconciler:
         "_interval",
         "_ledger_reader",
         "_ledger_writer",
+        "_settled_order_ids",
         "_source",
     )
 
@@ -103,6 +122,7 @@ class Reconciler:
         reconciliation_source: ReconciliationSourceProtocol,
         ledger_writer: GatewayLedgerWriter,
         interval: int = _DEFAULT_INTERVAL_S,
+        settled_order_ids: Callable[[], frozenset[str]] = frozenset,
     ) -> None:
         """Wire the Reconciler to the live Gateway and its durable/venue seams.
 
@@ -116,19 +136,23 @@ class Reconciler:
                 fills are read through.
             ledger_writer: The seam heal/halt events are recorded through.
             interval: Whole seconds between cycles in :meth:`run` (SPEC S6.1).
+            settled_order_ids: Reads the ids of every order the venue has said a
+                settlement cancelled. The default knows of none, so a vanished
+                order halts.
         """
         self._gateway = gateway
         self._ledger_reader = ledger_reader
         self._source = reconciliation_source
         self._ledger_writer = ledger_writer
         self._interval = interval
+        self._settled_order_ids = settled_order_ids
 
     def run_once(self) -> ReconcileOutcome:
         """Reconcile every tracked order against the venue exactly once.
 
         Halts on the first unexplained mismatch (a foreign resting order, or a
         tracked order gone with no fill); otherwise heals every tracked order the
-        venue confirms filled out-of-band.
+        venue confirms filled out-of-band, or cancelled by a settlement.
 
         Returns:
             The :class:`ReconcileOutcome` for this cycle.
@@ -144,9 +168,14 @@ class Reconciler:
         # Fold the ledger once per cycle, not once per healed order, so a cycle
         # healing K orders stays O(ledger) rather than O(K * ledger).
         states = fold_ledger_states(self._ledger_reader.read_all())
+        settled_ids = self._settled_order_ids()
         healed = 0
         for order in tracked:
             if order.order_id in open_ids:
+                continue
+            if order.order_id in settled_ids:
+                self._heal(order, states, OrderEvent.EXPIRE)
+                healed += 1
                 continue
             new_centis = (
                 matched_fill_centis(fills, order.ticker, order.side, order.price_pips)
@@ -159,7 +188,7 @@ class Reconciler:
                     order.order_id,
                     order.client_order_id,
                 )
-            self._heal(order, states)
+            self._heal(order, states, OrderEvent.FILL)
             healed += 1
         return ReconcileOutcome(halted=False, healed=healed, halt_reason=None)
 
@@ -238,31 +267,35 @@ class Reconciler:
         self._gateway.mark_halted()
         return ReconcileOutcome(halted=True, healed=0, halt_reason=reason)
 
-    def _heal(self, order: TrackedOrder, states: dict[str, OrderState]) -> None:
-        """Ledger a benign missed-fill heal and retire the tracked order.
+    def _heal(
+        self, order: TrackedOrder, states: dict[str, OrderState], event: OrderEvent
+    ) -> None:
+        """Ledger a benign heal and retire the tracked order.
 
-        Advances the order's ledgered lifecycle across the ``FILL`` edge, records
+        Advances the order's ledgered lifecycle across ``event``'s edge, records
         a :class:`~windbreak.ledger.events.ReconciliationHealed`, and retires the
         order from Gateway tracking (returning a close's in-flight headroom).
 
         Args:
-            order: The tracked order the venue confirmed filled out-of-band.
+            order: The tracked order the venue explained.
             states: The per-``client_order_id`` lifecycle states folded once for
                 this cycle, defaulting to ``ACKED`` when the order is absent.
+            event: What happened to it: ``FILL`` or ``EXPIRE``.
         """
+        action, detail = _HEAL_DETAIL[event]
         state = states.get(order.client_order_id, OrderState.ACKED)
         apply_and_ledger(
             self._ledger_writer,
             state,
-            OrderEvent.FILL,
+            event,
             client_order_id=order.client_order_id,
         )
         self._ledger_writer.record(
             ReconciliationHealed(
                 component=_COMPONENT,
                 client_order_id=order.client_order_id,
-                action="fill_confirmed",
-                detail="matched an out-of-band fill on a tracked resting order",
+                action=action,
+                detail=detail,
             )
         )
         self._gateway.retire_tracked_order(order)

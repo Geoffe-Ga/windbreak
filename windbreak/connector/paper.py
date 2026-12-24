@@ -94,7 +94,7 @@ division, no ``float`` literal, cast, or annotation appears here.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
@@ -141,6 +141,7 @@ from windbreak.connector.semantics import (
     UnsettledProceeds,
 )
 from windbreak.numeric import (
+    PIPS_PER_DOLLAR,
     ContractCentis,
     MoneyMicros,
     PricePips,
@@ -185,7 +186,7 @@ _DEFAULT_FEE_KEY: Final[str] = "default"
 #: frame -- the PAPER loop's equity sample does
 #: (``windbreak/scheduler/loop.py::_position_value_micros``) -- has to invert the
 #: exact same complement rather than restate the constant.
-COMPLEMENT_PIPS: Final[int] = 10_000
+COMPLEMENT_PIPS: Final[int] = PIPS_PER_DOLLAR
 
 #: Cash leaving the account always rounds *up*: an overstated debit is the safe
 #: error, mirroring :mod:`windbreak.connector.fills`'s money rounding. Every
@@ -344,6 +345,23 @@ class _SideTotals:
 
     quantity_centis: int = 0
     notional_micros: int = 0
+
+
+@dataclass(slots=True)
+class _SettledMarket:
+    """What a settled market held, kept in case its result is corrected.
+
+    Attributes:
+        held_centis: Each side's size when it settled, in contract-centis.
+        paid_micros: What it has paid so far, in micros.
+        reports: How many settlements it has been reported in.
+    """
+
+    held_centis: dict[Literal["yes", "no"], int] = field(
+        default_factory=lambda: {"yes": 0, "no": 0}
+    )
+    paid_micros: int = 0
+    reports: int = 0
 
 
 def _position_row(
@@ -756,7 +774,8 @@ class PaperExchange:
         self._history = recorded.shifted(offset)
         self._cash_movements: list[CashMovement] = []
         self._settlements: list[Settlement] = []
-        self._settled_tickers: set[str] = set()
+        self._results_to_come = sorted(self._history.results, key=lambda r: r.at)
+        self._settled: dict[str, _SettledMarket] = {}
         self._settled_fill_ids: set[str] = set()
 
     @classmethod
@@ -822,7 +841,7 @@ class PaperExchange:
         return tuple(
             market
             for ticker, market in self.markets.items()
-            if ticker not in self._settled_tickers
+            if ticker not in self._settled
         )
 
     def get_market(self, ticker: str) -> NormalizedMarket:
@@ -1223,65 +1242,112 @@ class PaperExchange:
         for movement in self._history.cash:
             if movement.ts <= now and movement.id not in arrived:
                 self._cash_movements.append(movement)
-        for result in self._history.results:
-            if result.at <= now and result.ticker not in self._settled_tickers:
+        while self._results_to_come and self._results_to_come[0].at <= now:
+            result = self._results_to_come.pop(0)
+            if result.ticker in self._settled:
+                self._correct(result)
+            else:
                 self._settle(result)
 
     def _settle(self, result: RecordedResult) -> None:
-        """Close the holding in a market that settled, and pay the winning side.
+        """Close a settled market's holding, pay it, and drop its waiting orders.
 
-        A winning contract pays one dollar, less the venue's worst-case
-        settlement fee. A losing one pays nothing: its cost left the account
-        when it was bought. A market nobody bet on settles without a report.
+        A losing contract pays nothing: its cost left the account when it was
+        bought. A market with no bet and no waiting order settles without a
+        report.
 
         Args:
             result: The market and how it settled.
         """
-        self._settled_tickers.add(result.ticker)
-        closing = [f for f in self._open_fills() if f.ticker == result.ticker]
-        if not closing:
-            return
-        held = {"yes": 0, "no": 0}
+        ticker = result.ticker
+        closing = [f for f in self._open_fills() if f.ticker == ticker]
+        dropped = tuple(o.id for o in self._resting if o.ticker == ticker)
+        market = _SettledMarket()
         for fill in closing:
-            held[fill.side] += fill.quantity.value
+            market.held_centis[fill.side] += fill.quantity.value
+        market.paid_micros = self._payout_micros(result, market)
+        self._settled[ticker] = market
         self._settled_fill_ids.update(fill.id for fill in closing)
+        self._resting = [o for o in self._resting if o.ticker != ticker]
+        if closing or dropped:
+            closed = market.held_centis["yes"] - market.held_centis["no"]
+            self._report(result, market, market.paid_micros, closed, dropped)
+
+    def _correct(self, result: RecordedResult) -> None:
+        """Pay or take back the difference a corrected result makes.
+
+        Args:
+            result: The market and how it settled after all.
+        """
+        market = self._settled[result.ticker]
+        if not any(market.held_centis.values()):
+            return
+        payout = self._payout_micros(result, market)
+        change = payout - market.paid_micros
+        market.paid_micros = payout
+        self._report(result, market, change)
+
+    def _report(
+        self,
+        result: RecordedResult,
+        market: _SettledMarket,
+        payout: int,
+        closed: int = 0,
+        dropped: tuple[str, ...] = (),
+    ) -> None:
+        """Add one settlement to the venue's reports.
+
+        Args:
+            result: The result behind it.
+            market: The settled market, whose reports are numbered.
+            payout: The cash it moves, in micros.
+            closed: The holding it closed, in contract-centis and the YES frame.
+            dropped: The waiting orders it cancelled.
+        """
+        market.reports += 1
         self._settlements.append(
             Settlement(
-                id=f"paper-settlement-{result.ticker}",
+                id=f"paper-settlement-{result.ticker}-{market.reports}",
                 ticker=result.ticker,
                 result=result.result,
-                payout=self._payout_micros(result.ticker, held[result.result]),
-                closed=ContractCentis(held["yes"] - held["no"]),
+                payout=MoneyMicros(payout),
+                closed=ContractCentis(closed),
                 ts=result.at,
+                released_order_ids=dropped,
             )
         )
 
-    def _payout_micros(self, ticker: str, won_centis: int) -> MoneyMicros:
-        """Return what ``won_centis`` winning contracts pay, after the fee.
+    def _payout_micros(self, result: RecordedResult, market: _SettledMarket) -> int:
+        """Return what the market's holding pays under ``result``, after the fee.
+
+        The venue's worst-case settlement fee is taken only from contracts that
+        pay something.
 
         Args:
-            ticker: The market that settled (selects the fee schedule).
-            won_centis: The winning side's size, in contract-centis.
+            result: The market and how it settled.
+            market: What was held in it.
 
         Returns:
-            The payout, in micros; zero when nothing won.
+            The payout, in micros; zero when nothing held pays.
         """
-        if won_centis == 0:
-            return MoneyMicros(0)
-        gross = money_from_price_and_count(
-            PricePips(COMPLEMENT_PIPS),
-            ContractCentis(won_centis),
-            rounding=_PRICE_ROUNDING,
-        ).value
-        fee = self.get_fee_model(ticker).max_settlement_fee_micros(won_centis)
-        return MoneyMicros(gross - fee)
+        fees = self.get_fee_model(result.ticker)
+        total = 0
+        for side, centis in market.held_centis.items():
+            pays = result.pays(side)
+            if centis == 0 or pays.value == 0:
+                continue
+            total += money_from_price_and_count(
+                pays, ContractCentis(centis), rounding=_PRICE_ROUNDING
+            ).value
+            total -= fees.max_settlement_fee_micros(centis)
+        return total
 
     def get_cash_movements(self) -> tuple[CashMovement, ...]:
         """Return every movement that has happened, oldest first."""
         return tuple(self._cash_movements)
 
     def get_settlements(self) -> tuple[Settlement, ...]:
-        """Return every settlement that closed a holding, oldest first."""
+        """Return every settlement that touched the account, oldest first."""
         return tuple(self._settlements)
 
     def get_open_orders(self) -> tuple[OpenOrder, ...]:
@@ -1504,7 +1570,8 @@ class PaperExchange:
 
         Raises:
             TypeError: If ``normalized_intent`` is not a :class:`PaperOrderIntent`.
-            UnknownMarketError: If the intent's ticker has no session.
+            UnknownMarketError: If the intent's ticker has no session, or its
+                market has settled and the answer is out.
         """
         del approval_token
         if not isinstance(normalized_intent, PaperOrderIntent):
@@ -1512,6 +1579,8 @@ class PaperExchange:
                 "normalized_intent must be a PaperOrderIntent, "
                 f"got {type(normalized_intent).__name__}"
             )
+        if normalized_intent.ticker in self._settled:
+            raise UnknownMarketError(normalized_intent.ticker)
         step = self._current_step(normalized_intent.ticker)
         result = walk_taker_fill(
             self._taker_levels(normalized_intent, step.book),

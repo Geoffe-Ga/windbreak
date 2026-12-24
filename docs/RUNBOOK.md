@@ -462,6 +462,28 @@ Money that no entry explains still stops new bets. The alert says how much, in
 dollars, such as "The account has $7.00 less than the books explain. No new
 bets until it's sorted out."
 
+#### How a bet can end (issue #664)
+
+Each ending is booked as a `SettlementAccounted`, and the next beat can bet the
+money.
+
+| Ending | What it pays |
+|---|---|
+| Won | A dollar a contract, less any settlement fee |
+| Lost | Nothing |
+| Voided | The part of the dollar the exchange gives each side |
+| Corrected | The difference from what was paid before, which can be negative |
+
+An order still waiting when its market settles is cancelled. The entry names it
+in `released_order_ids`, the money it held back is free again, and the order
+gateway records it as expired. An order that vanishes with no fill and no
+settlement naming it still stops the run.
+
+In a recording, a voided market is
+`{"ticker": "...", "result": "void", "yes_pays": 4700, "at": "..."}`, where
+`yes_pays` is in pips of the dollar. A second result for the same market is a
+correction.
+
 ### What one PAPER tick actually does
 
 Each beat runs one `windbreak.scheduler.loop.run_single_tick` pass over the
