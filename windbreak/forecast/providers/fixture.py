@@ -39,7 +39,7 @@ if TYPE_CHECKING:
     from windbreak.forecast.cassettes import LlmTransport
     from windbreak.forecast.providers.base import EnsembleMemberLike
     from windbreak.forecast.records import BaselineQuoteSnapshot
-    from windbreak.forecast.sanitize import ResearchQuote
+    from windbreak.forecast.sanitize import Exhibit
 
 #: The billed cost of a network-free fixture vote, in micro-dollars: none.
 #:
@@ -75,7 +75,7 @@ class FixtureVoteProvider:
         market: NormalizedMarket,
         baseline: BaselineQuoteSnapshot,
         vote_index: int,
-        quotes: tuple[ResearchQuote, ...],
+        quotes: tuple[Exhibit, ...],
     ) -> ProviderForecast:
         """Obtain, screen, and parse one ensemble vote into a forecast.
 

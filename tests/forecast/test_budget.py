@@ -128,7 +128,7 @@ def test_budget_default_constants_have_expected_values() -> None:
     `test_budget_headroom.py` pins that derivation term by term; this assertion
     is the plain value check the rest of this module reads against.
     """
-    assert DEFAULT_PER_FORECAST_BUDGET_MICROS == 4_060_000
+    assert DEFAULT_PER_FORECAST_BUDGET_MICROS == 4_660_000
     assert DEFAULT_PER_DAY_BUDGET_MICROS == 20_000_000
     assert DEFAULT_PER_MONTH_BUDGET_MICROS == 30_000_000
     assert DEFAULT_MAX_PAGES == 20

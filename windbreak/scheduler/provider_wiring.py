@@ -74,6 +74,8 @@ from windbreak.config.schema import (
     ReplayCorpusConfig,
 )
 from windbreak.forecast.budget import (
+    CHALLENGE_ATTEMPT_COST_MICROS,
+    CHALLENGE_COST_MICROS,
     FIRST_LOOK_ATTEMPT_COST_MICROS,
     FULL_PIPELINE_RESEARCH_COST_MICROS,
     RESEARCH_ATTEMPT_COST_MICROS,
@@ -82,6 +84,7 @@ from windbreak.forecast.budget import (
     ModelTokenRate,
     ProviderPriceTable,
 )
+from windbreak.forecast.challenge import AiChallenger
 from windbreak.forecast.corpus import (
     CorpusResearchTransport,
     CorpusVoteTransport,
@@ -615,24 +618,79 @@ def build_researcher(config: WindbreakConfig, http: HttpTransport) -> AiResearch
             f"no web search here; use one of {sorted(_RESEARCH_MODEL_BUILDERS)}"
         )
         raise ValueError(msg)
-    policy = replace(
-        retry_policy_from_config(config),
-        max_cost_micros=FULL_PIPELINE_RESEARCH_COST_MICROS,
-    )
     return AiResearcher(
         build_model(
             http,
             model_version=named.model,
             refused_domains=_REFUSED_RESEARCH_DOMAINS,
         ),
-        schedule=RetrySchedule(
-            policy=policy,
-            price_micros=RESEARCH_ATTEMPT_COST_MICROS,
-            monotonic_ms=monotonic_ms,
-            sleep_ms=sleep_ms,
+        schedule=_step_schedule(
+            config,
+            attempt_micros=RESEARCH_ATTEMPT_COST_MICROS,
+            max_micros=FULL_PIPELINE_RESEARCH_COST_MICROS,
         ),
         rate_table=rate_table_from_config(config),
         search_price_micros=config.forecast.research.search_price_micros,
+    )
+
+
+def build_challenger(config: WindbreakConfig, http: HttpTransport) -> AiChallenger:
+    """Build the AI model that argues against the first answer (issue #653).
+
+    It is the research model, asked over the same transport, so it needs no key
+    or setting of its own.
+
+    Args:
+        config: The active configuration naming the model, what it costs, and
+            the retry policy.
+        http: The transport holding that model's provider key.
+
+    Returns:
+        The challenger.
+
+    Raises:
+        ValueError: If ``forecast.research.model`` names a provider that can't be
+            asked live.
+    """
+    named = config.forecast.research.model
+    build_transport = _LLM_ADAPTER_BUILDERS.get(named.provider)
+    if build_transport is None:
+        msg = (
+            f"forecast.research.model names provider {named.provider!r}, which has "
+            f"no live transport; use one of {sorted(_LLM_ADAPTER_BUILDERS)}"
+        )
+        raise ValueError(msg)
+    return AiChallenger(
+        build_transport(http),
+        provider=named.provider,
+        model_version=named.model,
+        schedule=_step_schedule(
+            config,
+            attempt_micros=CHALLENGE_ATTEMPT_COST_MICROS,
+            max_micros=CHALLENGE_COST_MICROS,
+        ),
+        rate_table=rate_table_from_config(config),
+    )
+
+
+def _step_schedule(
+    config: WindbreakConfig, *, attempt_micros: int, max_micros: int
+) -> RetrySchedule:
+    """Build the retry schedule of one step before the votes.
+
+    Args:
+        config: The active configuration, whose retry policy it follows.
+        attempt_micros: What a failed try is booked at (keyword-only).
+        max_micros: The step's own spending limit (keyword-only).
+
+    Returns:
+        The schedule.
+    """
+    return RetrySchedule(
+        policy=replace(retry_policy_from_config(config), max_cost_micros=max_micros),
+        price_micros=attempt_micros,
+        monotonic_ms=monotonic_ms,
+        sleep_ms=sleep_ms,
     )
 
 

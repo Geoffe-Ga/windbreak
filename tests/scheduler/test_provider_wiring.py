@@ -48,6 +48,7 @@ from windbreak.forecast.sandbox import EgressDeniedError
 from windbreak.scheduler.provider_wiring import (
     LiveProviderHttp,
     OfflineResearchTransport,
+    build_challenger,
     build_first_look,
     build_live_llm_transport,
     build_live_research_tools,
@@ -787,11 +788,29 @@ def test_either_vendors_model_can_do_the_research(
     assert result.cost_micros == 20_000 + 5_000 + 2 * 7_000
 
 
-def test_a_research_model_nobody_can_reach_is_refused_by_name() -> None:
+def test_the_research_model_also_argues_the_other_side() -> None:
+    """One more request to the same model, with no key or setting of its own."""
+    http = _AnsweringHttp(research_replies.anthropic_text(research_replies.CASE_REPLY))
+
+    result = build_challenger(_config_researching_with("anthropic"), http).challenge(
+        _market(), quotes=(), asked_at=datetime(2024, 12, 10, 12, tzinfo=UTC)
+    )
+
+    [request] = http.requests
+    assert json.loads(request.body)["model"] == "model-x"
+    assert result.case == research_replies.CASE
+    # 500 tokens in at $1 a million and 200 out at $5.
+    assert result.cost_micros == 500 + 1_000
+
+
+@pytest.mark.parametrize("build", [build_researcher, build_challenger])
+def test_a_research_model_nobody_can_reach_is_refused_by_name(
+    build: Callable[..., object],
+) -> None:
     """A typo stops the run at startup instead of leaving it without evidence."""
 
     with pytest.raises(ValueError, match=r"forecast\.research\.model.*'nobody'"):
-        build_researcher(_config_researching_with("nobody"), _StubHttpTransport())
+        build(_config_researching_with("nobody"), _StubHttpTransport())
 
 
 def _config_reading(*hosts: str) -> WindbreakConfig:

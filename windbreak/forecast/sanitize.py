@@ -42,7 +42,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from html.parser import HTMLParser
-from typing import Final
+from typing import Final, TypeAlias
 
 #: Opening token of an untrusted-data block wrapping a web quote in a prompt.
 DATA_BLOCK_BEGIN: Final = "<<<UNTRUSTED-DATA"
@@ -192,6 +192,27 @@ class ResearchQuote:
 
     url: str
     text: str
+
+
+@dataclass(frozen=True, slots=True)
+class PanelNote:
+    """Something an AI model wrote for the panel to weigh (issue #653).
+
+    Not evidence: nothing in it was checked against a page. It is untrusted all
+    the same, because whoever wrote it had read quotes from the web.
+
+    Attributes:
+        label: What the note is, in our own words.
+        text: What the model wrote, already screened by whoever made the note.
+    """
+
+    label: str
+    text: str
+
+
+#: What a vote is shown beside the question: checked quotes, and what models wrote
+#: about them.
+Exhibit: TypeAlias = ResearchQuote | PanelNote
 
 
 @dataclass(frozen=True, slots=True)
