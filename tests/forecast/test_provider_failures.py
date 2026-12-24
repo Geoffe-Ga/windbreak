@@ -151,11 +151,11 @@ _EXPECTED_ABSTENTION_PROVIDER_UNAVAILABLE = "provider_unavailable"
 _EXPECTED_ABSTENTION_ALL_VOTES_DISCARDED = "all_votes_discarded"
 _EXPECTED_DEFAULT_UNKNOWN_PROVIDER_PRICE_MICROS = 1_000_000
 
-#: `windbreak.forecast.pipeline`'s private `_RESEARCH_COST_MICROS` stub cost for
+#: What three web searches cost at the default price: the cost before any vote of
 #: a full run -- named locally (it is private) mirroring
 #: `tests/forecast/test_budget.py`'s identical convention, so every exact-charge
 #: assertion below reads against the same known figure.
-_FULL_RUN_RESEARCH_COST_MICROS = 3_000_000
+_FULL_RUN_RESEARCH_COST_MICROS = 30_000
 
 
 def test_new_taxonomy_string_and_int_constants_are_pinned() -> None:
@@ -1696,7 +1696,7 @@ def test_tracer_default_happy_path_has_zero_discards_and_the_exact_research_cost
 ) -> None:
     """The plain, no-`provider_factory` fixture-vote happy path -- entirely
     untouched by this issue's fault-injection taxonomy -- still yields zero
-    discard events, an exact `research_cost_micros == 3_000_000` (pinned via
+    discard events, an exact `research_cost_micros == 30_000` (pinned via
     the ceiling-trick pattern too), and two independent runs remain
     byte-equal. This guards the pre-#193 invariant end-to-end and should be
     among the first assertions in this file to turn green once the new

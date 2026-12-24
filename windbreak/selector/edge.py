@@ -17,8 +17,7 @@ The chain used to carry a fifth figure, ``research_cost_adjusted_edge_ppm``:
 the forecast's whole ``research_cost_micros`` amortized over the priced size.
 :func:`windbreak.selector.select` prices its entry probe at a fixed **1.00
 contract**, so at the gate that haircut was the entire per-forecast charge --
-3 000 000 ppm at the shipped
-:data:`~windbreak.forecast.budget.FULL_PIPELINE_RESEARCH_COST_MICROS`. A binary
+3 000 000 ppm at the flat charge of the time. A binary
 contract's gross edge over one contract cannot exceed 1 000 000 ppm, so the net
 edge was at most -2 000 000 ppm for **every** market, at every price, with any
 capital, and ``net_edge_min`` (30 000) was arithmetically unreachable.
@@ -26,9 +25,9 @@ capital, and ``net_edge_min`` (30 000) was arithmetically unreachable.
 That is a category error rather than a calibration one: research cost is
 incurred once per *forecast* and the edge is a per-*contract* return, so no
 value of the charge makes the comparison mean anything at a one-contract probe.
-Governance of research spend moved to the configurable per-UTC-day ceiling
-(:class:`windbreak.forecast.budget.ResearchBudget`), which bounds the quantity
-that actually needs bounding -- total spend -- and leaves this module to judge a
+Governance of research spend moved to the per-UTC-day and per-month limits
+(:class:`windbreak.forecast.budget.ResearchBudget`), which bound the quantity
+that actually needs bounding -- total spend -- and leave this module to judge a
 fill on its own economics. ``ForecastRecord.research_cost_micros`` is still
 recorded, ledgered and reported; it is simply no longer subtracted from a
 per-contract edge.

@@ -81,7 +81,7 @@ _VALID_FORECAST_RECORD_KWARGS: dict[str, object] = {
     "rationale_markdown": "## Rationale\n\nStub rationale for issue #26 RED test.\n",
     "citations": (),
     "source_quality_notes": (),
-    "research_cost_micros": 3_000_000,
+    "research_cost_micros": 30_000,
     "triage_stage": "full",
     "created_at": datetime(2024, 12, 10, 12, 0, tzinfo=UTC),
     "forecast_horizon_hours": 48,

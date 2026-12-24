@@ -53,6 +53,8 @@ class NoForecastReason(Enum):
     AI_DECLINED = "ai_declined"
     #: The day's AI spending ceiling was already reached.
     SPENDING_LIMIT = "spending_limit"
+    #: The month's AI spending limit has no room left for another answer.
+    MONTHLY_SPENDING_LIMIT = "monthly_spending_limit"
     #: Nobody was offering the market, so there was no price to compare with.
     NO_MARKET_PRICE = "no_market_price"
 
@@ -62,7 +64,10 @@ _REASON_WORDS: Final[dict[NoForecastReason, str]] = {
     NoForecastReason.AI_UNAVAILABLE: "AI unavailable",
     NoForecastReason.AI_NO_ANSWER: "the AI gave no usable answer",
     NoForecastReason.AI_DECLINED: "the AI declined to answer",
-    NoForecastReason.SPENDING_LIMIT: "the AI spending limit is reached",
+    NoForecastReason.SPENDING_LIMIT: "today's AI spending limit is reached",
+    NoForecastReason.MONTHLY_SPENDING_LIMIT: (
+        "this month's AI spending limit is reached"
+    ),
     NoForecastReason.NO_MARKET_PRICE: "the market has no price right now",
 }
 

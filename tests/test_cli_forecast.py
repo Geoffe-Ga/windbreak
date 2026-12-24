@@ -297,6 +297,32 @@ def test_a_refused_ai_call_is_not_a_forecast(
     assert _rows(tmp_path, "ForecastCreated") == []
 
 
+def test_a_full_month_stops_the_ai_and_the_note_says_so(
+    wire: _Wire,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The second run is a new process, and still knows what the first one spent."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", _ANTHROPIC_CANARY)
+    config = tmp_path / "windbreak.yaml"
+    config.write_text(
+        "forecast:\n  budget: {per_month_micros: 1020999}\n", encoding="utf-8"
+    )
+
+    assert _run(tmp_path, "--config", str(config)) == 0
+    first = capsys.readouterr()
+    assert _run(tmp_path, "--config", str(config)) == 0
+
+    assert "AI 62%" in first.out
+    assert "AI spending this month: 21000 of 1020999 micros" in first.err
+    assert capsys.readouterr().out == (
+        "Will the Fed cut rates in March? No forecast: this month's AI spending "
+        "limit is reached.\n"
+    )
+    assert len(wire.ai_requests) == 1
+
+
 def test_a_second_run_adds_a_second_line(wire: _Wire, tmp_path: Path) -> None:
     """The notebook is a record, so an earlier line is never overwritten."""
     assert wire.ai_requests == []

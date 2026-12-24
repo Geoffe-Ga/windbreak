@@ -132,7 +132,7 @@ _STAGE0_COST_MICROS = 60_000
 #: The research cost a full `run_pipeline` run charges with this package's
 #: fixture provider (whose own `cost_micros` is zero), in micros -- the same
 #: figure `tests/forecast/test_budget.py` pins as the per-forecast boundary.
-_FULL_RUN_RESEARCH_COST_MICROS = 3_000_000
+_FULL_RUN_RESEARCH_COST_MICROS = 30_000
 
 #: What one PROCEED-path triaged run truly costs: the full pipeline plus the
 #: Stage-0 prior folded into it. Greater than either stage alone, which is why
@@ -211,23 +211,21 @@ class _RequestRecordingTransport:
 def test_triage_threshold_and_budget_constants_have_expected_values() -> None:
     """Pin the SPEC S8.4 Stage-0 threshold and per-forecast budget constants.
 
-    The budget is `6_060_000`, not the `3_000_000` full-run research *cost*:
-    the two were once equal, which left this module's Stage-0 charge no room at
-    all under the ceiling (issue #394).
+    `test_budget_headroom.py` pins what the budget is made of; it leaves room for
+    this module's Stage-0 charge (issue #394).
     """
     assert TRIAGE_THRESHOLD_PPM == 50_000
-    assert PER_FORECAST_BUDGET_MICROS == 6_060_000
+    assert PER_FORECAST_BUDGET_MICROS == 3_090_000
 
 
 def test_a_triaged_run_fits_under_the_shipped_per_forecast_default() -> None:
     """A real PROCEED-path triaged run is affordable at the shipped default.
 
     The relationship issue #394 settled, asserted from the triage side. The two
-    constants were once both `3_000_000`, so this very total (`3_060_000`)
-    exceeded the default ceiling and a *correct* triaged run failed closed
-    before producing anything. Stated as an assertion rather than a comment
-    because the comment that used to state it went stale the moment either
-    constant moved.
+    constants were once equal, so this very total exceeded the default ceiling and a
+    *correct* triaged run failed closed before producing anything. Stated as an
+    assertion rather than a comment because the comment that used to state it went stale
+    the moment either constant moved.
     """
     assert _TRIAGED_RUN_TOTAL_COST_MICROS < PER_FORECAST_BUDGET_MICROS
 
@@ -246,7 +244,6 @@ def test_stage0_prior_parses_integer_response_into_prior(
     prior = run_stage0_prior(market, baseline, transport=transport)
 
     assert prior == TriagePrior(prior_ppm=520_000, cost_micros=60_000)
-    assert 0 < prior.cost_micros <= _FULL_RUN_RESEARCH_COST_MICROS // 50
     assert transport.call_count == 1
 
 
@@ -726,7 +723,7 @@ def test_proceed_path_runs_full_pipeline_and_accumulates_both_costs(
 
     assert record.triage_stage == "full"
     assert record.eligible_for_live is True
-    assert record.research_cost_micros == 3_000_000 + 60_000
+    assert record.research_cost_micros == 30_000 + 60_000
     assert len(record.model_votes) == 3
 
     proceed_events = ledger.events_by_type(TRIAGE_PROCEED_EVENT)
@@ -737,8 +734,8 @@ def test_proceed_path_runs_full_pipeline_and_accumulates_both_costs(
     assert payload["operator_flagged"] is False
     assert payload["refresh_triggered"] is False
     assert payload["triage_cost_micros"] == 60_000
-    assert payload["full_cost_micros"] == 3_000_000
-    assert payload["total_research_cost_micros"] == 3_060_000
+    assert payload["full_cost_micros"] == 30_000
+    assert payload["total_research_cost_micros"] == 90_000
     assert json.dumps(payload)
     assert all(isinstance(v, int | str | bool) for v in payload.values())
 
@@ -1113,17 +1110,15 @@ def test_proceed_path_folded_total_breaches_the_per_forecast_ceiling(
 ) -> None:
     """Stage-0's cost is not exempt from the per-forecast ceiling.
 
-    A ceiling equal to the full run's cost is one the pipeline alone fits under
-    exactly (`test_per_forecast_exact_budget_succeeds_with_zero_breach_events`
-    in `test_budget.py` pins that boundary). Reached through triage, the same
-    run also owes the Stage-0 prior, so the *folded* total breaches -- and the
+    Each stage alone fits under a ceiling one micro short of both together, so
+    only the *folded* total can breach it -- and the
     raised error and its ledgered event both name the total, not either stage.
     Charging each stage independently would let this run pass both checks and
     still spend more than one forecast is allowed.
     """
     budget_ledger = InMemoryBudgetLedger()
     budget = ResearchBudget(
-        per_forecast_micros=_FULL_RUN_RESEARCH_COST_MICROS, ledger=budget_ledger
+        per_forecast_micros=_TRIAGED_RUN_TOTAL_COST_MICROS - 1, ledger=budget_ledger
     )
 
     with pytest.raises(PerForecastBudgetExceededError) as exc_info:
@@ -1139,7 +1134,7 @@ def test_proceed_path_folded_total_breaches_the_per_forecast_ceiling(
         )
 
     assert exc_info.value.cost_micros == _TRIAGED_RUN_TOTAL_COST_MICROS
-    assert exc_info.value.budget_micros == _FULL_RUN_RESEARCH_COST_MICROS
+    assert exc_info.value.budget_micros == _TRIAGED_RUN_TOTAL_COST_MICROS - 1
     breach_events = budget_ledger.events_by_type(BUDGET_FORECAST_EXCEEDED_EVENT)
     assert len(breach_events) == 1
     assert breach_events[0].payload["cost_micros"] == _TRIAGED_RUN_TOTAL_COST_MICROS

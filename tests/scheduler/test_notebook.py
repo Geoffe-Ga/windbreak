@@ -42,6 +42,8 @@ if TYPE_CHECKING:
 
 _NOW = datetime(2026, 12, 23, 15, 0, tzinfo=UTC)
 _COST_MICROS = 12_345
+#: The most one answer may cost, above what the doubled AI charges.
+_MAY_COST_MICROS = 20_000
 
 
 def _market(title: str) -> NormalizedMarket:
@@ -178,6 +180,8 @@ def _deps(
     ask_pips: int | None = 5_500,
     per_day_micros: int = 1_000_000,
     per_forecast_micros: int = 1_000_000,
+    per_month_micros: int = 30_000_000,
+    now: datetime = _NOW,
     title: str = "Will the Fed cut rates in March?",
 ) -> NotebookDeps:
     """Wire one run over the doubles.
@@ -188,6 +192,8 @@ def _deps(
         ask_pips: The best YES offer.
         per_day_micros: The daily AI ceiling.
         per_forecast_micros: The per-forecast AI ceiling.
+        per_month_micros: The calendar month's AI limit.
+        now: The time the run happens at.
         title: The market's question.
 
     Returns:
@@ -195,7 +201,9 @@ def _deps(
     """
     base = WindbreakConfig()
     budget = ForecastBudget(
-        per_forecast_micros=per_forecast_micros, per_day_micros=per_day_micros
+        per_forecast_micros=per_forecast_micros,
+        per_day_micros=per_day_micros,
+        per_month_micros=per_month_micros,
     )
     config = dataclasses.replace(
         base, forecast=dataclasses.replace(base.forecast, budget=budget)
@@ -205,7 +213,8 @@ def _deps(
         store=store,
         budget=build_research_budget(store, config),
         provider=ai,
-        clock=lambda: _NOW,
+        clock=lambda: now,
+        answer_may_cost_micros=_MAY_COST_MICROS,
     )
 
 
@@ -302,6 +311,48 @@ def test_the_day_adds_up_across_runs(store: SqliteLedgerStore) -> None:
 
     assert second.outcome is NoForecastReason.SPENDING_LIMIT
     assert ai.calls == 1
+
+
+def test_the_month_adds_up_across_days_and_runs(store: SqliteLedgerStore) -> None:
+    """A new day doesn't reopen a month whose limit is reached, a new month does."""
+    ai = _Ai()
+    limit = _MAY_COST_MICROS + _COST_MICROS
+
+    def run(now: datetime) -> object:
+        deps = _deps(store, ai, per_month_micros=limit, now=now)
+        return forecast_market(deps, "KXFED-27MAR").outcome
+
+    outcomes = [run(datetime(2026, 12, day, 15, 0, tzinfo=UTC)) for day in (1, 2, 31)]
+    next_month = run(datetime(2027, 1, 1, 0, 0, tzinfo=UTC))
+
+    assert [isinstance(outcome, AiForecast) for outcome in outcomes[:2]] == [True] * 2
+    assert outcomes[2] is NoForecastReason.MONTHLY_SPENDING_LIMIT
+    assert isinstance(next_month, AiForecast)
+    assert ai.calls == 3
+    assert _rows(store, "ResearchBudgetHalted") == [
+        {
+            "market_ticker": "",
+            "halt_kind": "per_month",
+            "utc_day": "2026-12-31",
+            "spent_micros": 2 * _COST_MICROS,
+            "budget_micros": limit,
+        }
+    ]
+    assert _rows(store, "ForecastNotMade")[0]["reason"] == "monthly_spending_limit"
+
+
+def test_no_answer_is_bought_that_could_break_the_month(
+    store: SqliteLedgerStore,
+) -> None:
+    """One micro short of an answer's worst case is already too little."""
+    ai = _Ai()
+
+    entry = forecast_market(
+        _deps(store, ai, per_month_micros=_MAY_COST_MICROS - 1), "KXFED-27MAR"
+    )
+
+    assert entry.outcome is NoForecastReason.MONTHLY_SPENDING_LIMIT
+    assert ai.calls == 0
 
 
 def test_an_answer_that_cost_too_much_is_kept(store: SqliteLedgerStore) -> None:

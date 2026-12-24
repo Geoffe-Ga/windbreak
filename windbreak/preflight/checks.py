@@ -501,18 +501,23 @@ def check_credentials_llm_budgets_configured(
         config: The loaded configuration whose forecast budget is inspected.
 
     Returns:
-        PASS iff both ``per_forecast_micros`` and ``per_day_micros`` are
-        strictly positive, else FAIL.
+        PASS iff ``per_forecast_micros``, ``per_day_micros`` and
+        ``per_month_micros`` are all strictly positive, else FAIL.
     """
     budget = config.forecast.budget
-    if budget.per_forecast_micros > 0 and budget.per_day_micros > 0:
+    limits = (
+        budget.per_forecast_micros,
+        budget.per_day_micros,
+        budget.per_month_micros,
+    )
+    if min(limits) > 0:
         return _result(
             _BUDGETS_META,
             CheckStatus.PASS,
-            "per-forecast and per-day LLM budgets are positive",
+            "per-forecast, per-day and per-month LLM budgets are positive",
         )
     return _result(
         _BUDGETS_META,
         CheckStatus.FAIL,
-        "per-forecast and per-day LLM budgets must both be positive",
+        "per-forecast, per-day and per-month LLM budgets must all be positive",
     )

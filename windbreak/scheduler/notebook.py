@@ -31,6 +31,7 @@ from windbreak.connector.resilience import ConnectorHaltError, MaintenanceHaltEr
 from windbreak.connector.validation import SchemaAnomalyHaltError
 from windbreak.forecast.budget import (
     DailyBudgetExhaustedError,
+    MonthlyBudgetExhaustedError,
     PerForecastBudgetExceededError,
 )
 from windbreak.forecast.pipeline import normalize_question
@@ -154,6 +155,8 @@ class NotebookDeps:
         provider: The one AI model to ask, already priced and retried, or None
             when no key for one is set.
         clock: Returns the current time, with a UTC offset.
+        answer_may_cost_micros: The most one answer may cost, in micros. The
+            month's limit is kept by not asking once less than this is left.
     """
 
     market_data: MarketReader
@@ -161,6 +164,7 @@ class NotebookDeps:
     budget: ResearchBudget
     provider: ForecastProvider | None
     clock: Callable[[], datetime]
+    answer_may_cost_micros: int
 
 
 class _NoForecastError(Exception):
@@ -318,7 +322,11 @@ def _forecast(deps: NotebookDeps, market: NormalizedMarket) -> AiForecast:
     baseline = _price_now(deps, market)
     asked_at = deps.clock()
     try:
-        deps.budget.ensure_day_open(at=asked_at)
+        deps.budget.ensure_day_open(
+            at=asked_at, may_cost_micros=deps.answer_may_cost_micros
+        )
+    except MonthlyBudgetExhaustedError as error:
+        raise _NoForecastError(NoForecastReason.MONTHLY_SPENDING_LIMIT) from error
     except DailyBudgetExhaustedError as error:
         raise _NoForecastError(NoForecastReason.SPENDING_LIMIT) from error
     answer = _ask(deps, deps.provider, market, baseline, asked_at)

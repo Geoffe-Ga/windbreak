@@ -1,10 +1,10 @@
-"""SPEC S8.4/S16 research budget enforcement and cost reporting.
+"""SPEC S1.3/S8.4/S16 AI spending limits and cost reporting.
 
-The forecast engine spends real money on research; SPEC S16 caps that spend on
-two axes -- a per-forecast micros ceiling and a per-UTC-day micros ceiling --
-and bounds how many web pages a single forecast may fetch. :class:`ResearchBudget`
-enforces all three fail-closed: :meth:`ResearchBudget.ensure_day_open` halts a
-run *before any research* once the day bucket is exhausted, and
+The forecast engine spends real money; it is capped per forecast, per UTC day and
+per UTC calendar month, and a single forecast may fetch only so many web pages.
+:class:`ResearchBudget` enforces all four fail-closed:
+:meth:`ResearchBudget.ensure_day_open` halts a run *before any research* once the
+month or the day is exhausted, and
 :meth:`ResearchBudget.charge_forecast` records a forecast's spend into the day
 bucket *first* (so a breached forecast still counts against the day) before
 raising on a per-forecast overrun. A forecast that spends in stages (SPEC
@@ -14,6 +14,11 @@ checked against their *total* -- a ceiling applied per stage instead could
 never trip on the only figure that matters. :func:`report_research_costs`
 summarizes accumulated spend into per-resolved-forecast and
 per-profitable-trade unit costs.
+
+WHAT A COST IS (issue #657). A model call costs its reported token counts at the
+vendor's published rates (:class:`ModelRateTable`), and a web search costs its
+published price each. Nothing books a flat figure, so a run that called nothing
+paid for costs nothing.
 
 This module is the single definition site for the per-forecast ceiling *and*
 for every term it is derived from (issue #394): ``pipeline`` and ``triage``
@@ -64,23 +69,26 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
     from datetime import datetime
 
-#: The fixed research charge one full-pipeline run incurs, in micros. The
-#: definition site for :data:`windbreak.forecast.pipeline._RESEARCH_COST_MICROS`,
-#: which imports it from here (SPEC S16).
-FULL_PIPELINE_RESEARCH_COST_MICROS: Final = 3_000_000
+#: What one web search costs unless the operator configures the price of the
+#: service they use, in micros. One cent is the upper end of what search services
+#: publish, so an operator who sets nothing overstates the bill.
+DEFAULT_SEARCH_PRICE_MICROS: Final = 10_000
 
-#: Divisor turning the full-pipeline research charge into the Stage-0 prior's
-#: cost: SPEC S8.4 caps the cheap prior at ~2% (1/50) of the full pipeline it
-#: exists to avoid paying for. Deliberately a fraction of the *pipeline charge*
-#: and not of the per-forecast ceiling -- the latter would be self-referential,
-#: since the ceiling is itself derived from this cost (issue #394).
-STAGE0_COST_DIVISOR: Final = 50
+#: How many searches one full-pipeline forecast makes: one per subquestion.
+#: Restated rather than imported from :mod:`windbreak.forecast.pipeline`, which
+#: imports this module; pinned mirror-equal by test.
+SEARCHES_PER_FORECAST: Final = 3
 
-#: The Stage-0 triage prior's cost, in micros. The definition site for
-#: ``windbreak.forecast.triage``'s Stage-0 charge, which imports it from here.
-STAGE0_PRIOR_COST_MICROS: Final = (
-    FULL_PIPELINE_RESEARCH_COST_MICROS // STAGE0_COST_DIVISOR
+#: What one full-pipeline forecast's searches cost at the default price, in
+#: micros. Its votes are charged on top, at what they really cost.
+FULL_PIPELINE_RESEARCH_COST_MICROS: Final = (
+    SEARCHES_PER_FORECAST * DEFAULT_SEARCH_PRICE_MICROS
 )
+
+#: The Stage-0 triage prior's cost, in micros: SPEC S8.4's ~2% of the pipeline it
+#: exists to avoid paying for. An estimate, unlike every other cost here, and one
+#: nothing pays: no command runs triage yet, and S1-08 replaces it.
+STAGE0_PRIOR_COST_MICROS: Final = 60_000
 
 #: How many members the default vote ensemble runs. Restated rather than
 #: imported from :data:`windbreak.forecast.providers.DEFAULT_VOTE_ENSEMBLE`,
@@ -100,15 +108,13 @@ DEFAULT_PER_MEMBER_VOTE_CEILING_MICROS: Final = 1_000_000
 #: ``budget.per_forecast_micros``).
 #:
 #: Derived, never invented: it is exactly what the most expensive *correct*
-#: triaged PROCEED-path forecast can spend -- the Stage-0 prior, plus the full
-#: pipeline's research charge, plus every ensemble member spending its entire
-#: retry allowance. The intended headroom above that worst case is **zero**,
-#: and that is a deliberate choice in both directions (issue #394):
+#: triaged PROCEED-path forecast can spend -- the Stage-0 prior, plus its web
+#: searches, plus every ensemble member spending its entire retry allowance. The
+#: intended headroom above that worst case is **zero**, and that is a deliberate
+#: choice in both directions (issue #394):
 #:
-#: * Anything *lower* breaches on a healthy run. The old value equalled
-#:   :data:`FULL_PIPELINE_RESEARCH_COST_MICROS` exactly, so research alone
-#:   consumed the whole ceiling and a triaged run failed closed before it could
-#:   produce a forecast at all.
+#: * Anything *lower* breaches on a healthy run, which then fails closed before
+#:   it can produce a forecast at all.
 #: * Anything *higher* is slack the guard cannot see into. A ceiling set
 #:   comfortably above any reachable cost still exists, still gets ledgered,
 #:   and can never fire -- the unfalsifiable-guard defect this codebase has
@@ -125,6 +131,10 @@ DEFAULT_PER_FORECAST_BUDGET_MICROS: Final = (
 #: The per-UTC-day research budget, in micros (SPEC S16 ``budget.per_day_micros``).
 DEFAULT_PER_DAY_BUDGET_MICROS = 20_000_000
 
+#: The AI bill's limit for one UTC calendar month, in micros (SPEC S1.3, S16
+#: ``budget.per_month_micros``): $30, the owner's decision of 2026-12-23.
+DEFAULT_PER_MONTH_BUDGET_MICROS: Final = 30_000_000
+
 #: The maximum web pages a single forecast may fetch (SPEC S16 ``budget.max_pages``).
 DEFAULT_MAX_PAGES = 20
 
@@ -133,6 +143,9 @@ BUDGET_FORECAST_EXCEEDED_EVENT = "BUDGET_FORECAST_EXCEEDED"
 
 #: Event type recorded when a UTC day's cumulative budget is exhausted.
 BUDGET_DAY_EXHAUSTED_EVENT = "BUDGET_DAY_EXHAUSTED"
+
+#: Event type recorded when a UTC month has no room left for another forecast.
+BUDGET_MONTH_EXHAUSTED_EVENT = "BUDGET_MONTH_EXHAUSTED"
 
 #: Event type recorded on every *successful* research charge (issue #442).
 #:
@@ -495,6 +508,19 @@ def _utc_day_key(at: datetime) -> str:
     return at.astimezone(UTC).date().isoformat()
 
 
+def _utc_month_key(at: datetime) -> str:
+    """Return the ``YYYY-MM`` UTC-month key for an instant.
+
+    Args:
+        at: The instant to bucket, which must be timezone-aware.
+
+    Returns:
+        The leading ``YYYY-MM`` of the instant's day key, so a day can never be
+        counted in a month other than its own.
+    """
+    return _utc_day_key(at).rsplit("-", maxsplit=1)[0]
+
+
 @dataclass(frozen=True, slots=True)
 class BudgetEvent:
     """One recorded budget decision (mirrors ``TriageEvent``).
@@ -599,19 +625,46 @@ class DailyBudgetExhaustedError(Exception):
         )
 
 
+class MonthlyBudgetExhaustedError(Exception):
+    """Raised when a UTC month has no room left for another forecast.
+
+    Attributes:
+        spent_micros: The month's cumulative spend at the halt, in micros.
+        budget_micros: The per-month limit, in micros.
+        utc_month: The month, as a ``YYYY-MM`` string.
+    """
+
+    def __init__(self, spent_micros: int, budget_micros: int, utc_month: str) -> None:
+        """Initialize with the month's spend, its limit, and the month key.
+
+        Args:
+            spent_micros: The month's cumulative spend at the halt, in micros.
+            budget_micros: The per-month limit, in micros.
+            utc_month: The month, as a ``YYYY-MM`` string.
+        """
+        self.spent_micros = spent_micros
+        self.budget_micros = budget_micros
+        self.utc_month = utc_month
+        super().__init__(
+            f"UTC month {utc_month} has no room for another forecast: spent "
+            f"{spent_micros} micros of {budget_micros} micros"
+        )
+
+
 class ResearchBudget:
-    """A per-forecast, per-day, and per-page research spending guard (SPEC S16)."""
+    """A per-forecast, per-day, per-month and per-page spending guard (SPEC S16)."""
 
     def __init__(
         self,
         *,
         per_forecast_micros: int = DEFAULT_PER_FORECAST_BUDGET_MICROS,
         per_day_micros: int = DEFAULT_PER_DAY_BUDGET_MICROS,
+        per_month_micros: int = DEFAULT_PER_MONTH_BUDGET_MICROS,
         max_pages: int = DEFAULT_MAX_PAGES,
         ledger: BudgetLedgerWriter,
         opening_spend_by_day: Mapping[str, int] | None = None,
     ) -> None:
-        """Initialize the budget with its three ceilings and its day counter.
+        """Initialize the budget with its four ceilings and its day counter.
 
         ``opening_spend_by_day`` is what makes the per-UTC-day ceiling a per-day
         ceiling rather than a per-*process* one (issue #442). A composition root
@@ -621,11 +674,13 @@ class ResearchBudget:
         passes the day's real spend here, so a restarted process resumes the
         day where the last one left it. Defaulting to ``None`` (an empty
         counter) keeps every existing caller and every unit test unchanged, and
-        is correct for a budget with no durable store behind it.
+        is correct for a budget with no durable store behind it. The month's
+        spend is the sum of its days, so the same mapping carries both.
 
         Args:
             per_forecast_micros: The per-forecast spend ceiling, in micros.
             per_day_micros: The per-UTC-day spend ceiling, in micros.
+            per_month_micros: The per-UTC-calendar-month spend limit, in micros.
             max_pages: The per-forecast web-page fetch ceiling.
             ledger: The budget-event ledger writer (keyword-only).
             opening_spend_by_day: The day counter to open with, keyed by ISO
@@ -633,14 +688,16 @@ class ResearchBudget:
                 aliased, so the caller's mapping is never mutated by a charge.
 
         Raises:
-            ValueError: If any of the three ceilings, or any opening day total,
+            ValueError: If any of the four ceilings, or any opening day total,
                 is negative.
         """
         _require_non_negative(per_forecast_micros, "per_forecast_micros")
         _require_non_negative(per_day_micros, "per_day_micros")
+        _require_non_negative(per_month_micros, "per_month_micros")
         _require_non_negative(max_pages, "max_pages")
         self._per_forecast_micros = per_forecast_micros
         self._per_day_micros = per_day_micros
+        self._per_month_micros = per_month_micros
         self._max_pages = max_pages
         self._ledger = ledger
         opening = dict(opening_spend_by_day or {})
@@ -654,22 +711,54 @@ class ResearchBudget:
         """Return the per-forecast web-page fetch ceiling."""
         return self._max_pages
 
-    def ensure_day_open(self, *, at: datetime) -> None:
-        """Halt before any research if the day's budget is already exhausted.
+    def month_spent_micros(self, *, at: datetime) -> int:
+        """Return what ``at``'s UTC calendar month has cost so far.
+
+        Args:
+            at: Any instant in the month (keyword-only).
+
+        Returns:
+            The month's cumulative spend, in micros.
+        """
+        month = _utc_month_key(at)
+        return sum(
+            spent
+            for day, spent in self._spend_by_day.items()
+            if day.startswith(f"{month}-")
+        )
+
+    def ensure_day_open(
+        self, *, at: datetime, may_cost_micros: int | None = None
+    ) -> None:
+        """Halt before any research if the month's or day's budget is exhausted.
 
         Called first on every budgeted run, before any tool or transport is
-        touched. The day bucket is keyed by ``at``'s UTC calendar date, so the
-        counter resets (not decays) at each UTC midnight.
+        touched. Buckets are keyed by ``at``'s UTC calendar date, so the day's
+        counter resets (not decays) at each UTC midnight and the month's on the
+        first.
+
+        The two limits stop differently. The day's halts a run once it has been
+        reached, so the run that reaches it may go over. The month's is the
+        owner's bill, so it halts a run that *could* go over: the month is shut
+        once what is left is less than this run may cost.
 
         Args:
             at: The run's creation instant, bucketing it to a UTC day
                 (keyword-only).
+            may_cost_micros: The most this run may cost, in micros, or ``None``
+                for the per-forecast ceiling (keyword-only).
 
         Raises:
+            MonthlyBudgetExhaustedError: If ``at``'s UTC month has reached its
+                limit or has less than this run's worst case left. A
+                ``BUDGET_MONTH_EXHAUSTED`` event is ledgered before the raise.
             DailyBudgetExhaustedError: If cumulative spend for ``at``'s UTC day
                 is at or above the per-day ceiling. A ``BUDGET_DAY_EXHAUSTED``
                 event is ledgered before the raise.
         """
+        if may_cost_micros is None:
+            may_cost_micros = self._per_forecast_micros
+        self._ensure_month_open(at, may_cost_micros)
         day = _utc_day_key(at)
         spent = self._spend_by_day.get(day, 0)
         if spent >= self._per_day_micros:
@@ -682,6 +771,33 @@ class ResearchBudget:
                 BudgetEvent(BUDGET_DAY_EXHAUSTED_EVENT, payload, iso_z(at))
             )
             raise DailyBudgetExhaustedError(spent, self._per_day_micros, day)
+
+    def _ensure_month_open(self, at: datetime, may_cost_micros: int) -> None:
+        """Halt if the month can't afford one more run.
+
+        Args:
+            at: The run's creation instant.
+            may_cost_micros: The most this run may cost, in micros.
+
+        Raises:
+            MonthlyBudgetExhaustedError: If the month has reached its limit, or
+                has less than ``may_cost_micros`` left.
+        """
+        spent = self.month_spent_micros(at=at)
+        left = self._per_month_micros - spent
+        if left > 0 and may_cost_micros <= left:
+            return
+        payload: dict[str, object] = {
+            "utc_day": _utc_day_key(at),
+            "spent_micros": spent,
+            "budget_micros": self._per_month_micros,
+        }
+        self._ledger.record(
+            BudgetEvent(BUDGET_MONTH_EXHAUSTED_EVENT, payload, iso_z(at))
+        )
+        raise MonthlyBudgetExhaustedError(
+            spent, self._per_month_micros, _utc_month_key(at)
+        )
 
     def charge_forecast(
         self, cost_micros: int, *, market_ticker: str, at: datetime
@@ -783,6 +899,7 @@ class ResearchBudget:
         remainder = ResearchBudget(
             per_forecast_micros=self._per_forecast_micros,
             per_day_micros=self._per_day_micros,
+            per_month_micros=self._per_month_micros,
             max_pages=self._max_pages,
             ledger=self._ledger,
         )

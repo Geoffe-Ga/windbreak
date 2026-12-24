@@ -150,10 +150,10 @@ _TOTAL_DEADLINE_MS = 30_000
 _BACKOFF_BASE_MS = 1_000
 _PERMISSIVE_MAX_COST_MICROS = 100_000_000
 
-#: `windbreak.forecast.pipeline`'s private `_RESEARCH_COST_MICROS` stub cost for
+#: What three web searches cost at the default price: the cost before any vote of
 #: a full run -- named locally (it is private), mirroring the convention in
 #: `tests/forecast/test_live_vote_cost_booking.py`.
-_FULL_RUN_RESEARCH_COST_MICROS = 3_000_000
+_FULL_RUN_RESEARCH_COST_MICROS = 30_000
 
 
 class _CannedHttpTransport:
@@ -920,7 +920,10 @@ def test_the_metered_day_bucket_survives_a_local_midnight(
     del local_timezone_utc_minus_5
     ledger = InMemoryBudgetLedger()
     budget = ResearchBudget(
-        per_forecast_micros=100_000_000, per_day_micros=100_000_000, ledger=ledger
+        per_forecast_micros=100_000_000,
+        per_day_micros=100_000_000,
+        per_month_micros=100_000_000,
+        ledger=ledger,
     )
 
     run_pipeline(

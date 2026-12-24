@@ -90,7 +90,7 @@ def test_bounded_web_research_stamps_the_extracted_publication_date(
     )
     subquestions = decompose_subquestions(market)
 
-    citations = bounded_web_research(subquestions, tools=tools)
+    citations = bounded_web_research(subquestions, tools=tools).citations
 
     assert citations
     assert all(
@@ -113,7 +113,7 @@ def test_bounded_web_research_dateless_page_yields_none_publication_date(
     )
     subquestions = decompose_subquestions(market)
 
-    citations = bounded_web_research(subquestions, tools=tools)
+    citations = bounded_web_research(subquestions, tools=tools).citations
 
     assert citations
     assert all(citation.publication_date is None for citation in citations)
@@ -136,7 +136,7 @@ def test_bounded_web_research_extracts_from_raw_content_before_sanitizing(
     )
     subquestions = decompose_subquestions(market)
 
-    citations = bounded_web_research(subquestions, tools=tools)
+    citations = bounded_web_research(subquestions, tools=tools).citations
 
     assert citations
     assert all(citation.publication_date is not None for citation in citations)
@@ -155,7 +155,7 @@ def test_bounded_web_research_citation_source_type_still_research_note(
     )
     subquestions = decompose_subquestions(market)
 
-    citations = bounded_web_research(subquestions, tools=tools)
+    citations = bounded_web_research(subquestions, tools=tools).citations
 
     assert citations
     assert all(citation.source_type == "research_note" for citation in citations)

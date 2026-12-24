@@ -1,11 +1,12 @@
 """The AI spending guard, built from configuration and the ledger.
 
-Every process that asks an AI model for a forecast shares one daily ceiling, so
+Every process that asks an AI model for a forecast shares one bill, so
 they share this one way of building it: the PAPER loop
 (:mod:`windbreak.scheduler.loop`), which rebuilds it at the head of every tick,
 and the forecast notebook (:mod:`windbreak.scheduler.notebook`), which builds it
-once per run. The day's spend and an operator's changed ceiling both come off
-the ledger, which is what lets separate processes add up to one day.
+once per run. What has been spent and an operator's changed ceiling both come
+off the ledger, which is what lets separate processes add up to one day and one
+month, and what carries both across a restart.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from typing import TYPE_CHECKING, Final, cast
 from windbreak.forecast.budget import (
     BUDGET_DAY_EXHAUSTED_EVENT,
     BUDGET_FORECAST_EXCEEDED_EVENT,
+    BUDGET_MONTH_EXHAUSTED_EVENT,
     BUDGET_SPEND_RECORDED_EVENT,
     ResearchBudget,
 )
@@ -47,8 +49,17 @@ _UNREADABLE_LEDGER_CEILING_MICROS: Final = 0
 #: ``halt_kind`` stamped on a halt caused by the UTC day's budget running out.
 _HALT_KIND_PER_DAY = "per_day"
 
+#: ``halt_kind`` stamped on a halt caused by the UTC month having no room left.
+_HALT_KIND_PER_MONTH = "per_month"
+
 #: ``halt_kind`` stamped on a halt caused by one forecast breaching its ceiling.
 _HALT_KIND_PER_FORECAST = "per_forecast"
+
+#: The halts that belong to a stretch of time rather than to one market.
+_CALENDAR_HALT_KINDS: Final = {
+    BUDGET_DAY_EXHAUSTED_EVENT: _HALT_KIND_PER_DAY,
+    BUDGET_MONTH_EXHAUSTED_EVENT: _HALT_KIND_PER_MONTH,
+}
 
 
 class SqliteBudgetLedgerWriter:
@@ -62,7 +73,7 @@ class SqliteBudgetLedgerWriter:
     The budget engine's own :class:`~windbreak.forecast.budget.BudgetEvent` is a
     different shape from a ledger :class:`~windbreak.ledger.events.Event`, so
     this writer is the translation seam between them. Translation is *total*:
-    each of the two breach kinds maps onto a typed ``ResearchBudgetHalted`` row,
+    each of the three breach kinds maps onto a typed ``ResearchBudgetHalted`` row,
     every successful charge maps onto a typed ``ResearchSpendRecorded`` row, and
     any other kind raises rather than silently dropping an audit row.
 
@@ -86,9 +97,10 @@ class SqliteBudgetLedgerWriter:
 
         Payload keys are read by subscript, never ``.get`` with a default, so a
         payload-shape drift surfaces as a loud ``KeyError`` rather than a
-        silently zeroed audit row. Note the three kinds name the spent amount
-        differently: the per-day breach payload carries ``spent_micros`` (the
-        day's cumulative spend) while the per-forecast breach and the successful
+        silently zeroed audit row. Note the kinds name the spent amount
+        differently: the per-day and per-month breach payloads carry
+        ``spent_micros`` (that stretch's cumulative spend) while the
+        per-forecast breach and the successful
         charge both carry ``cost_micros`` (that forecast's, or that charge's,
         own cost).
 
@@ -96,7 +108,7 @@ class SqliteBudgetLedgerWriter:
             event: The budget event to persist.
 
         Raises:
-            ValueError: If ``event`` is none of the three known kinds.
+            ValueError: If ``event`` is none of the four known kinds.
         """
         payload = event.payload
         if event.event_type == BUDGET_SPEND_RECORDED_EVENT:
@@ -109,12 +121,12 @@ class SqliteBudgetLedgerWriter:
                 )
             )
             return
-        if event.event_type == BUDGET_DAY_EXHAUSTED_EVENT:
+        if event.event_type in _CALENDAR_HALT_KINDS:
             self._store.append(
                 ResearchBudgetHalted(
                     component=_COMPONENT,
                     market_ticker="",
-                    halt_kind=_HALT_KIND_PER_DAY,
+                    halt_kind=_CALENDAR_HALT_KINDS[event.event_type],
                     utc_day=cast("str", payload["utc_day"]),
                     spent_micros=cast("int", payload["spent_micros"]),
                     budget_micros=cast("int", payload["budget_micros"]),
@@ -188,18 +200,18 @@ def build_research_budget(
 ) -> ResearchBudget:
     """Build the loop's research spend guard from configuration *and the ledger*.
 
-    Config supplies the per-forecast and page ceilings, and there is deliberately
-    no way to inject a budget from outside: that is what makes an unlimited or
-    absent budget unrepresentable rather than merely discouraged. All ceilings
-    are already scaled integers, so they pass through untouched -- no arithmetic,
-    and therefore no float, enters this path.
+    Config supplies the per-forecast, per-month and page ceilings, and there is
+    deliberately no way to inject a budget from outside: that is what makes an unlimited
+    or absent budget unrepresentable rather than merely discouraged. All ceilings are
+    already scaled integers, so they pass through untouched -- no arithmetic, and
+    therefore no float, enters this path.
 
     Two things come off the **ledger** rather than the config, and both are
     issue #442 (see :mod:`windbreak.scheduler.research_spend`):
 
-    * **The day's spend so far.** Folded from this ledger's
+    * **What has been spent, day by day.** Folded from this ledger's
       ``ResearchSpendRecorded`` rows, so a process that restarts mid-day resumes
-      on the day's real total. Without it the per-UTC-day ceiling was a
+      on the day's and the month's real totals. Without it the per-UTC-day ceiling was a
       per-process ceiling, and ``restart: on-failure`` makes the process count
       per day unbounded.
     * **The per-UTC-day ceiling itself**, when an operator has changed it at
@@ -239,6 +251,7 @@ def build_research_budget(
     return ResearchBudget(
         per_forecast_micros=caps.per_forecast_micros,
         per_day_micros=per_day_micros,
+        per_month_micros=caps.per_month_micros,
         max_pages=caps.max_pages,
         ledger=SqliteBudgetLedgerWriter(store),
         opening_spend_by_day=opening_spend_by_day,

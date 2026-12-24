@@ -80,8 +80,7 @@ TRIAGE_THRESHOLD_PPM = 50_000
 #: can never drift back together.
 PER_FORECAST_BUDGET_MICROS = DEFAULT_PER_FORECAST_BUDGET_MICROS
 
-#: The fixed Stage-0 prior cost, in micros -- 2% of the full-pipeline research
-#: charge this stage exists to avoid paying (SPEC S8.4). Defined in
+#: The Stage-0 prior's estimated cost, in micros. Defined in
 #: :mod:`windbreak.forecast.budget`, which derives the per-forecast ceiling from
 #: it, and imported here so the charge and the ceiling agree by construction.
 _STAGE0_COST_MICROS = STAGE0_PRIOR_COST_MICROS
@@ -509,6 +508,7 @@ def _run_proceed_path(
         The full forecast record with the Stage-0 cost folded into its total.
 
     Raises:
+        MonthlyBudgetExhaustedError: If the UTC month has no room for this forecast.
         DailyBudgetExhaustedError: If Stage-0's spend exhausted the UTC day,
             halting before the full pipeline's research.
         PerForecastBudgetExceededError: If Stage-0 plus the full pipeline
@@ -610,6 +610,7 @@ def run_triaged_pipeline(
             :func:`~windbreak.forecast.pipeline.run_pipeline`), so it needs its
             own call to the same screen; without it the record's own guard would
             fire here as an untyped ``ValueError`` from deep inside the run.
+        MonthlyBudgetExhaustedError: If the UTC month has no room for this forecast.
         DailyBudgetExhaustedError: If ``budget``'s UTC day is already exhausted;
             raised before the Stage-0 call, so no research is paid for.
         PerForecastBudgetExceededError: If the run's total research cost --

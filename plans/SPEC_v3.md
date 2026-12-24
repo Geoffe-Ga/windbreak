@@ -722,7 +722,7 @@ forecast:
   triage_model: {provider: "cheapest-adequate", model: "pinned-by-operator"}
   triage_threshold_ppm: 50000            # full pipeline only if |prior − price| ≥ 5 pts
   shrink_to_market_lambda_ppm: 250000
-  budget: {per_forecast_micros: 6060000, per_day_micros: 20000000, max_pages: 20}
+  budget: {per_forecast_micros: 3090000, per_day_micros: 20000000, per_month_micros: 30000000, max_pages: 20}
   min_verified_citations: 3
   canary: {enabled: true, cadence_days: 7}
 
@@ -750,22 +750,24 @@ alerts:
 
 ```
 per_forecast_micros = stage0_prior_cost                       #    60_000
-                    + full_pipeline_research_cost             # 3_000_000
+                    + searches × search_price_micros          # 3 × 10_000
                     + ensemble_size × retry.max_cost_micros   # 3 × 1_000_000
-                    = 6_060_000
+                    = 3_090_000
 ```
 
 **The intended headroom above that worst case is zero**, and that is deliberate in both directions:
 
-- **Lower breaches on a healthy run.** The stub research cost and this ceiling were once the same number (3,000,000), so research alone consumed the whole ceiling and a triaged run failed closed before producing anything. Fail-closed is right for a genuine overrun; a ceiling a correct run cannot help but breach is a broken default.
+- **Lower breaches on a healthy run**, which then fails closed before producing anything. Fail-closed is right for a genuine overrun; a ceiling a correct run cannot help but breach is a broken default.
 - **Higher is slack the guard cannot see into.** A ceiling set comfortably above any reachable cost still exists and still ledgers, but can never fire. An unfalsifiable guard is not a weaker guard, it is the absence of one.
 
 Consequences that bind the implementation:
 
-- Each of the four terms is defined once, in `windbreak/forecast/budget.py`; `pipeline` and `triage` import them rather than restating them. Tests pin every term and the total as literals, so raising one without re-deriving the ceiling fails the suite.
-- `stage0_prior_cost` is ~2% (1/50) of the **full-pipeline research cost** (§8.4), not of this ceiling. Deriving it from the ceiling would be self-referential: raising the ceiling would raise the Stage-0 charge, which would raise the required ceiling again.
-- `ensemble_size × retry.max_cost_micros` is a true bound, not an estimate. `RetryingProvider` checks accrued spend against `max_cost_micros` before every attempt and re-checks the total on success, so a member's booked spend cannot exceed it however the price table is configured. At the default price table the realistic worst case is lower (60,000 + 3,000,000 + 2,100,000 = 5,160,000); the ceiling is set by the enforced policy bound, because the price table is operator-editable and the bound is not.
-- `screener.max_candidates_per_tick` is derived from this ceiling as `per_day_micros // per_forecast_micros` (= 3). It is *stored* as a literal so a change forces someone to look at it, and a test pins the equality. **Raising either money ceiling changes what a tick may attempt** — never the reverse.
+- Costs are real (issue #657): a model call costs its token counts at the published rates, a search costs `research.search_price_micros`, and a replayed run costs nothing. No flat charge stands in for either.
+- Each term is defined once, in `windbreak/forecast/budget.py`; `pipeline` and `triage` import them rather than restating them. Tests pin every term and the total as literals, so raising one without re-deriving the ceiling fails the suite.
+- `stage0_prior_cost` is an estimate, ~2% of what the full pipeline can cost (§8.4). Nothing pays it yet: no command runs triage.
+- `ensemble_size × retry.max_cost_micros` is a true bound, not an estimate. `RetryingProvider` checks accrued spend against `max_cost_micros` before every attempt and re-checks the total on success, so a member's booked spend cannot exceed it however the price table is configured. At the default price table the realistic worst case is lower (60,000 + 30,000 + 2,100,000 = 2,190,000); the ceiling is set by the enforced policy bound, because the price table is operator-editable and the bound is not.
+- `screener.max_candidates_per_tick` (3) times this ceiling fits inside `per_day_micros`, and a test pins that, so no tick can plan to spend more than a day.
+- `per_month_micros` is the bill's limit (§1.3), counted from the ledger so it survives a restart. It stops a forecast that *could* take the calendar month past it, so spending ends a little under the limit.
 
 ### 16.2 Values the savings plan needs (v3.1)
 
@@ -779,7 +781,6 @@ The block above is what the code ships today. M9 to M12 move it to these values,
 | Related bets (`risk.max_pos_bucket_pct_ppm`) | 10% | 15% of the pocket |
 | Stop for review (`risk.max_drawdown_pct_ppm`) | 10% | 50% of the money moved in |
 | Weight on the price (`forecast.shrink_to_market_lambda_ppm`) | 25% | 67% to start, then fitted to our own results |
-| AI spending | $20 a day | $30 a calendar month, plus a limit set with each provider |
 
 ---
 

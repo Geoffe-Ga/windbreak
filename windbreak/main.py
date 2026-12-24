@@ -2470,11 +2470,17 @@ def _run_forecast(args: argparse.Namespace) -> int:
             budget=build_research_budget(store, config),
             provider=_notebook_provider(config),
             clock=lambda: datetime.now(UTC),
+            answer_may_cost_micros=config.forecast.provider_transport.retry.max_cost_micros,
         )
         if args.ticker is None:
             _note_picked_markets(deps, config, notebook)
         else:
             _note_market(deps, args.ticker, notebook)
+        _LOGGER.info(
+            "AI spending this month: %d of %d micros",
+            deps.budget.month_spent_micros(at=deps.clock()),
+            config.forecast.budget.per_month_micros,
+        )
     except (MarketUnreadableError, OSError, ValueError) as exc:
         _LOGGER.critical("FATAL: %s", exc)
         return 1
@@ -2684,6 +2690,10 @@ def _research_capped_and_logged(
         "research per-day ceiling %d micros source=%s",
         per_day_micros,
         source,
+    )
+    _LOGGER.info(
+        "AI spending limit %d micros per calendar month",
+        config.forecast.budget.per_month_micros,
     )
     return config
 
