@@ -31,6 +31,8 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from windbreak.evaluation.ingest import (
     MARKET_RESOLVED_EVENT_TYPE,
@@ -688,6 +690,23 @@ def test_projection_is_insensitive_to_the_order_positions_are_supplied_in() -> N
     )
 
     assert sequences == {"MKT-A": 2}
+
+
+@given(
+    minutes=st.lists(st.integers(0, 9), min_size=1, max_size=12),
+    settled=st.integers(-1, 10),
+)
+def test_projection_finds_the_first_row_at_or_after_even_when_a_clock_went_back(
+    minutes: list[int], settled: int
+) -> None:
+    """The quick search answers what reading every row in order would."""
+    rows = [(n, _RESOLVED_AT + timedelta(minutes=m)) for n, m in enumerate(minutes, 1)]
+    instant = _RESOLVED_AT + timedelta(minutes=settled)
+
+    sequences = resolution_sequences_from_instants(rows, {"MKT-A": instant})
+
+    slow = next((n for n, moment in rows if moment >= instant), len(rows) + 1)
+    assert sequences == {"MKT-A": slow}
 
 
 def test_projection_returns_no_entry_for_a_market_that_never_resolved() -> None:

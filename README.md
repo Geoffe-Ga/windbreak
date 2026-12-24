@@ -135,11 +135,11 @@ pre-commit install
 ### Quality checks
 
 ```bash
-pre-commit run --all-files   # all 32 hooks (recommended before commit)
+pre-commit run --all-files   # every hook (recommended before commit)
 
 ./scripts/test.sh            # pytest with coverage
 ./scripts/lint.sh            # ruff
-./scripts/format.sh --fix    # black + isort
+./scripts/format.sh --fix    # ruff format
 ./scripts/typecheck.sh       # mypy --strict
 ./scripts/security.sh        # bandit + pip-audit + detect-secrets (baseline)
 ./scripts/complexity.sh      # radon/xenon (≤10 cyclomatic)

@@ -411,3 +411,44 @@ def test_brier_skill_ci_rejects_bool_as_confidence_ppm() -> None:
             seed=1,
             window=_WINDOW,
         )
+
+
+def test_a_draw_that_would_be_unfair_is_drawn_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2**64 isn't a multiple of three, so its last value would favour zero."""
+    from windbreak.evaluation.bootstrap import SplitMix64
+
+    draws = iter([2**64 - 1, 2**64 - 2])
+    monkeypatch.setattr(SplitMix64, "next_uint64", lambda _: next(draws))
+
+    assert SplitMix64(seed=1).below(3) == (2**64 - 2) % 3
+    assert next(draws, None) is None
+
+
+def test_a_redraw_with_only_perfect_baselines_has_no_skill_to_beat() -> None:
+    """Dividing by a baseline that was never wrong is refused, not guessed at.
+
+    One of the two baselines was right, so some of the thousand redraws pick it twice.
+    """
+    from windbreak.evaluation.bootstrap import brier_skill_ci
+
+    forecasts = tuple(
+        FixtureForecast(
+            forecast_id=f"fc-{ticker}",
+            market_ticker=ticker,
+            probability_ppm=ProbabilityPpm(400_000),
+            eligible_for_live=True,
+            abstention_reason=None,
+            traded=True,
+            baseline_executable_price_pips=price,
+        )
+        for ticker, price in (("MKT-1", 0), ("MKT-2", 5_000))
+    )
+    inputs = EvaluationInputs(
+        forecasts=forecasts,
+        resolutions=dict.fromkeys(("MKT-1", "MKT-2"), ResolutionOutcome.NO),
+    )
+
+    with pytest.raises(ValueError, match="resampled baseline"):
+        brier_skill_ci(inputs, window=_WINDOW, seed=1, confidence_ppm=950_000)

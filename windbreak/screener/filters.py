@@ -51,9 +51,6 @@ HORIZON_DAYS: Final = "horizon_days"
 #: an operator must consciously accept (SPEC §16).
 LEGALLY_RISKY_CATEGORIES: Final[frozenset[str]] = frozenset({"sports"})
 
-#: Seconds in one whole day, the divisor for the integer horizon floor.
-_SECONDS_PER_DAY: Final = 86_400
-
 
 @dataclass(frozen=True, slots=True)
 class BookStats:
@@ -171,11 +168,8 @@ def horizon_filter(
     is expected to settle, which is what decides how soon a forecast can be
     scored. Its close time stands in when the venue gives no such date, and only
     then: Kalshi keeps many markets open long past the expected answer in case
-    it comes late (issue #649). It is computed as the integer floor of the
-    elapsed seconds divided by the seconds in a day: a partial day never rounds
-    up. ``total_seconds()`` yields a float, so it is truncated to an ``int``
-    *before* the floor-division -- no true division or float ever touches the
-    money path.
+    it comes late (issue #649). A partial day never rounds up, so a market that
+    settled an hour ago is a day behind.
 
     Args:
         market: The market to screen.
@@ -187,6 +181,5 @@ def horizon_filter(
         A :class:`FilterResult` whose ``measured`` is the whole-day horizon and
         which passes iff ``min_days <= horizon <= max_days``.
     """
-    delta = (market.expected_resolution_time or market.close_time) - now
-    horizon = int(delta.total_seconds()) // _SECONDS_PER_DAY
+    horizon = ((market.expected_resolution_time or market.close_time) - now).days
     return FilterResult(passed=min_days <= horizon <= max_days, measured=horizon)

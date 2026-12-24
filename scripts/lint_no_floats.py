@@ -27,7 +27,8 @@ Emitted violation codes:
       ``match`` capture pattern (``case name``, ``*rest``, ``**rest``) that
       reuses a Path name all resolve as non-Path and fail closed. Anything
       ambiguous (a string/forward-ref or ``Path | None`` annotation) also fails
-      closed and still trips FLOAT-003.
+      closed and still trips FLOAT-003, and so do an attribute (``self.root / "x"``)
+      and a call that returns a Path (``root_dir() / "x"``): use ``joinpath(...)``.
 
       Limitations (deliberate, low-likelihood conservative tradeoffs):
 
@@ -416,12 +417,13 @@ class _DivisionVisitor(ast.NodeVisitor):
     def visit_Assign(self, node: ast.Assign) -> None:
         """Visit the RHS, then bind each target with the RHS's Path-typing.
 
-        A direct ``Path(...)``/``pathlib.Path(...)`` call marks every target
-        Path-typed (so ``a = b = Path(...)`` binds both ``True``); any other RHS
-        fails closed and binds them non-Path, correctly shadowing an outer Path
-        name (so ``p = 5`` and ``p, q = 5, 6`` both drop ``p``).
+        A value that is provably a Path -- a ``Path(...)`` call, a join, or another
+        Path-typed name -- marks every target Path-typed (so ``a = b = Path(...)``
+        binds both); any other fails closed and binds them non-Path, correctly
+        shadowing an outer Path name (so ``p = 5`` and ``p, q = 5, 6`` both drop
+        ``p``).
         """
-        is_path = isinstance(node.value, ast.Call) and _names_path(node.value.func)
+        is_path = self._operand_is_path(node.value)
         self.generic_visit(node)
         for target in node.targets:
             self._bind_target(target, is_path)

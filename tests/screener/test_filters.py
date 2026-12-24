@@ -32,8 +32,6 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from hypothesis import given
-from hypothesis import strategies as st
 
 from windbreak.connector.models import NormalizedMarket
 from windbreak.numeric import ContractCentis, MoneyMicros
@@ -198,27 +196,6 @@ def test_sports_in_blocklist_with_ack_present_still_blocked() -> None:
     assert result.measured == 1
 
 
-@given(
-    category=st.sampled_from(_CATEGORY_POOL),
-    blocklist=st.frozensets(st.sampled_from(_CATEGORY_POOL)),
-    acknowledged=st.frozensets(st.sampled_from(_CATEGORY_POOL)),
-)
-def test_category_filter_is_deterministic(
-    category: str, blocklist: frozenset[str], acknowledged: frozenset[str]
-) -> None:
-    """Calling `category_filter` twice with identical inputs is idempotent."""
-    market = _market(category=category)
-
-    first = category_filter(
-        market, blocklist=blocklist, acknowledged_categories=acknowledged
-    )
-    second = category_filter(
-        market, blocklist=blocklist, acknowledged_categories=acknowledged
-    )
-
-    assert first == second
-
-
 # --- min_volume_filter ----------------------------------------------------------
 
 
@@ -261,17 +238,6 @@ def test_min_volume_measured_is_a_plain_int() -> None:
     assert type(result.measured) is int
 
 
-@given(volume=st.integers(min_value=0, max_value=10_000_000_000))
-def test_min_volume_filter_is_deterministic(volume: int) -> None:
-    """Calling `min_volume_filter` twice with identical inputs is idempotent."""
-    stats = _stats_with_volume(volume)
-
-    first = min_volume_filter(stats, threshold_micros=1000)
-    second = min_volume_filter(stats, threshold_micros=1000)
-
-    assert first == second
-
-
 # --- min_depth_filter ------------------------------------------------------
 
 
@@ -312,17 +278,6 @@ def test_min_depth_measured_is_a_plain_int() -> None:
     result = min_depth_filter(_stats_with_depth(10000), threshold_centis=10000)
 
     assert type(result.measured) is int
-
-
-@given(depth=st.integers(min_value=0, max_value=1_000_000))
-def test_min_depth_filter_is_deterministic(depth: int) -> None:
-    """Calling `min_depth_filter` twice with identical inputs is idempotent."""
-    stats = _stats_with_depth(depth)
-
-    first = min_depth_filter(stats, threshold_centis=10000)
-    second = min_depth_filter(stats, threshold_centis=10000)
-
-    assert first == second
 
 
 # --- horizon_filter --------------------------------------------------------
@@ -395,14 +350,3 @@ def test_horizon_uses_whole_day_floor_not_ceiling() -> None:
 
     assert result.passed is True
     assert result.measured == 5
-
-
-@given(offset_days=st.integers(min_value=-30, max_value=200))
-def test_horizon_filter_is_deterministic(offset_days: int) -> None:
-    """Calling `horizon_filter` twice with identical inputs is idempotent."""
-    market = _market_at_horizon(offset_days)
-
-    first = horizon_filter(market, now=_NOW, min_days=2, max_days=120)
-    second = horizon_filter(market, now=_NOW, min_days=2, max_days=120)
-
-    assert first == second

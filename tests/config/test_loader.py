@@ -362,13 +362,7 @@ def test_invalid_utf8_file_raises_config_error(tmp_path: Path) -> None:
 def test_dashboard_port_loads_from_yaml(
     tmp_path: Path, write_config: Callable[[Path, dict[str, Any]], Path]
 ) -> None:
-    """YAML `dashboard: {port: 9090}` loads to `config.dashboard.port == 9090`.
-
-    The `dashboard` schema field does not exist yet, so today this fails
-    closed with `ConfigError: unknown configuration key(s): dashboard` --
-    the top-level `dashboard` section itself is unrecognized -- rather than
-    successfully loading 9090 (issue #79).
-    """
+    """YAML `dashboard: {port: 9090}` loads to `config.dashboard.port == 9090`."""
     config_path = write_config(tmp_path, {"dashboard": {"port": 9090}})
 
     cfg = load_config(config_path)
@@ -409,15 +403,7 @@ def test_unknown_key_in_forecast_provider_gate_is_fatal(
     tmp_path: Path,
     write_config: Callable[[Path, dict[str, Any]], Path],
 ) -> None:
-    """An unknown key under `forecast.provider_gate` is fatal (issue #194).
-
-    `ForecastConfig` has no `provider_gate` field yet, so today the whole
-    `forecast.provider_gate` mapping itself is the unrecognized key, and the
-    raised `ConfigError` names the bare `forecast.provider_gate` path -- not
-    the nested `forecast.provider_gate.bogus_key` this test expects once the
-    schema gains the field. A legitimate RED mismatch, not a typo (mirrors
-    `test_dashboard_host_key_is_unknown_and_fatal`'s issue #79 precedent).
-    """
+    """An unknown key under `forecast.provider_gate` is fatal (issue #194)."""
     mapping = copy.deepcopy(spec16_dict)
     mapping["forecast"]["provider_gate"] = {
         "min_resolved": 150,
@@ -441,11 +427,6 @@ def test_verification_tolerance_fields_load_from_yaml(
     `.verification_position_tolerance_centis` load onto `RiskConfig` (issue
     #236): `_build_risk_kernel` reads these two fields to compose the live
     verifier's `VerificationTolerances`.
-
-    `RiskConfig` has neither field yet, so today both are unrecognized keys
-    and `load_config` raises `ConfigError: unknown configuration key(s):
-    risk.verification_balance_tolerance_micros, ...` rather than loading the
-    values -- the expected Gate 1 RED state for issue #236.
     """
     config_path = write_config(
         tmp_path,
@@ -468,12 +449,7 @@ def test_forecast_provider_gate_override_round_trips(
     tmp_path: Path,
     write_config: Callable[[Path, dict[str, Any]], Path],
 ) -> None:
-    """An explicit `forecast.provider_gate` override loads and round-trips.
-
-    `ForecastConfig` has no `provider_gate` field yet, so today this raises
-    `ConfigError` for the still-unrecognized `forecast.provider_gate` key
-    (issue #194) rather than successfully loading the override.
-    """
+    """An explicit `forecast.provider_gate` override loads and round-trips."""
     mapping = copy.deepcopy(spec16_dict)
     mapping["forecast"]["provider_gate"] = {
         "min_resolved": 200,

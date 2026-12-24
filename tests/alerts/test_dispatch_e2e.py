@@ -715,3 +715,38 @@ def test_allowlist_from_config_admits_no_alert_host_by_default() -> None:
 def test_placeholder_constant_is_the_shipped_alert_sink_default() -> None:
     """The skip rule keys off the same placeholder the schema ships."""
     assert WindbreakConfig().alerts.sinks[0].base_url_env == UNCONFIGURED_PLACEHOLDER
+
+
+@pytest.mark.parametrize(
+    ("sink", "missing"),
+    [
+        (AlertSink(type="ntfy", base_url_env=_BASE_URL_VAR), "topic_env"),
+        (AlertSink(type="webhook"), "url_env"),
+        (AlertSink(type="smtp"), "smtp.host"),
+        (
+            AlertSink(type="smtp", smtp=SmtpSinkSettings(host="mail.example.com")),
+            "smtp.sender",
+        ),
+        (
+            AlertSink(
+                type="smtp",
+                smtp=SmtpSinkSettings(host="mail.example.com", sender="a@example.com"),
+            ),
+            "smtp.recipients",
+        ),
+    ],
+)
+def test_a_half_filled_sink_is_skipped_and_the_log_names_what_is_missing(
+    sink: AlertSink, missing: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Leaving a channel unfinished costs that channel, and says which field."""
+    config = _config_with(AlertsConfig(sinks=(sink,)))
+
+    sinks = build_sinks(
+        config.alerts,
+        allowlist=allowlist_from_config(config),
+        environ=_environ(base_url=f"https://{_NTFY_HOST}"),
+    )
+
+    assert sinks == ()
+    assert f"({missing} not set)" in caplog.text

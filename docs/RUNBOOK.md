@@ -564,8 +564,8 @@ forecast:
 - **Why the cache still shares the ledger volume.** Moving it to a separate,
   disposable volume would decouple research growth from audit-trail durability
   outright, and that is the better end state. It is not done here because the
-  cache root is derived from the ledger path at
-  `windbreak/scheduler/loop.py:1687` (`ledger_path.parent.joinpath(
+  cache root is derived from the ledger path in
+  `windbreak/scheduler/loop.py` (`ledger_path.parent.joinpath(
   "research-cache")`), which is outside this change's scope, and moving it also
   requires a new compose volume and a matching mount in every systemd unit.
   With the byte cap in place the co-location is bounded and safe to reason

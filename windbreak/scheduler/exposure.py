@@ -71,7 +71,7 @@ from windbreak.selector.correlation import (
 from windbreak.timekeeping import require_aware
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Mapping
 
     from windbreak.config.schema import CorrelationConfig
 
@@ -201,6 +201,11 @@ def declared_correlation_tags(
     )
 
 
+def _worth(holdings: Iterable[HeldMarket]) -> MoneyMicros:
+    """Return what some holdings are worth together."""
+    return MoneyMicros(sum(holding.value_micros.value for holding in holdings))
+
+
 def project_exposure(
     held: tuple[HeldMarket, ...],
     *,
@@ -234,34 +239,22 @@ def project_exposure(
     target_tags = tags_of(target_ticker)
     if not target_tags:
         return None
-    peers: list[BucketExposureEntry] = []
-    for holding in held:
-        peer_tags = tags_of(holding.ticker)
-        if not peer_tags:
-            return None
-        peers.append(
-            BucketExposureEntry(
-                market_ticker=holding.ticker,
-                exposure_micros=holding.value_micros,
-                tags=peer_tags,
-            )
+    peers = tuple(
+        BucketExposureEntry(
+            market_ticker=holding.ticker,
+            exposure_micros=holding.value_micros,
+            tags=tags_of(holding.ticker),
         )
-    bucket_used, _ = aggregate_bucket_exposure(
-        effective_buckets(target_tags), tuple(peers)
+        for holding in held
     )
+    if not all(peer.tags for peer in peers):
+        return None
+    bucket_used, _ = aggregate_bucket_exposure(effective_buckets(target_tags), peers)
     return ExposureProjection(
-        market_exposure=MoneyMicros(
-            sum(h.value_micros.value for h in held if h.ticker == target_ticker)
-        ),
-        event_exposure=MoneyMicros(
-            sum(
-                h.value_micros.value
-                for h in held
-                if h.event_ticker == target_event_ticker
-            )
-        ),
+        market_exposure=_worth(h for h in held if h.ticker == target_ticker),
+        event_exposure=_worth(h for h in held if h.event_ticker == target_event_ticker),
         bucket_exposure=MoneyMicros(bucket_used),
-        total_exposure=MoneyMicros(sum(h.value_micros.value for h in held)),
-        bucket_peers=tuple(peers),
+        total_exposure=_worth(held),
+        bucket_peers=peers,
         target_tags=target_tags,
     )
