@@ -64,11 +64,12 @@ reasons are measured, reason by reason, in
 ``tests/integration/test_paper_verification.py``.
 
 Verification is also the loop's one HALT path. The baseline the cycle
-reconciles against is frozen at startup from the venue's own opening state
-(``LedgerExpectationSource``; see :func:`_build_verifier` for why freezing it
-is what makes the comparison falsifiable at all), and the ledger carries no
-fill amounts that could update it. So the first tick after a fill grades a
-``BREACH`` and the kernel transitions to ``HALT``. From that tick onward the
+reconciles against is read from the venue once, at startup, and after that it
+moves only with entries on the ledger: fills, orders coming to rest, money paid
+in or moved, and settled bets (``LedgerExpectationSource``; see
+:func:`_build_verifier` for why it is never read from the venue again). An
+account that moved in any other way grades a ``BREACH`` and the kernel
+transitions to ``HALT``. From that tick onward the
 loop walks no candidates, so it buys no research and mints no intent for an
 approval to veto (issue #526); ``HALT`` has no transition back to a trading
 mode, so only a restart clears it. That is the honest fail-closed reading of
@@ -243,6 +244,7 @@ if TYPE_CHECKING:
     from windbreak.config.schema import WindbreakConfig
     from windbreak.connector.live import MarketDataSource
     from windbreak.connector.models import (
+        CashMovement,
         NormalizedMarket,
         OrderBookSnapshot,
         Position,
@@ -373,6 +375,10 @@ _PAYLOAD_DATA_KEY = "data"
 
 #: The ``EquitySampled`` payload key carrying the sampled equity, in micros.
 _EQUITY_MICROS_KEY = "equity_micros"
+
+#: The ``EquitySampled`` payload key carrying what had been paid in by then, net,
+#: in micros (issue #663).
+_PAID_IN_MICROS_KEY = "paid_in_micros"
 
 #: The ``EquitySampled`` payload key carrying the sample instant, in epoch
 #: seconds -- the field the UTC-day bucketing reads, never the row's own
@@ -1188,20 +1194,76 @@ def realized_loss_today_micros(
 
 
 def _equity_sample(record: LedgerRecord) -> tuple[int, int]:
-    """Return one ``EquitySampled`` row's ``(epoch_s, equity_micros)`` pair.
+    """Return one ``EquitySampled`` row's instant and its equity less money paid in.
+
+    Taking out what had been paid in by then leaves what the account made or
+    lost by itself (issue #663). The series therefore doesn't jump on a payday,
+    and money moved out isn't a loss. :func:`_approve_stage` adds today's total
+    back to each figure folded from it. A row written before the total was
+    recorded carries none, and reads as zero.
 
     Args:
         record: The ``EquitySampled`` record to read.
 
     Returns:
-        The sample's stamped instant in epoch seconds and its equity in micros.
+        The sample's stamped instant in epoch seconds, and its equity less the
+        money paid in by then, in micros.
 
     Raises:
-        KeyError: If the payload is missing either field -- a loud shape drift,
-            never a silently zeroed baseline.
+        KeyError: If the payload is missing the instant or the equity -- a loud
+            shape drift, never a silently zeroed baseline.
     """
     data = json.loads(record.payload_json)[_PAYLOAD_DATA_KEY]
-    return int(data[_SAMPLE_EPOCH_KEY]), int(data[_EQUITY_MICROS_KEY])
+    paid_in = int(data.get(_PAID_IN_MICROS_KEY, 0))
+    return int(data[_SAMPLE_EPOCH_KEY]), int(data[_EQUITY_MICROS_KEY]) - paid_in
+
+
+def net_paid_in_micros(movements: Iterable[CashMovement]) -> int:
+    """Return what was paid into an account, less what was moved out, in micros.
+
+    Interest isn't counted. Nobody paid it in, so it's a gain.
+
+    Args:
+        movements: The account's cash movements.
+
+    Returns:
+        The net total, in micros.
+    """
+    return sum(
+        movement.amount.value for movement in movements if movement.kind != "interest"
+    )
+
+
+def _with_paid_in(figure: MoneyMicros | None, paid_in: int) -> MoneyMicros | None:
+    """Add money paid in back to a figure read from the equity samples.
+
+    Args:
+        figure: The figure, or ``None`` when there's no sample to read.
+        paid_in: What has been paid in so far, net, in micros.
+
+    Returns:
+        The figure in the account's own terms, or ``None`` unchanged: a missing
+        reading stays missing.
+    """
+    return None if figure is None else MoneyMicros(figure.value + paid_in)
+
+
+def _curve_with_paid_in(curve: EquityCurve | None, paid_in: int) -> EquityCurve | None:
+    """Add money paid in back to both points of the equity curve.
+
+    Args:
+        curve: The curve, or ``None`` when there's no sample to read.
+        paid_in: What has been paid in so far, net, in micros.
+
+    Returns:
+        The curve in the account's own terms, or ``None`` unchanged.
+    """
+    if curve is None:
+        return None
+    return EquityCurve(
+        high_water_mark=MoneyMicros(curve.high_water_mark.value + paid_in),
+        latest=MoneyMicros(curve.latest.value + paid_in),
+    )
 
 
 def read_start_of_day_equity_micros(
@@ -4215,6 +4277,7 @@ def _approve_stage(
     # legitimately age the heartbeat out rather than being masked by a reading
     # taken before it ran.
     now_epoch_s = deps.clock()
+    paid_in = net_paid_in_micros(deps.exchange.get_cash_movements())
     context = build_evaluation_context(
         deps.config,
         now_epoch_s=now_epoch_s,
@@ -4228,13 +4291,16 @@ def _approve_stage(
         exchange_clock_epoch_s=read_exchange_clock_epoch_s(deps.exchange),
         forecast_epoch_s=int(forecast.created_at.timestamp()),
         open_position=read_open_position_centis(deps.exchange, ticker=candidate.ticker),
-        equity_start_of_day=read_start_of_day_equity_micros(
-            deps.store, now_epoch_s=now_epoch_s
+        equity_start_of_day=_with_paid_in(
+            read_start_of_day_equity_micros(deps.store, now_epoch_s=now_epoch_s),
+            paid_in,
         ),
         realized_loss_today=read_realized_loss_today_micros(
             deps.store, now_epoch_s=now_epoch_s
         ),
-        equity_curve=read_equity_curve(deps.store, cursor=deps.equity_curve_cursor),
+        equity_curve=_curve_with_paid_in(
+            read_equity_curve(deps.store, cursor=deps.equity_curve_cursor), paid_in
+        ),
         visible_depth=visible_depth_centis(order_book),
         exposure=exposure,
         notional_today=read_notional_today_micros(deps.store, now_epoch_s=now_epoch_s),
@@ -4380,6 +4446,7 @@ def _equity_and_positions_stage(deps: PaperTickDeps, now_epoch_s: int) -> int:
             equity_micros=equity.value,
             floor_micros=deps.config.capital.floor_micros,
             epoch_s=now_epoch_s,
+            paid_in_micros=net_paid_in_micros(deps.exchange.get_cash_movements()),
         )
     )
     if holdings is not None:

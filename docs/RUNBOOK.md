@@ -484,6 +484,7 @@ windbreak statement --ledger-path /path/to/state/ledger.db
 ```text
 Savings plan statement (pretend money)
 Paid in: $100.00
+Interest: $0.00
 Spent on bets, fees included: $5.08
 Paid out by 1 bet that settled: $40.00
 Cash now: $134.92
@@ -493,11 +494,26 @@ You can lose all of this money. This is not savings. Most AI traders tested in p
 ```
 
 - **Paydays and results come from the recording for now.** A books folder may
-  carry an `account_history.json` naming deposits and how each market settled.
+  carry an `account_history.json` naming the money that moved and how each
+  market settled.
   `tests/fixtures/books/savings_story` is a complete example. A run on live
   prices has no paydays and no payouts yet (issues #664 and #665).
-- **With no payday on the ledger** it says that nothing has been paid in.
+- **"Paid in" is deposits less transfers out.** Interest is on its own line,
+  because it's a gain.
+- **With no money moved on the ledger** it says that nothing has been paid in.
 - It exits 1 when there's no ledger at that path.
+
+#### Money coming and going (issue #663)
+
+Deposits, transfers out and interest are booked as `CashMovementAccounted`, and
+the run carries on. They are never a gain or a loss: both loss limits compare
+equity less the money paid in, which each `EquitySampled` row now carries as
+`paid_in_micros`. A row from before this change has no such field and reads as
+nothing paid in.
+
+Money that no entry explains still stops new bets. The alert says how much, in
+dollars, such as "The account has $7.00 less than the books explain. No new
+bets until it's sorted out."
 
 ### What one PAPER tick actually does
 

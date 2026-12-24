@@ -47,6 +47,7 @@ from typing import TYPE_CHECKING, Protocol, TypeGuard
 
 from windbreak.alerts.registry import AlertType
 from windbreak.ledger.events import Event
+from windbreak.numeric.dollars import format_micros
 from windbreak.numeric.rounding import RoundingDirection, divide
 from windbreak.numeric.types import ContractCentis, MoneyMicros
 
@@ -72,8 +73,8 @@ _PAYLOAD_SCHEMA_VERSION = 1
 #: value that must fire a warning alert for any held market carrying it.
 _UNKNOWN_JURISDICTION = "unknown"
 
-#: The reconciliation-mismatch alert body dispatched on a breach.
-_MISMATCH_MESSAGE = "exchange verification mismatch beyond tolerance"
+#: How every reconciliation-mismatch alert ends: what it means for the owner.
+_NO_NEW_BETS = "No new bets until it's sorted out."
 
 #: The reconciliation-mismatch alert body dispatched when the venue could not be
 #: observed at all. The raising call's message is appended, so the operator sees
@@ -1229,7 +1230,12 @@ class ReadOnlyVerifier:
         # first ensures a raise there can never lose the ledgered verification
         # event (nor, at the process level, the HALT this snapshot drives).
         self._record(snapshot)
-        self._dispatch_alerts(positions, open_orders, outcome)
+        self._alert_unknown_jurisdictions(positions, open_orders)
+        if outcome is VerificationOutcome.BREACH:
+            self._dispatcher.dispatch(
+                AlertType.RECONCILIATION_MISMATCH,
+                _mismatch_message(snapshot, expectations),
+            )
         return snapshot
 
     def _unobservable_venue_breach(
@@ -1352,25 +1358,6 @@ class ReadOnlyVerifier:
         observed_ids = frozenset(order.id for order in open_orders)
         return observed_ids == expectations.expected_open_order_ids
 
-    def _dispatch_alerts(
-        self,
-        positions: tuple[Position, ...],
-        open_orders: tuple[OpenOrder, ...],
-        outcome: VerificationOutcome,
-    ) -> None:
-        """Fire jurisdiction-unknown and (on a breach) mismatch alerts.
-
-        Args:
-            positions: The venue-reported open positions.
-            open_orders: The venue-reported resting orders.
-            outcome: The graded outcome of the cycle.
-        """
-        self._alert_unknown_jurisdictions(positions, open_orders)
-        if outcome is VerificationOutcome.BREACH:
-            self._dispatcher.dispatch(
-                AlertType.RECONCILIATION_MISMATCH, _MISMATCH_MESSAGE
-            )
-
     def _alert_unknown_jurisdictions(
         self,
         positions: tuple[Position, ...],
@@ -1406,6 +1393,33 @@ class ReadOnlyVerifier:
                 payload=_payload(snapshot),
             )
         )
+
+
+def _mismatch_message(
+    snapshot: VerificationSnapshot, expectations: LedgerExpectations
+) -> str:
+    """Say in plain words what doesn't match, and what that stops.
+
+    Args:
+        snapshot: The breaching cycle's result.
+        expectations: What the books said it should have found.
+
+    Returns:
+        One sentence for each part that doesn't match, then what happens next.
+    """
+    said: list[str] = []
+    if not snapshot.balance_ok:
+        observed = snapshot.exchange_verified_available_cash.value
+        more = observed > expectations.expected_available_cash.value
+        said.append(
+            f"The account has {format_micros(snapshot.cash_drift.value)} "
+            f"{'more' if more else 'less'} than the books explain."
+        )
+    if not snapshot.position_ok:
+        said.append("The bets it holds aren't the ones in the books.")
+    if not snapshot.open_order_ok:
+        said.append("Its open orders aren't the ones in the books.")
+    return " ".join((*said, _NO_NEW_BETS))
 
 
 def _payload(snapshot: VerificationSnapshot) -> dict[str, object]:
