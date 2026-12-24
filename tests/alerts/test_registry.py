@@ -68,13 +68,16 @@ _MEMBER_NAME_TO_VALUE = {
     "GATE_COMPUTATION_MISMATCH": "gate computation mismatch",
 }
 
-#: The single SPEC T12 addition beyond the closed SPEC S14 set (issue #186).
-_SPEC_T12_EXTRA_ALERTS = frozenset({"gate computation mismatch"})
+#: The members beyond the closed SPEC S14 set: one from SPEC T12 (issue #186), and
+#: the two messages an ordinary month brings (issue #690).
+_EXTRA_ALERTS = frozenset(
+    {"gate computation mismatch", "payday reminder", "monthly statement"}
+)
 
 
-def test_alert_type_has_exactly_15_members() -> None:
-    """`AlertType` holds the 14 SPEC S14 members plus 1 SPEC T12 addition."""
-    assert len(AlertType) == 15
+def test_alert_type_has_exactly_17_members() -> None:
+    """The 14 SPEC S14 members, 1 SPEC T12 addition and 2 monthly messages."""
+    assert len(AlertType) == 17
 
 
 def test_alert_type_values_are_a_strict_superset_of_spec_section_14() -> None:
@@ -82,15 +85,15 @@ def test_alert_type_values_are_a_strict_superset_of_spec_section_14() -> None:
     assert {member.value for member in AlertType} > SPEC_SECTION_14_ALERTS
 
 
-def test_alert_type_extras_beyond_spec_s14_are_exactly_the_t12_addition() -> None:
-    """The only member beyond the closed SPEC S14 set is the T12 addition.
+def test_alert_type_extras_beyond_spec_s14_are_exactly_the_known_ones() -> None:
+    """The only members beyond the closed SPEC S14 set are the three known ones.
 
     Pins the extra precisely so a future stray `AlertType` member (added
     without updating this fence) trips this test.
     """
     extras = {member.value for member in AlertType} - SPEC_SECTION_14_ALERTS
 
-    assert extras == _SPEC_T12_EXTRA_ALERTS
+    assert extras == _EXTRA_ALERTS
 
 
 @pytest.mark.parametrize(

@@ -27,6 +27,7 @@ from windbreak.alerts import (
     AlertDispatcher,
     AlertType,
     LoggingLedgerWriter,
+    QuietDispatcher,
     cli_token,
     ledger_deliveries,
 )
@@ -1197,6 +1198,8 @@ class BeatReport:
             (``TickOutcome.kernel_halted``). A halted kernel may not trade and
             has no transition back to a mode that may, so the loop escalates it
             rather than beating on quietly.
+        stopped: Whether the bot places no bets until the owner acts, for any
+            reason: a halt, the kill switch, or a pause.
         research_halted: Whether the tick's research stopped on a budget ceiling
             (``TickOutcome.research_halted``). Deliberately *not* folded into
             ``halted``: a spent research budget is an expected, self-clearing
@@ -1206,6 +1209,7 @@ class BeatReport:
 
     mode: str
     halted: bool = False
+    stopped: bool = False
     research_halted: bool = False
 
 
@@ -1322,6 +1326,8 @@ class BeatSupervisor:
         self._settle(
             {_ESCALATION_BEAT_FAILED: None, _ESCALATION_KERNEL_HALT: halt_message}
         )
+        if not report.stopped and not self._active:
+            self._dispatcher.running_again()
         return report.mode
 
     def wait_seconds(self, interval_seconds: float) -> float:
@@ -1717,7 +1723,10 @@ def _load_configured(
 
 
 def _build_alert_dispatcher(
-    config: WindbreakConfig, *, ledger_writer: LedgerWriter | None = None
+    config: WindbreakConfig,
+    *,
+    ledger_writer: LedgerWriter | None = None,
+    kind: type[AlertDispatcher] = QuietDispatcher,
 ) -> AlertDispatcher:
     """Compose the alert dispatcher from the configured sinks (issue #274).
 
@@ -1736,6 +1745,8 @@ def _build_alert_dispatcher(
             logging writer; :func:`_build_beat_supervisor` passes a
             :class:`LedgerAlertWriter` so a supervised beat failure reaches the
             hash chain as well as the sinks (issue #443).
+        kind: Which dispatcher to build. The default sends the owner only what
+            they can act on (issue #690).
 
     Returns:
         A dispatcher over every deliverable configured sink. With none
@@ -1750,7 +1761,7 @@ def _build_alert_dispatcher(
     """
     from windbreak.net.allowlist import allowlist_from_config
 
-    return AlertDispatcher(
+    return kind(
         sinks=build_sinks(
             config.alerts,
             allowlist=allowlist_from_config(config),
@@ -1990,7 +2001,10 @@ def _run_alert_test(args: argparse.Namespace) -> int:
     alert_type = _TOKEN_TO_ALERT_TYPE[args.type]
     recorder = InMemoryConfigEventRecorder()
     try:
-        dispatcher = _build_alert_dispatcher(_load_configured(args, recorder))
+        # A test has to go through whatever its type, so nothing is held back.
+        dispatcher = _build_alert_dispatcher(
+            _load_configured(args, recorder), kind=AlertDispatcher
+        )
     except (ConfigError, AlertSinkConfigError) as exc:
         _LOGGER.critical("FATAL: %s", exc)
         return 1
@@ -3706,6 +3720,7 @@ def _build_paper_on_beat(
         return BeatReport(
             mode=deps.kernel.mode.name,
             halted=outcome.kernel_halted,
+            stopped=not deps.kernel.mode.may_research(),
             research_halted=outcome.research_halted,
         )
 

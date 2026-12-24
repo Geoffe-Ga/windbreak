@@ -97,6 +97,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from tests.alert_words import as_sent
 from tests.integration.conftest import FIXED_NOW_EPOCH_S, ledger_path_for
 from tests.research_costs import RECORDED_RESEARCH_COST_MICROS
 from windbreak.alerts.dispatch import AlertDispatcher, LoggingLedgerWriter
@@ -780,7 +781,11 @@ def test_the_operators_kill_file_stops_the_running_paper_loop(
         ("riskkernel", AlertSeverity.CRITICAL.value, _KILL_MESSAGE),
     ]
     assert sink.delivered == [
-        (AlertType.HALT_KILL, AlertSeverity.CRITICAL, _KILL_MESSAGE)
+        (
+            AlertType.HALT_KILL,
+            AlertSeverity.CRITICAL,
+            as_sent(AlertType.HALT_KILL, _KILL_MESSAGE),
+        )
     ]
     assert _count_of(deps, "MarketSnapshotRecorded") == 1
     assert _count_of(deps, "ForecastCreated") == 1
@@ -1341,15 +1346,15 @@ def test_consecutive_reconciliation_mismatches_auto_kill_at_the_configured_bar(
             "epoch": FIXED_NOW_EPOCH_S,
         }
     ]
-    # Filtered by *message* rather than compared whole, and deliberately not by
-    # type: the `BeatSupervisor`'s own kernel-HALT escalation on the earlier
-    # beats carries the same `HALT_KILL` type, so filtering on the type would
-    # not isolate the kill at all. Within the kill's own message the count is
-    # exact -- one page, never "at least one" -- so a kill that paged twice, or
-    # once per later beat, fails here.
-    assert [
-        delivered for delivered in sink.delivered if delivered[2] == _KILL_MESSAGE
-    ] == [(AlertType.HALT_KILL, AlertSeverity.CRITICAL, _KILL_MESSAGE)]
+    # One stop is one message (issue #690): the owner heard about the mismatch on
+    # the first beat that saw it, and the halt and the kill that followed from it
+    # are recorded and not sent.
+    assert [alert_type for alert_type, _, _ in sink.delivered] == [
+        AlertType.RECONCILIATION_MISMATCH
+    ]
+    assert ("riskkernel", AlertSeverity.CRITICAL.value, _KILL_MESSAGE) in (
+        _alert_rows(deps)
+    )
 
 
 def test_a_kill_releases_the_paper_loops_active_capital_reservations(
@@ -1581,7 +1586,11 @@ def test_a_composed_kill_ledgers_the_same_delivery_evidence_on_both_alert_rows(
     assert modes == ["PAPER", "KILLED"]
     assert captured_deps[0].kernel.mode is Mode.KILLED
     assert sink.delivered == [
-        (AlertType.HALT_KILL, AlertSeverity.CRITICAL, _KILL_MESSAGE)
+        (
+            AlertType.HALT_KILL,
+            AlertSeverity.CRITICAL,
+            as_sent(AlertType.HALT_KILL, _KILL_MESSAGE),
+        )
     ]
     assert rows == [
         ("pipeline", delivered_payload),
@@ -1662,7 +1671,11 @@ def test_a_composed_kill_whose_sink_fails_ledgers_the_fallback_not_its_text(
     assert modes == ["PAPER", "KILLED"]
     assert captured_deps[0].kernel.mode is Mode.KILLED
     assert sink.attempts == [
-        (AlertType.HALT_KILL, AlertSeverity.CRITICAL, _KILL_MESSAGE)
+        (
+            AlertType.HALT_KILL,
+            AlertSeverity.CRITICAL,
+            as_sent(AlertType.HALT_KILL, _KILL_MESSAGE),
+        )
     ]
     assert rows == [
         ("pipeline", failed_payload),
@@ -1887,7 +1900,11 @@ def test_a_kill_whose_venue_refuses_the_cancel_all_says_so_and_leaks_nothing(
         }
     ]
     assert sink.delivered == [
-        (AlertType.HALT_KILL, AlertSeverity.CRITICAL, expected_message)
+        (
+            AlertType.HALT_KILL,
+            AlertSeverity.CRITICAL,
+            as_sent(AlertType.HALT_KILL, expected_message),
+        )
     ]
     assert expected_message.encode() in on_disk
     assert _VENUE_FAILURE_DETAIL.encode() not in on_disk

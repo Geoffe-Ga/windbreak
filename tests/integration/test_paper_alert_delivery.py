@@ -59,6 +59,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from tests.alert_words import as_sent
 from tests.integration.conftest import FIXED_NOW_EPOCH_S, ledger_path_for
 from windbreak.alerts.registry import AlertSeverity, AlertType
 from windbreak.ledger.store import SqliteLedgerStore
@@ -329,7 +330,11 @@ def test_a_paper_verification_mismatch_is_delivered_to_the_configured_sink(
     on_beat(2)
 
     assert sink.delivered == [
-        (AlertType.RECONCILIATION_MISMATCH, AlertSeverity.CRITICAL, _MISMATCH_MESSAGE)
+        (
+            AlertType.RECONCILIATION_MISMATCH,
+            AlertSeverity.CRITICAL,
+            as_sent(AlertType.RECONCILIATION_MISMATCH, _MISMATCH_MESSAGE),
+        )
     ]
 
 
@@ -384,7 +389,7 @@ def test_a_paper_loop_with_no_configured_sink_still_beats_and_logs(
         record.getMessage()
         for record in caplog.records
         if record.name == "windbreak.alerts" and record.levelno == logging.CRITICAL
-    ] == [_MISMATCH_MESSAGE]
+    ] == [as_sent(AlertType.RECONCILIATION_MISMATCH, _MISMATCH_MESSAGE)]
     assert _ledgered_alerts(ledger_path) == [("critical", _MISMATCH_MESSAGE)]
 
 
