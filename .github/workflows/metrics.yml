@@ -63,9 +63,11 @@ jobs:
 
       - name: Summary
         run: |
-          echo "## 📊 Metrics Dashboard Updated" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "Dashboard URL: https://geoffe-ga.github.io/windbreak/dashboard.html" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "### Latest Metrics" >> $GITHUB_STEP_SUMMARY
-          jq -r '.metrics | to_entries | .[] | "- **\(.key)**: \(.value)"' docs/metrics.json >> $GITHUB_STEP_SUMMARY || true
+          {
+            echo "## 📊 Metrics Dashboard Updated"
+            echo ""
+            echo "Dashboard URL: https://geoffe-ga.github.io/windbreak/dashboard.html"
+            echo ""
+            echo "### Latest Metrics"
+            jq -r '.metrics | to_entries | .[] | "- **\(.key)**: \(.value)"' docs/metrics.json || true
+          } >> "$GITHUB_STEP_SUMMARY"
