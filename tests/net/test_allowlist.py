@@ -1,72 +1,17 @@
-"""Failing-first tests for a structural outbound-network allowlist (issue #57,
-RED).
+"""Tests for `windbreak.net.allowlist`, the list of hosts a live run may reach.
 
-Issue #57's plan calls for the LIVE_MICRO deployment to be able to reach only
-an explicit, small set of hosts -- the exchange, the two forecast providers,
-and the configured alert sink -- and *nothing else*, mirroring
-`windbreak.forecast.sandbox.ResearchTools.fetch`'s structural (not
-prompt-based) egress gate: parse-differential SSRF screening, exact
-lowercased hostname matching, and fail-closed on any parse ambiguity.
+They cover:
 
-`windbreak/net/allowlist.py` has since shipped, so these tests are GREEN; the
-"proposed shape" notes below are retained as the record of what was agreed.
-Issue #274 added `OutboundAllowlist.require_host` (the non-URL screen an SMTP
-relay host goes through) and the `alerts.allowed_hosts` derivation in
-`allowlist_from_config`; both are covered near the bottom of this file.
-
-Proposed public shape (the implementation specialist must build to this
-exactly, or confirm/rename via the handoff):
-
-* ``EgressDeniedError(Exception)`` -- raised by ``OutboundAllowlist.require``
-  on any denial. A new class local to ``windbreak.net.allowlist``, distinct
-  from (but semantically identical to)
-  ``windbreak.forecast.sandbox.EgressDeniedError``, since the sandbox's
-  research-tool boundary and this outbound-connector boundary are separate
-  bounded contexts.
-* ``OutboundAllowlist(hosts: frozenset[str], *, recorder: EgressRecorder |
-  None = None)`` -- ``recorder`` is any object exposing
-  ``.record(event: windbreak.ledger.events.Event) -> None`` (the same duck
-  type ``ReservationLedger``/``HumanAckQueue``/``KillSwitch`` all take),
-  structurally satisfied by the local ``_RecordingRecorder`` fake below.
-
-  * ``.require(url: str) -> None`` -- raises ``EgressDeniedError`` for a
-    non-http(s) scheme, a missing host, a control/whitespace character
-    anywhere in the URL (mirroring
-    ``windbreak.forecast.sandbox._has_unsafe_url_chars``'s parse-differential
-    SSRF screen -- run *before* any URL parsing), or a host not on the
-    (case-insensitively matched) allowlist. Recording an ``"EgressDenied"``
-    event through ``recorder`` (when wired) happens *in addition to* raising,
-    never instead of it: a missing recorder must never change whether the
-    call raises.
-
-* ``allowlist_from_config(config: windbreak.config.schema.WindbreakConfig, *,
-  recorder: EgressRecorder | None = None) -> OutboundAllowlist`` -- derives
-  hosts from:
-
-  - ``config.exchange.provider`` -- ``"kalshi"`` contributes
-    ``"api.elections.kalshi.com"``; any other (unrecognized) provider name
-    contributes no host at all (fail closed on an unknown exchange).
-  - every ``ModelRef.provider`` across ``config.forecast.ensemble`` and
-    ``config.forecast.triage_model`` -- ``"anthropic"`` contributes
-    ``"api.anthropic.com"``, ``"openai"`` contributes ``"api.openai.com"``;
-    any other provider name (e.g. the default triage model's
-    ``"cheapest-adequate"``) contributes no host.
-  - ``config.alerts.allowed_hosts`` -- the operator's explicit declaration of
-    which alert-destination hosts this deployment may dial (issue #274, which
-    resolved the open question originally flagged here). Deliberately NOT the
-    per-sink ``base_url``/``url``/``smtp.host`` destinations: an allowlist
-    derived from the URLs it screens could never veto one of them. Empty by
-    default, so an undeclared deployment reaches no alert host.
-
-Issue #192 additionally derives hosts from ``config.forecast.research``
-(``windbreak.config.schema.ResearchSettings``, itself new in #192): the parsed
-host of ``research.search_endpoint_url`` and every entry of
-``research.allowed_research_hosts``, both additive with the exchange- and
-forecast-provider-host derivation above. The default, unconfigured
-``ResearchSettings()`` (a placeholder endpoint URL, an empty
-``allowed_research_hosts`` tuple) contributes zero hosts, mirroring every
-other "operator must fill this in" default's fail-closed behavior elsewhere
-in this module.
+* `OutboundAllowlist.require` -- an exact, case-insensitive host match over
+  http(s) only. A look-alike host, a missing host, another scheme, or a control
+  or whitespace character in the URL raises `EgressDeniedError`. A denial is also
+  recorded when a recorder is wired, and still raises when none is.
+* `OutboundAllowlist.require_host` -- the same check for a bare host, such as an
+  SMTP relay (issue #274).
+* `allowlist_from_config` -- which hosts a config adds: the exchange (the demo
+  host only in the demo environment), each model provider, the research search
+  endpoint and research hosts, and the alert hosts the operator declares. An
+  unknown provider, or a setting left at its placeholder, adds none.
 """
 
 from __future__ import annotations

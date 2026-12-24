@@ -33,12 +33,17 @@ import pytest
 
 from tests.research_costs import RECORDED_RESEARCH_COST_MICROS
 from windbreak.forecast.budget import (
+    BUDGET_SPEND_RECORDED_EVENT,
     InMemoryBudgetLedger,
     PerForecastBudgetExceededError,
     ResearchBudget,
 )
 from windbreak.forecast.calibration import CalibrationMap
-from windbreak.forecast.cassettes import ForbiddenLiveTransport
+from windbreak.forecast.cassettes import (
+    CassetteMissError,
+    ForbiddenLiveTransport,
+    LiveCallForbiddenError,
+)
 from windbreak.forecast.pipeline import (
     _ABSTENTION_RATIONALE_BY_REASON,
     ABSTENTION_ALL_VOTES_DISCARDED,
@@ -211,7 +216,7 @@ class _SucceedingProvider:
 class _FailingProvider:
     """A `ForecastProvider` double raising a fixed error on every call."""
 
-    def __init__(self, error: ProviderVoteError) -> None:
+    def __init__(self, error: Exception) -> None:
         """Store the error every `forecast` call raises.
 
         Args:
@@ -235,7 +240,7 @@ class _FailingProvider:
             quotes: The (unused) sanitized web quotes.
 
         Raises:
-            ProviderVoteError: The stored `self._error`, unconditionally.
+            Exception: The stored `self._error`, unconditionally.
         """
         raise self._error
 
@@ -693,3 +698,43 @@ def test_run_pipeline_charges_the_discarded_vote_cost_with_no_ledger_wired(
         )
 
     assert excinfo.value.cost_micros == _EXPECTED_CHARGE_MICROS
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(CassetteMissError("no recording"), id="missing_recording"),
+        pytest.param(LiveCallForbiddenError("no live calls"), id="forbidden_call"),
+    ],
+)
+def test_run_pipeline_charges_nothing_when_an_uncaught_error_ends_it(
+    market: NormalizedMarket,
+    baseline: BaselineQuoteSnapshot,
+    created_at: datetime,
+    research_tools: ResearchTools,
+    error: Exception,
+) -> None:
+    """The charge comes after the last vote, so an error before that skips it.
+
+    The research and the first vote were already paid for here, and neither is
+    booked. This pins what happens today (issue #261), so that moving the charge
+    is a choice and not an accident.
+    """
+    routes = _two_survivors_one_discard_routes()
+    routes[_MEMBER_B.model_version] = _FailingProvider(error)
+    ledger = InMemoryBudgetLedger()
+    budget = ResearchBudget(ledger=ledger)
+
+    with pytest.raises(type(error)):
+        run_pipeline(
+            market,
+            baseline,
+            transport=ForbiddenLiveTransport(),
+            created_at=created_at,
+            research_tools=research_tools,
+            budget=budget,
+            provider_factory=_routed_provider_factory(routes),
+        )
+
+    assert budget.day_spent_micros(at=created_at) == 0
+    assert ledger.events_by_type(BUDGET_SPEND_RECORDED_EVENT) == ()
