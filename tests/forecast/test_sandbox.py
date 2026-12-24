@@ -47,6 +47,7 @@ from windbreak.forecast.pipeline import run_pipeline
 from windbreak.forecast.records import forecast_record_to_payload
 from windbreak.forecast.sandbox import (
     EgressDeniedError,
+    ReadableSites,
     ResearchCache,
     ResearchTools,
     SandboxPathViolationError,
@@ -293,6 +294,95 @@ def test_fetch_allows_case_insensitive_allowlisted_host(tmp_path: Path) -> None:
     assert result == "case-content"
 
 
+# --- Any public site, except the ones never read (issue #651) ----------------
+
+#: The rule live research runs under when no hosts are listed.
+_ANY_PUBLIC_SITE = ReadableSites(
+    listed=None, refused_domains=frozenset({"kalshi.com", "kalshi.co"})
+)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://news.example/story?id=1",
+        "http://www.data.example.gov/table",
+        "https://NEWS.example/story",
+        "https://news.example:443/story",
+        "https://xn--caf-dma.example/",
+        "https://notkalshi.com/",
+        "https://kalshi.com.example/",
+    ],
+)
+def test_any_public_site_may_be_read(url: str) -> None:
+    """With no hosts listed, an ordinary public address is allowed."""
+    _ANY_PUBLIC_SITE.require(url)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://kalshi.com/markets/x",
+        "https://trading-api.kalshi.com/x",
+        "https://KALSHI.com/x",
+        "https://kalshi.com./x",
+        "https://demo-api.kalshi.co/x",
+    ],
+)
+def test_the_exchange_is_never_read(url: str) -> None:
+    """The exchange's pages show the price, so no spelling of it gets through."""
+    with pytest.raises(EgressDeniedError, match="never read"):
+        _ANY_PUBLIC_SITE.require(url)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://user@news.example/",
+        "https://news.example\\@kalshi.example/",
+        "https://%6balshi.com/",
+        "https://\uff4balshi.com/",
+        "https://news.example:8080/",
+        "https://localhost/",
+        "https://[::1]/",
+        "https://.example/",
+        "ftp://news.example/",
+        "https:///story",
+        "https://news.example/a b",
+    ],
+)
+def test_an_address_two_parsers_could_read_differently_is_refused(url: str) -> None:
+    """A public site has a plain name and a standard port; nothing else does."""
+    with pytest.raises(EgressDeniedError):
+        _ANY_PUBLIC_SITE.require(url)
+
+
+def test_a_refused_domain_stays_refused_when_it_is_listed() -> None:
+    """Listing the exchange doesn't make it readable."""
+    sites = ReadableSites(
+        listed=frozenset({"kalshi.com"}), refused_domains=frozenset({"kalshi.com"})
+    )
+
+    with pytest.raises(EgressDeniedError, match="never read"):
+        sites.require("https://kalshi.com/x")
+
+
+def test_tools_with_no_listed_hosts_read_any_public_site(tmp_path: Path) -> None:
+    """``allowed_hosts=None`` reaches the rule, and so do the refused domains."""
+    tools = build_research_tools(
+        allowed_hosts=None,
+        refused_domains=("Kalshi.com",),
+        cache_dir=tmp_path,
+        search_transport=_EmptySearchTransport(),
+        fetch_transport=_StaticFetchTransport("page text"),
+        max_bytes=DEFAULT_RESEARCH_CACHE_MAX_BYTES,
+    )
+
+    assert tools.fetch("https://anywhere.example/story") == "page text"
+    with pytest.raises(EgressDeniedError):
+        tools.fetch("https://kalshi.com/markets/x")
+
+
 def test_fetch_returns_transport_content_for_allowlisted_host(tmp_path: Path) -> None:
     """A fetch of an allowlisted host returns exactly what the transport returns."""
     tools = _build_tools(tmp_path, fetch_content="hello-world")
@@ -446,6 +536,7 @@ def test_build_research_tools_signature_has_no_privileged_parameters() -> None:
         "search_transport",
         "fetch_transport",
         "max_bytes",
+        "refused_domains",
     }
 
 
