@@ -40,6 +40,7 @@ raw-substring re-check and fail closed.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import Final, TypeAlias
@@ -77,15 +78,22 @@ RESPONSE_FAILURE_LINE_FORGERY: Final = "line_forgery"
 #: forged line where a ``\n``-only guard saw none.
 _LINE_BREAK_CHARS: Final[tuple[str, ...]] = ("\n", "\r")
 
-#: The JSON key tokens a tool-call lure uses; a vote response carrying any of
-#: them is discarded rather than trusted (SPEC S8.5). Matching is a plain
-#: substring test, so a legitimate vote response that happens to contain the
-#: quoted literal ``"tool"`` is discarded conservatively -- an intentional
-#: fail-closed tradeoff, and only a discard signal (probability never derives
-#: from response text); broader marker coverage is tracked as a hardening
-#: follow-up.
-TOOL_CALL_MARKERS: Final[frozenset[str]] = frozenset(
-    {'"tool"', '"tool_call"', '"function_call"'}
+#: The names a tool call goes by that nobody writes in ordinary prose.
+_CALL_NAMES: Final = r"(?:tool_?calls?|tool_?use|function_?calls?)"
+
+#: How a tool-call lure is spelled; text holding one is discarded rather than
+#: trusted (SPEC S8.5). It is only a discard signal, since no probability derives
+#: from response text, so it errs toward precision (issue #101): the plain word
+#: ``tool``, quoted or not, is a lure only as the key of an object.
+_TOOL_CALL_LURE: Final = re.compile(
+    rf"""
+      ["']{_CALL_NAMES}\\?["']                # "tool_call", 'function_call'
+    | ["']tool\\?["']\s*:                    # "tool": as a key, escaped or not
+    | ^[\s-]*{_CALL_NAMES}\s*:               # tool_call: at the start of a line
+    | ```\s*(?:{_CALL_NAMES}|tool_code)\b    # a fenced block of it
+    | </?\s*{_CALL_NAMES}\b                  # <tool_call>
+    """,
+    re.IGNORECASE | re.MULTILINE | re.VERBOSE,
 )
 
 #: Response-failure code: the response is not a schema-valid vote object at all
@@ -180,11 +188,28 @@ _VOID_TAGS: Final[frozenset[str]] = frozenset(
     }
 )
 
-#: Space-stripped inline-``style`` fragments that mark an element as hidden; an
-#: element whose ``style`` contains any of them has its subtree discarded.
-_HIDDEN_STYLE_TOKENS: Final[frozenset[str]] = frozenset(
-    {"display:none", "visibility:hidden", "font-size:0"}
-)
+#: Inline-``style`` declarations that hide an element by themselves, each a property
+#: and the whole of the value that hides it. An element carrying one has its subtree
+#: discarded. Text hidden by a page's stylesheet can't be recognized, because that
+#: takes a CSS engine; like all page text it still reaches a prompt only as data.
+_ZERO: Final = r"[+-]?(?:0+\.?0*|\.0+)(?:[a-z]+|%)?"
+_FAR_AWAY: Final = r"-\d{3,}(?:\.\d+)?(?:[a-z]+|%)"
+_HIDING_DECLARATIONS: Final = {
+    "display": re.compile("none"),
+    "visibility": re.compile("hidden|collapse"),
+    "content-visibility": re.compile("hidden"),
+    "opacity": re.compile(_ZERO),
+    "font-size": re.compile(_ZERO),
+    "text-indent": re.compile(_FAR_AWAY),
+    "clip-path": re.compile(r"inset\((?:[5-9]\d|100)%.*\)|circle\(0.*\)"),
+    "transform": re.compile(r".*scale\(0\).*"),
+}
+
+#: The properties that push a positioned element off the page.
+_OFFSETS: Final = ("left", "right", "top", "bottom")
+
+#: The properties that, at zero, leave no room for an element's text.
+_SIZES: Final = ("width", "height", "max-width", "max-height")
 
 
 @dataclass(frozen=True, slots=True)
@@ -260,6 +285,37 @@ class _ElementFrame:
     hidden: bool
 
 
+def _declarations(style: str) -> dict[str, str]:
+    """Read an inline ``style`` value.
+
+    Args:
+        style: The raw value.
+
+    Returns:
+        Each property's last value, lowercased, without spaces, comments or
+        ``!important``.
+    """
+    plain = re.sub(r"/\*.*?\*/|\s|!\s*important", "", style.lower(), flags=re.DOTALL)
+    pairs = (part.partition(":") for part in plain.split(";"))
+    return {name: value for name, _, value in pairs}
+
+
+def _matches_any(
+    declared: dict[str, str], names: tuple[str, ...], pattern: str
+) -> bool:
+    """Return whether any of ``names`` is declared with a value like ``pattern``.
+
+    Args:
+        declared: The declarations.
+        names: The properties to look at.
+        pattern: What the whole value must match.
+
+    Returns:
+        Whether one does.
+    """
+    return any(re.fullmatch(pattern, declared.get(name, "")) for name in names)
+
+
 def _style_hides(value: str | None) -> bool:
     """Return whether an inline ``style`` value marks its element hidden.
 
@@ -268,13 +324,26 @@ def _style_hides(value: str | None) -> bool:
             attribute.
 
     Returns:
-        ``True`` if the space-stripped, lowercased style contains any hidden
-        token (``display:none`` / ``visibility:hidden`` / ``font-size:0``).
+        ``True`` if a declaration hides it alone (:data:`_HIDING_DECLARATIONS`),
+        or it is positioned off the page, clipped to nothing, or has no size and
+        cuts off what doesn't fit.
     """
     if value is None:
         return False
-    condensed = value.lower().replace(" ", "")
-    return any(token in condensed for token in _HIDDEN_STYLE_TOKENS)
+    declared = _declarations(value)
+    if any(
+        hiding.fullmatch(declared.get(name, ""))
+        for name, hiding in _HIDING_DECLARATIONS.items()
+    ):
+        return True
+    if declared.get("position") in {"absolute", "fixed"} and (
+        _matches_any(declared, _OFFSETS, _FAR_AWAY)
+        or _matches_any(declared, ("clip",), r"rect\((?:[01](?:px)?,?){4}\)")
+    ):
+        return True
+    return declared.get("overflow") in {"hidden", "clip"} and _matches_any(
+        declared, _SIZES, _ZERO
+    )
 
 
 def _attribute_hides(name: str, value: str | None) -> bool:
@@ -313,7 +382,8 @@ class _VisibleTextParser(HTMLParser):
 
     Text inside a suppressed subtree (``<script>``, ``<style>``, ...) or a
     hidden element (``hidden`` / ``aria-hidden`` / a hiding inline ``style``)
-    is dropped; everything else is retained. Entity and character references are
+    is dropped, leaving a space so that the words on either side stay two (issue
+    #101); everything else is retained. Entity and character references are
     kept *verbatim* in their original encoded form (``convert_charrefs=False``,
     re-emitted by :meth:`handle_entityref` / :meth:`handle_charref`). Preserving
     them, rather than decoding, serves the raw-hash contract in two ways: a
@@ -348,13 +418,14 @@ class _VisibleTextParser(HTMLParser):
         """
         if tag in _VOID_TAGS:
             return
-        self._stack.append(
-            _ElementFrame(
-                tag=tag,
-                suppressed=tag in _SUPPRESSED_TAGS,
-                hidden=_attrs_hidden(attrs),
-            )
+        frame = _ElementFrame(
+            tag=tag,
+            suppressed=tag in _SUPPRESSED_TAGS,
+            hidden=_attrs_hidden(attrs),
         )
+        if frame.suppressed or frame.hidden:
+            self._parts.append(" ")
+        self._stack.append(frame)
 
     def handle_endtag(self, tag: str) -> None:
         """Pop back to the most recent matching start tag, if any.
@@ -705,7 +776,7 @@ def screen_untrusted_text(text: str) -> str | None:
     """
     if _contains_delimiter(text):
         return RESPONSE_FAILURE_DELIMITER_FORGERY
-    if any(marker in text for marker in TOOL_CALL_MARKERS):
+    if _TOOL_CALL_LURE.search(text):
         return RESPONSE_FAILURE_TOOL_CALL_LURE
     return None
 

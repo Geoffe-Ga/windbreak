@@ -44,6 +44,7 @@ valid drivers without any config dependency.
 from __future__ import annotations
 
 import hashlib
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC
 from typing import TYPE_CHECKING, Final, Protocol
@@ -62,6 +63,7 @@ from windbreak.forecast.sanitize import (
 from windbreak.timekeeping import require_aware
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from datetime import datetime
 
     from windbreak.connector.models import NormalizedMarket
@@ -326,6 +328,44 @@ class ProviderError(Exception):
     """Root exception for every failure crossing the forecast provider seam."""
 
 
+@dataclass(frozen=True, slots=True)
+class Bill:
+    """What a provider said a call used, though its answer couldn't be (#704).
+
+    Attributes:
+        model_version: The model that was asked.
+        usage: The tokens it billed.
+        searches: How many paid web searches it made.
+    """
+
+    model_version: str
+    usage: TokenUsage
+    searches: int = 0
+
+
+@contextmanager
+def billed_as(
+    model_version: str, usage: TokenUsage | None, *, searches: int = 0
+) -> Iterator[None]:
+    """Note what a reply was billed on any failure to use it.
+
+    Args:
+        model_version: The model that was asked.
+        usage: The tokens the reply reported, or ``None`` when it reported none,
+            in which case nothing is noted: its cost isn't known.
+        searches: How many paid web searches it made (keyword-only).
+
+    Yields:
+        Nothing. The reply is read inside.
+    """
+    try:
+        yield
+    except ProviderVoteError as error:
+        if usage is not None and error.bill is None:
+            error.bill = Bill(model_version, usage, searches)
+        raise
+
+
 class ProviderVoteError(ProviderError):
     """Root for a single ensemble vote's failure crossing the provider seam.
 
@@ -346,7 +386,11 @@ class ProviderVoteError(ProviderError):
             Defaults to ``0`` on construction;
             :class:`~windbreak.forecast.providers.retry.RetryingProvider` sets
             the accumulated total across all retried attempts before re-raising.
+        bill: What the provider said the call used, or ``None`` when no reply
+            said (issue #704). Set by :func:`billed_as`.
     """
+
+    bill: Bill | None = None
 
     def __init__(
         self,
@@ -769,20 +813,14 @@ def screen_market_metadata(market: NormalizedMarket) -> None:
       already declared to be data. It is screened for delimiters and tool-call
       markers exactly as before.
 
-    The *whole* S8.5 screen is applied, tool-call markers included, not only the
-    delimiter check issue #265 names. That carries a deliberate availability
-    cost, decided rather than inherited:
-    :data:`~windbreak.forecast.sanitize.TOOL_CALL_MARKERS` matches by plain
-    substring, so a legitimate title quoting a marker word -- ``Will OpenAI ship
-    a "tool" API before 2026?`` -- makes its market unforecastable across every
-    ensemble member, not merely discarded for one response. The justification
-    ``sanitize`` records for that substring test ("only a discard signal")
-    genuinely does not transfer here, so it is re-argued on its own terms: a
-    skipped market is a missed opportunity, while a forecast of a question
-    nobody asked is a priced trade on a forged prompt, and the two are not
-    symmetric. Honouring only a chosen verdict would also fail *open* the day
-    the screen learns a new one. The cost is pinned by test rather than left
-    undiscovered.
+    The *whole* S8.5 screen is applied, tool-call lures included, not only the
+    delimiter check issue #265 names. A legitimate title that spells one, such as
+    one quoting ``"tool_call"``, makes its market unforecastable, not merely
+    discarded for one response. That cost is accepted: a skipped market is a missed
+    opportunity, while a forecast of a question nobody asked is a priced trade on a
+    forged prompt. Honouring only a chosen verdict would also fail *open* the day
+    the screen learns a new one. A title that merely quotes the word ``"tool"``
+    passes (issue #101).
 
     Args:
         market: The market whose metadata is about to cross the provider seam.

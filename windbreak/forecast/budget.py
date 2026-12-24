@@ -72,6 +72,8 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
     from datetime import datetime
 
+    from windbreak.forecast.providers.base import Bill
+
 #: What one web search costs unless the operator configures the price of the
 #: service they use, in micros. One cent is the upper end of what search services
 #: publish, so an operator who sets nothing overstates the bill.
@@ -430,6 +432,17 @@ class ModelRateTable:
             MICROS_PER_MILLION_TOKENS_DENOMINATOR,
             rounding=RoundingDirection.OVERSTATE_COST,
         )
+
+    def price(self, bill: Bill) -> int:
+        """Return what the tokens on ``bill`` cost, in micros.
+
+        Args:
+            bill: What a reply that couldn't be used was billed.
+
+        Returns:
+            The cost. Its searches aren't tokens, so they aren't in it.
+        """
+        return self.micros_for(model_version=bill.model_version, usage=bill.usage)
 
 
 #: Per-attempt list price for the OpenAI provider, in micros.

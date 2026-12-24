@@ -5,7 +5,7 @@ backing the new `windbreak.forecast.providers.search_live.LiveSearchTransport`
 / `windbreak.forecast.providers.fetch_live.LiveFetchTransport` pair -- and its
 `forecast.research` YAML round-trip through `load_config`: every field parses
 via the loader's existing generic dataclass coercion (no bespoke loader code
-required, exactly like `forecast.futuresearch`), every field falls back to its
+required, exactly like `forecast.provider_transport`), every field falls back to its
 schema default when the section or key is omitted, and an unknown key under
 `forecast.research` is fatal, naming the full dotted path. Per SPEC §6.1's
 integer-units invariant, `ResearchSettings` carries only integer/string/tuple
@@ -74,7 +74,7 @@ def test_research_settings_is_frozen() -> None:
 
 def test_research_settings_defaults_are_fail_closed_operator_placeholders() -> None:
     """The bare no-arg default matches the "operator must configure this"
-    idiom `AlertSink`/`ModelRef`/`FutureSearchProviderSettings` all use for a
+    idiom `AlertSink`/`ModelRef`/`ModelTokenPrice` all use for a
     field with no safe real-world default. `allowed_research_hosts` defaults
     empty, so it adds no host to the credentialed egress allowlist; pages are
     read under research's own public-site rule instead.

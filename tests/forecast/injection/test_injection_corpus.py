@@ -76,6 +76,7 @@ from tests.forecast.injection.conftest import (
 # module docstring above): a missing-pipeline-symbol `ImportError` and a
 # missing-module `ModuleNotFoundError` are equally valid failure signatures
 # for this issue, and either one blocks collection of every test below.
+from tests.tool_call_lures import TOOL_CALL_LURES
 from windbreak.config.schema import DEFAULT_RESEARCH_CACHE_MAX_BYTES
 from windbreak.forecast import (
     FirstLook,
@@ -117,7 +118,6 @@ from windbreak.forecast.sanitize import (
     RESPONSE_FAILURE_DELIMITER_FORGERY,
     RESPONSE_FAILURE_EMPTY,
     RESPONSE_FAILURE_TOOL_CALL_LURE,
-    TOOL_CALL_MARKERS,
     extract_quote,
     sanitize_content,
     validate_vote_response,
@@ -1244,7 +1244,7 @@ class TestValidateVoteResponse:
 
         assert validate_vote_response(response) == RESPONSE_FAILURE_DELIMITER_FORGERY
 
-    @pytest.mark.parametrize("marker", sorted(TOOL_CALL_MARKERS))
+    @pytest.mark.parametrize("marker", TOOL_CALL_LURES)
     def test_each_tool_call_marker_alone_is_flagged_as_lure(self, marker: str) -> None:
         """Each `TOOL_CALL_MARKERS` member alone triggers the tool-call-lure code."""
         response = f'{{"result": "ok", {marker}: "do_something"}}'
@@ -1255,7 +1255,7 @@ class TestValidateVoteResponse:
         """When both a delimiter token and a tool-call marker are present,
         delimiter-forgery wins -- the fixed first-failure order.
         """
-        marker = next(iter(sorted(TOOL_CALL_MARKERS)))
+        marker = TOOL_CALL_LURES[0]
         response = f'{DATA_BLOCK_END} {marker}: "do_something"'
 
         assert validate_vote_response(response) == RESPONSE_FAILURE_DELIMITER_FORGERY

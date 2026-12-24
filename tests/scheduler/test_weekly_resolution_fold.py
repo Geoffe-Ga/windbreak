@@ -38,7 +38,13 @@ import pytest
 
 from windbreak.evaluation.ingest import MarketResolved
 from windbreak.evaluation.resolution import ResolutionOutcome
-from windbreak.ledger.events import ConfigLoaded, Event, ForecastCreated
+from windbreak.ledger.events import (
+    CanaryVerdictRecorded,
+    ConfigLoaded,
+    Event,
+    ForecastCreated,
+    ProviderVoteRecorded,
+)
 from windbreak.ledger.store import SqliteLedgerStore
 from windbreak.scheduler.weekly_data import weekly_report_body
 
@@ -604,3 +610,69 @@ def test_an_unparseable_created_at_is_refused_naming_the_offending_row(
     assert str(exc_info.value) == (
         "ledger row at sequence_number=2 carries an unparseable created_at: 'whenever'"
     )
+
+
+def _vote(provider: str, *, cost_micros: int, outcome: str) -> ProviderVoteRecorded:
+    """Return one vote on forecast ``fc-a``."""
+    return ProviderVoteRecorded(
+        component="scheduler",
+        forecast_id="fc-a",
+        market_ticker="MKT-A",
+        provider=provider,
+        model_version="v1",
+        vote_index=0,
+        cost_micros=cost_micros,
+        outcome=outcome,
+        failure_code="",
+    )
+
+
+def test_the_report_says_what_each_ai_provider_cost_and_how_it_did(
+    tmp_path: Path,
+) -> None:
+    """The section used to say "No data yet." however long the loop ran (#283)."""
+    store = _ScriptedStore(
+        tmp_path / "ledger.db",
+        [_BASE + timedelta(hours=hour) for hour in range(6)],
+    )
+    store.append(_config_loaded())
+    store.append(_forecast(forecast_id="fc-a", market_ticker="MKT-A"))
+
+    def providers() -> list[str]:
+        """Return the section's lines as the report stands."""
+        body = weekly_report_body(store.read_all(), today=_TODAY)
+        return body.split("## Providers", 1)[1].split("\n## ", 1)[0].strip().split("\n")
+
+    assert providers() == ["No data yet."]
+
+    store.append(_vote("openai", cost_micros=70_000, outcome="voted"))
+    store.append(_vote("anthropic", cost_micros=90_000, outcome="abstained"))
+    store.append(
+        CanaryVerdictRecorded(
+            component="canary",
+            provider="openai",
+            status="OK",
+            drift_kind="",
+            drift_score_ppm=0,
+            tolerance_ppm=50_000,
+            reported_version="v1",
+            pinned_versions=["v1"],
+        )
+    )
+    store.append(
+        _resolved(
+            market_ticker="MKT-A",
+            resolved_at=_BASE + timedelta(hours=4),
+            outcome=ResolutionOutcome.NO,
+        )
+    )
+
+    # Off by 0.25 where the price was off by 0.46: 1 - 0.0625 / 0.2116 of skill.
+    assert providers() == [
+        "provider=openai resolved=1 brier_skill_ppm=+704631 "
+        "cost_per_forecast=70000 abstain_rate=0% canary=OK",
+        "provider=anthropic resolved=0 brier_skill_ppm=n/a "
+        "cost_per_forecast=90000 abstain_rate=100% canary=n/a",
+        "fleet_cost_per_forecast_micros=1000000",
+        "fleet_cost_per_resolved_micros=1000000",
+    ]

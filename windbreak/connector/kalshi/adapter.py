@@ -39,7 +39,7 @@ appears anywhere.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, cast
@@ -679,7 +679,8 @@ class KalshiConnector:
         applied exactly as :meth:`list_markets` applies it, so every
         single-ticker read path refuses a non-binary (margin/perp/derivative)
         surface identically (SPEC §7.1), and the verdict is kept so a book read
-        straight after needs no catalog either.
+        straight after needs no catalog either. A market that is gone loses the
+        verdict it had (issue #701).
 
         Args:
             ticker: The market ticker to locate and gate.
@@ -707,7 +708,24 @@ class KalshiConnector:
             ):
                 raise UnknownMarketError(ticker)
             return raw
+        self._forget(ticker)
         raise UnknownMarketError(ticker)
+
+    def _forget(self, ticker: str) -> None:
+        """Drop what is remembered about a market the venue no longer lists.
+
+        Its book would otherwise be read for up to ``gate_ttl`` more (issue #701).
+
+        Args:
+            ticker: The market that is gone.
+        """
+        self._named_gates.pop(ticker, None)
+        if self._gate_index is not None and ticker in self._gate_index.verdicts:
+            verdicts = dict(self._gate_index.verdicts)
+            del verdicts[ticker]
+            self._gate_index = replace(
+                self._gate_index, verdicts=MappingProxyType(verdicts)
+            )
 
     def _raw_event(self, event_ticker: str) -> Mapping[str, Any] | None:
         """Return one parent event, asked for by name.

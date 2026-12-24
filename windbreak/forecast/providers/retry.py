@@ -7,8 +7,9 @@ inner :class:`~windbreak.forecast.providers.base.ForecastProvider` and adds
 four bounded guards:
 
 * **Bounded attempts** -- at most ``policy.max_attempts`` calls.
-* **A total deadline** -- a retry is skipped when its wait would push past the
-  run's budgeted wall-clock deadline.
+* **A total deadline** -- a retry is skipped when its wait would leave it no time
+  before the deadline, and no request may wait longer than what is left of it
+  (issue #700).
 * **Backoff / ``Retry-After``** -- exponential backoff between attempts, unless
   a :class:`~windbreak.forecast.providers.base.ProviderRateLimitedError` carries
   an explicit ``retry_after_seconds`` hint, which is honored instead.
@@ -51,11 +52,13 @@ figures now do two different jobs, and only one of them is money:
   with no configured rate, charges the table's fail-closed
   ``unmetered_micros`` -- never zero and never the list price.
 
-A *failed* attempt is still charged the list price it was gated at: it produced
-no response and therefore no usage to meter, and charging it the unmetered
-upper bound would let three transient timeouts exhaust a member's whole
-allowance. Neither figure can be zero, so no arrangement of successes and
-failures books a free vote.
+A *failed* attempt is booked at the closest figure there is (issue #704). One the
+provider refused, say for a bad key or for asking too often, did no work and is
+booked at nothing. One that answered with something unusable is booked at the
+tokens the reply reports. Anything else, a timeout above all, may have been billed
+and nobody can say, so it is booked at the list price it was gated at: charging it
+the unmetered upper bound would let three transient timeouts exhaust a member's
+whole allowance.
 
 Only a
 :class:`~windbreak.forecast.providers.base.ProviderVoteError` is caught: a
@@ -70,22 +73,30 @@ the whole retry schedule is deterministic and test-reproducible.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from http import HTTPStatus
 from typing import TYPE_CHECKING, Final, TypeVar
 
 from windbreak.forecast.providers.base import (
     ProviderCostOverrunError,
     ProviderHTTPError,
+    ProviderMarketMetadataRejectedError,
+    ProviderNotRoutableError,
     ProviderRateLimitedError,
     ProviderTimeoutError,
     ProviderVoteError,
 )
+from windbreak.forecast.providers.time_limit import finish_by
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from windbreak.connector.models import NormalizedMarket
     from windbreak.forecast.budget import ModelRateTable, ProviderPriceTable
-    from windbreak.forecast.providers.base import ForecastProvider, ProviderForecast
+    from windbreak.forecast.providers.base import (
+        Bill,
+        ForecastProvider,
+        ProviderForecast,
+    )
     from windbreak.forecast.records import BaselineQuoteSnapshot
     from windbreak.forecast.sanitize import Exhibit
 
@@ -113,6 +124,10 @@ _HTTP_SERVER_ERROR_CEILING: Final = 599
 
 #: Milliseconds per second, converting a ``Retry-After`` seconds hint to ms.
 _MS_PER_SECOND: Final = 1_000
+
+#: The least time a retry must have left, in milliseconds. A live request's limit is
+#: in whole seconds, so with less than one it couldn't be made.
+_LEAST_TIME_MS: Final = _MS_PER_SECOND
 
 
 def is_retryable_status(status_code: int) -> bool:
@@ -153,6 +168,43 @@ def _is_retryable(error: ProviderVoteError) -> bool:
     )
 
 
+def _was_refused(error: ProviderVoteError) -> bool:
+    """Return whether a request was turned away before any work was done on it.
+
+    Args:
+        error: The caught provider-vote failure.
+
+    Returns:
+        ``True`` for a rate limit, a request that was never sent, and an HTTP 4xx
+        other than 408, which says that the provider ran out of time.
+    """
+    if isinstance(error, ProviderHTTPError):
+        return (
+            HTTPStatus.BAD_REQUEST
+            <= error.status_code
+            < HTTPStatus.INTERNAL_SERVER_ERROR
+            and error.status_code != HTTPStatus.REQUEST_TIMEOUT
+        )
+    return isinstance(
+        error,
+        ProviderRateLimitedError
+        | ProviderNotRoutableError
+        | ProviderMarketMetadataRejectedError,
+    )
+
+
+def _got_no_reply(error: ProviderVoteError) -> bool:
+    """Return whether a request may have been worked on without an answer arriving.
+
+    Args:
+        error: The caught provider-vote failure.
+
+    Returns:
+        ``True`` for a timeout and for an HTTP failure.
+    """
+    return isinstance(error, ProviderTimeoutError | ProviderHTTPError)
+
+
 @dataclass(frozen=True, slots=True)
 class RetryPolicy:
     """The bounded-retry policy a :class:`RetryingProvider` enforces.
@@ -164,6 +216,7 @@ class RetryPolicy:
     Attributes:
         max_attempts: The maximum number of provider attempts.
         total_deadline_ms: The total wall-clock deadline for all attempts, in ms.
+            No request waits past it.
         backoff_base_ms: The exponential-backoff base wait, in ms.
         max_cost_micros: The affordability ceiling across all attempts, in micros.
     """
@@ -211,7 +264,8 @@ class RetrySchedule:
         Args:
             policy: The bounded-retry policy to enforce (keyword-only).
             price_micros: What one attempt is assumed to cost until it answers,
-                and what a failed one is booked at, in micros (keyword-only).
+                and what one whose cost can't be known is booked at, in micros
+                (keyword-only).
             monotonic_ms: An injected monotonic clock returning milliseconds
                 (keyword-only); no real clock default -- the caller owns time.
             sleep_ms: An injected sleep taking a millisecond wait (keyword-only);
@@ -222,7 +276,9 @@ class RetrySchedule:
         self._monotonic_ms = monotonic_ms
         self._sleep_ms = sleep_ms
 
-    def run(self, call: Callable[[], T]) -> tuple[T, int]:
+    def run(
+        self, call: Callable[[], T], *, price: Callable[[Bill], int]
+    ) -> tuple[T, int]:
         """Make ``call`` until it answers or a limit stops it.
 
         Before each attempt the affordability check refuses one whose price
@@ -234,6 +290,8 @@ class RetrySchedule:
 
         Args:
             call: The paid call to make.
+            price: What a reply that couldn't be used cost, from what it was billed,
+                in micros (keyword-only).
 
         Returns:
             What the call answered, and what the attempts that failed before it
@@ -252,12 +310,32 @@ class RetrySchedule:
             attempt += 1
             self._ensure_affordable(accrued)
             try:
-                return call(), accrued
+                with finish_by(deadline, self._monotonic_ms):
+                    return call(), accrued
             except ProviderVoteError as error:
-                accrued += self._price_micros
+                accrued += self._booked(error, price)
                 if not self._retry_after_failure(error, attempt, deadline):
                     error.cost_micros = accrued
                     raise
+
+    def _booked(self, error: ProviderVoteError, price: Callable[[Bill], int]) -> int:
+        """Return what one failed attempt is booked at, in micros (issue #704).
+
+        An attempt can be several requests, so an earlier one's bill counts even when
+        a later one was refused.
+
+        Args:
+            error: How it failed.
+            price: What a bill comes to.
+
+        Returns:
+            What it was billed, plus the list price if part of it may have cost
+            something that no bill shows.
+        """
+        billed = 0 if error.bill is None else price(error.bill)
+        if _was_refused(error) or (error.bill and not _got_no_reply(error)):
+            return billed
+        return billed + self._price_micros
 
     def _ensure_affordable(self, accrued: int) -> None:
         """Refuse the next attempt when its price would breach the ceiling.
@@ -280,8 +358,8 @@ class RetrySchedule:
         """Decide whether to retry after a caught failure, sleeping if so.
 
         A non-retryable fault, an exhausted attempt budget, or a wait that would
-        push past ``deadline`` all stop the loop (return ``False``); otherwise
-        the injected sleep is invoked for the computed wait and the loop
+        leave no time before ``deadline`` all stop the loop (return ``False``);
+        otherwise the injected sleep is invoked for the computed wait and the loop
         continues (return ``True``).
 
         Args:
@@ -297,7 +375,7 @@ class RetrySchedule:
         if attempt >= self._policy.max_attempts:
             return False
         wait = self._compute_wait(error, attempt)
-        if self._monotonic_ms() + wait > deadline:
+        if self._monotonic_ms() + wait + _LEAST_TIME_MS > deadline:
             return False
         self._sleep_ms(wait)
         return True
@@ -332,8 +410,8 @@ class RetryingProvider:
     exponential backoff (or an honored ``Retry-After`` hint) up to a bounded
     attempt count and total deadline, gating each attempt against an
     affordability ceiling at its provider's list price and charging the attempt
-    that succeeds at its own reported token usage. Every attempt made costs
-    something, so even a clean first-attempt success returns a forecast whose
+    that succeeds at its own reported token usage. Every answer costs something,
+    so even a clean first-attempt success returns a forecast whose
     ``cost_micros`` is strictly positive -- the wrapper is deliberately *not*
     invisible on the happy path, because that invisibility was issue #399's
     fail-open.
@@ -401,8 +479,8 @@ class RetryingProvider:
             quotes: The sanitized web quotes threaded into the vote prompt.
 
         Returns:
-            The inner forecast, its ``cost_micros`` bumped by each failed
-            attempt's list price plus the successful attempt's *metered* cost --
+            The inner forecast, its ``cost_micros`` bumped by what each failed
+            attempt is booked at plus the successful attempt's *metered* cost --
             so a live vote is never booked as free (issue #399) and never
             booked at a flat constant (issue #451).
 
@@ -413,7 +491,8 @@ class RetryingProvider:
                 fault exhausts the attempt or deadline budget.
         """
         forecast, accrued = self._schedule.run(
-            lambda: self._inner.forecast(market, baseline, vote_index, quotes)
+            lambda: self._inner.forecast(market, baseline, vote_index, quotes),
+            price=self._rate_table.price,
         )
         return self._finalize_success(forecast, accrued)
 

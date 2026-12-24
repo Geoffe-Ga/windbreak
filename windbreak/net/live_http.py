@@ -50,6 +50,7 @@ from windbreak.forecast.providers.base import (
     ProviderTimeoutError,
 )
 from windbreak.forecast.providers.http_cassettes import HttpResponse
+from windbreak.forecast.providers.time_limit import time_left_ms
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -94,8 +95,9 @@ class LiveHttpTransport:
                 (keyword-only).
             headers: The headers -- including any API key -- injected on each
                 send (keyword-only).
-            timeout_seconds: The per-request dial timeout, in whole seconds
-                (keyword-only).
+            timeout_seconds: The longest one request may wait, in whole seconds
+                (keyword-only). It waits less when the call it belongs to has less
+                time left.
         """
         self._session = session
         self._allowlist = allowlist
@@ -116,22 +118,33 @@ class LiveHttpTransport:
             EgressDeniedError: If the URL is off the allowlist -- raised before
                 the session is touched at all.
             ProviderTimeoutError: If the dial produced no response (a timeout, a
-                refused connection, a DNS failure), so the pipeline discards
-                this one vote rather than crashing the tick.
+                refused connection, a DNS failure), or there was no time left to
+                make it, so the pipeline discards this one vote rather than
+                crashing the tick.
         """
         self._allowlist.require(request.url)
+        timeout_seconds = self._time_allowed()
+        if timeout_seconds < 1:
+            raise ProviderTimeoutError
         try:
             response = self._session.request(
                 request.method,
                 request.url,
                 data=request.body.encode("utf-8"),
                 headers=self._headers,
-                timeout=self._timeout_seconds,
+                timeout=timeout_seconds,
                 allow_redirects=False,
             )
         except requests.RequestException as error:
             raise ProviderTimeoutError from error
         return _to_http_response(response)
+
+    def _time_allowed(self) -> int:
+        """Return how long a request may wait now, in whole seconds (issue #700)."""
+        left = time_left_ms()
+        if left is None:
+            return self._timeout_seconds
+        return min(self._timeout_seconds, left // _MS_PER_SECOND)
 
 
 def _content_type_of(headers: Mapping[str, str]) -> str:

@@ -147,6 +147,9 @@ OPENAI_PROVIDER = "openai"
 #: The votes aren't told the price (SPEC S8.2), so research mustn't find it out.
 _REFUSED_RESEARCH_DOMAINS: Final = frozenset({"kalshi.com", "kalshi.co"})
 
+#: Milliseconds per second.
+_MS_PER_SECOND: Final = 1_000
+
 #: ``source=`` token logged when a configuration file selected this run's
 #: replay-corpus section.
 REPLAY_CORPUS_SOURCE_CONFIGURED = "configuration"
@@ -516,11 +519,10 @@ def _require_routable(config: WindbreakConfig, provider_http: LiveProviderHttp) 
 
     ``EnsembleMemberConfig.provider`` is a free string, so nothing else stops an
     operator adding a provider with no live adapter, or simply a typo. Left
-    unchecked that
-    surfaces as a per-vote
-    :class:`~windbreak.forecast.providers.base.ProviderNotRoutableError`
-    mid-tick; refusing here turns it into a clean startup failure naming the
-    provider, which is what an operator can actually act on.
+    unchecked that surfaces as a per-vote
+    :class:`~windbreak.forecast.providers.base.ProviderNotRoutableError` mid-tick;
+    refusing here turns it into a clean startup failure naming the provider, which
+    is what an operator can actually act on.
 
     Args:
         config: The active configuration supplying the vote ensemble.
@@ -729,6 +731,8 @@ def build_researcher(config: WindbreakConfig, http: HttpTransport) -> AiResearch
             config,
             attempt_micros=RESEARCH_ATTEMPT_COST_MICROS,
             max_micros=FULL_PIPELINE_RESEARCH_COST_MICROS,
+            least_deadline_ms=config.forecast.research.model_timeout_seconds
+            * _MS_PER_SECOND,
         ),
         rate_table=rate_table_from_config(config),
         search_price_micros=config.forecast.research.search_price_micros,
@@ -775,7 +779,11 @@ def build_challenger(config: WindbreakConfig, http: HttpTransport) -> AiChalleng
 
 
 def _step_schedule(
-    config: WindbreakConfig, *, attempt_micros: int, max_micros: int
+    config: WindbreakConfig,
+    *,
+    attempt_micros: int,
+    max_micros: int,
+    least_deadline_ms: int = 0,
 ) -> RetrySchedule:
     """Build the retry schedule of one step before the votes.
 
@@ -783,12 +791,19 @@ def _step_schedule(
         config: The active configuration, whose retry policy it follows.
         attempt_micros: What a failed try is booked at (keyword-only).
         max_micros: The step's own spending limit (keyword-only).
+        least_deadline_ms: The least time the step may take, its retries included,
+            for one whose requests are longer than a vote's (keyword-only).
 
     Returns:
         The schedule.
     """
+    policy = retry_policy_from_config(config)
     return RetrySchedule(
-        policy=replace(retry_policy_from_config(config), max_cost_micros=max_micros),
+        policy=replace(
+            policy,
+            max_cost_micros=max_micros,
+            total_deadline_ms=max(policy.total_deadline_ms, least_deadline_ms),
+        ),
         price_micros=attempt_micros,
         monotonic_ms=monotonic_ms,
         sleep_ms=sleep_ms,

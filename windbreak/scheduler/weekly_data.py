@@ -59,14 +59,14 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from windbreak.evaluation.blend import (
     MIN_SCORED_FOR_REFIT,
     render_blend_lines,
     score_three_ways,
 )
-from windbreak.evaluation.costs import aggregate_research_costs
+from windbreak.evaluation.costs import CostMeter, aggregate_research_costs
 from windbreak.evaluation.ingest import (
     fold_resolutions,
     render_correction_lines,
@@ -83,12 +83,21 @@ from windbreak.evaluation.temporal import (
     TemporalContext,
     resolution_sequences_from_instants,
 )
+from windbreak.evaluation.track_records import provider_track_records
 from windbreak.ledger.rebuild import (
+    canary_status_read_model,
     equity_curve_read_model,
     positions_read_model,
+    provider_vote_costs_read_model,
     selector_decisions_read_model,
 )
+from windbreak.numeric.rounding import RoundingDirection, divide
 from windbreak.numeric.types import ProbabilityPpm
+from windbreak.reports.providers import (
+    FleetCostSummary,
+    ProviderReportRow,
+    render_provider_lines,
+)
 from windbreak.reports.sections import (
     render_decision_lines,
     render_equity_lines,
@@ -455,6 +464,58 @@ def build_weekly_note(records: list[LedgerRecord], *, today: date) -> WeeklyNote
     )
 
 
+def _provider_lines(
+    records: list[LedgerRecord], costs: CostMeter, forecast_count: int
+) -> str | None:
+    """Render what each AI provider cost and how it did (issue #283).
+
+    Args:
+        records: The full ledger read, in append order.
+        costs: The report's cost meter.
+        forecast_count: How many forecasts that meter covers.
+
+    Returns:
+        The section's body, or ``None`` when no provider ever voted.
+    """
+    voted = provider_vote_costs_read_model(records)
+    if not voted:
+        return None
+    earned = {record.provider: record for record in provider_track_records(records)}
+    canaries = {
+        data["provider"]: data["status"]
+        for row in canary_status_read_model(records)
+        for data in [cast("dict[str, str]", row["data"])]
+    }
+    rows = []
+    for row in voted:
+        provider = cast("str", row["provider"])
+        record = earned.get(provider)
+        rows.append(
+            ProviderReportRow(
+                provider=provider,
+                resolved=0 if record is None else record.resolved_count,
+                brier_skill_ppm=None if record is None else record.brier_skill_ppm,
+                abstain_rate_ppm=cast("int", row["abstain_rate_ppm"]),
+                cost_per_forecast_micros=cast("int", row["cost_per_forecast_micros"]),
+                canary_status=canaries.get(provider),
+            )
+        )
+    resolved = costs.cost_per_resolved_forecast_micros
+    return render_provider_lines(
+        tuple(rows),
+        fleet=FleetCostSummary(
+            cost_per_forecast_micros=divide(
+                costs.total_research_cost_micros,
+                forecast_count,
+                rounding=RoundingDirection.OVERSTATE_COST,
+            )
+            if forecast_count
+            else None,
+            cost_per_resolved_micros=None if resolved is None else resolved.value,
+        ),
+    )
+
+
 def weekly_report_body(records: list[LedgerRecord], *, today: date) -> str:
     """Fold a whole-ledger read into a rendered weekly report body (#188).
 
@@ -513,6 +574,7 @@ def weekly_report_body(records: list[LedgerRecord], *, today: date) -> str:
         equity_lines=render_equity_lines(equity_curve_read_model(records)),
         position_lines=render_position_lines(positions_read_model(records)),
         decision_lines=render_decision_lines(selector_decisions_read_model(records)),
+        provider_lines=_provider_lines(records, cost_meter, len(cost_rows)),
         correction_lines=render_correction_lines(fold.corrections),
     )
     return f"{note}\n\n---\n\n{detail}"

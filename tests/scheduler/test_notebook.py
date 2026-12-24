@@ -505,8 +505,11 @@ def test_no_answer_is_bought_that_could_break_the_month(
     assert ai.calls == 0
 
 
-def test_an_answer_that_cost_too_much_is_kept(store: SqliteLedgerStore) -> None:
+def test_an_answer_that_cost_too_much_is_kept(
+    store: SqliteLedgerStore, caplog: pytest.LogCaptureFixture
+) -> None:
     """The money is gone either way; the breach is ledgered and the answer is real.
+    The operator is told as it happens (issue #701).
     The limit is on the research and the answer together, so neither has to pass
     it alone.
     """
@@ -516,6 +519,8 @@ def test_an_answer_that_cost_too_much_is_kept(store: SqliteLedgerStore) -> None:
 
     assert isinstance(entry.outcome, AiForecast)
     assert len(_rows(store, "ResearchBudgetHalted")) == 1
+    [warning] = [record for record in caplog.records if record.levelname == "WARNING"]
+    assert "forecast of KXFED-27MAR cost more than one may" in warning.getMessage()
 
 
 def test_a_case_nobody_could_make_is_recorded_and_the_ai_still_answers(
@@ -563,6 +568,21 @@ def test_an_unknown_market_is_an_error_not_a_note(store: SqliteLedgerStore) -> N
         forecast_market(_deps(store, _Ai()), "NOPE")
 
     assert tuple(store.read_all()) == ()
+
+
+@pytest.mark.parametrize("method", ["get_market", "get_order_book"])
+def test_a_mistake_in_our_own_code_is_not_called_an_unreadable_market(
+    store: SqliteLedgerStore, monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    """It has to be seen as what it is to be fixed (issue #701)."""
+
+    def broken(_self: _Venue, _ticker: str) -> None:
+        raise TypeError("a mistake of ours")
+
+    monkeypatch.setattr(_Venue, method, broken)
+
+    with pytest.raises(TypeError, match="a mistake of ours"):
+        forecast_market(_deps(store, _Ai()), "KXFED-27MAR")
 
 
 def test_a_question_that_imitates_our_own_markers_is_refused(

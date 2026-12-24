@@ -38,6 +38,7 @@ from windbreak.forecast.providers._llm_http import (
     require_object,
     require_text,
 )
+from windbreak.forecast.providers.base import billed_as
 
 if TYPE_CHECKING:
     from windbreak.forecast.cassettes import LlmRequest
@@ -135,11 +136,9 @@ class AnthropicMessagesTransport:
         envelope = fetch_envelope(
             self._http, endpoint_url=self._endpoint_url, body=body
         )
-        return Completion(
-            text=_extract_completion_text(envelope.payload, envelope.fingerprint),
-            usage=extract_usage(
-                envelope.payload,
-                input_key=_INPUT_TOKENS_KEY,
-                output_key=_OUTPUT_TOKENS_KEY,
-            ),
+        usage = extract_usage(
+            envelope.payload, input_key=_INPUT_TOKENS_KEY, output_key=_OUTPUT_TOKENS_KEY
         )
+        with billed_as(request.model_version, usage):
+            text = _extract_completion_text(envelope.payload, envelope.fingerprint)
+        return Completion(text=text, usage=usage)

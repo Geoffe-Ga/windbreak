@@ -466,8 +466,10 @@ windbreak run --paper-books-dir ... --cassette-path ... --ledger-path ... \
   held to `research.fetch_max_bytes` and `research.fetch_timeout_seconds`.
   Kalshi's own site is never read, because its pages show the price.
 - **Every live vote is retried and priced.** `RetryingProvider` bounds attempts,
-  the total deadline, backoff, and spend from the `retry` block above, and
-  charges each failed attempt against the `prices` table. The cassette path is
+  the total deadline, backoff, and spend from the `retry` block above. No
+  request waits past `retry.total_deadline_ms`, retries included; web research
+  gets `research.model_timeout_seconds` when that is longer. A failed attempt
+  whose cost can't be known is charged against the `prices` table. The cassette path is
   deliberately *not* wrapped: billing a list price for a replayed call would
   corrupt the cost accounting the table exists to keep honest.
 - **Budget headroom.** `forecast.budget.per_forecast_micros` defaults to
@@ -2024,11 +2026,12 @@ under `config.forecast.budget`:
 **What is counted (issue #657).** A model call costs the tokens its reply says it
 used, at the published rates in `provider_transport.token_prices`. A web search
 the research model makes costs `forecast.research.search_price_micros` ($0.01,
-what both AI vendors publish) on top of its tokens. A replayed run costs nothing. Two cases are counted
-high on purpose, because the real cost can't be known: a call that failed is
+what both AI vendors publish) on top of its tokens. A replayed run costs nothing,
+and neither does a call the provider refused, such as one with a wrong key. A reply
+that couldn't be used costs the tokens it reports. Two cases are counted high on
+purpose, because the real cost can't be known: a call that never got an answer is
 counted at that provider's list price ($0.30 for research, $0.20 for the
-counterargument), and a reply with no
-token counts at $1.
+counterargument), and a reply with no token counts at $1.
 Rows written before this change booked a flat $3.00 per loop forecast, and count
 against the month they were written in.
 

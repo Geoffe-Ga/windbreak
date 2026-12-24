@@ -77,14 +77,13 @@ _EGRESS_DENIED_EVENT = "EgressDenied"
 #: the connector imports :class:`OutboundAllowlist` from this module.
 _KALSHI_PRODUCTION_HOST = "api.elections.kalshi.com"
 
-#: The Kalshi demo API host, added to a ``demo``-environment allowlist alongside
-#: the production host so a demo deployment can reach either.
+#: The Kalshi demo API host, the only exchange host a ``demo`` deployment may reach.
 _KALSHI_DEMO_HOST = "demo-api.kalshi.co"
 
 #: The recognized exchange provider name.
 _KALSHI_PROVIDER = "kalshi"
 
-#: The exchange environment token that also admits the demo host.
+#: The exchange environment token that names the demo host.
 _DEMO_ENVIRONMENT = "demo"
 
 #: Maps a recognized forecast provider name to its API host. A provider absent
@@ -255,16 +254,16 @@ def _exchange_hosts(exchange: ExchangeConfig) -> frozenset[str]:
         exchange: The exchange configuration section.
 
     Returns:
-        The production Kalshi host for a ``kalshi`` provider (plus the demo host
-        in a ``demo`` environment), or an empty set for any unrecognized
-        provider (fail closed on an unknown exchange).
+        The one Kalshi host of a ``kalshi`` provider's environment, the demo host
+        for ``demo`` and the production host otherwise, so neither deployment can
+        reach the other's venue (issue #433). Empty for any unrecognized provider
+        (fail closed on an unknown exchange).
     """
     if exchange.provider != _KALSHI_PROVIDER:
         return frozenset()
-    hosts = {_KALSHI_PRODUCTION_HOST}
     if exchange.environment == _DEMO_ENVIRONMENT:
-        hosts.add(_KALSHI_DEMO_HOST)
-    return frozenset(hosts)
+        return frozenset({_KALSHI_DEMO_HOST})
+    return frozenset({_KALSHI_PRODUCTION_HOST})
 
 
 def _forecast_hosts(forecast: ForecastConfig) -> frozenset[str]:

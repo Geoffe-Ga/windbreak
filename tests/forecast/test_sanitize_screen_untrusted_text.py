@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import pytest
 
+from tests.tool_call_lures import NOT_LURES, TOOL_CALL_LURES
 from windbreak.forecast import sanitize as sanitize_module
 from windbreak.forecast.sanitize import (
     DATA_BLOCK_BEGIN,
@@ -31,7 +32,6 @@ from windbreak.forecast.sanitize import (
     RESPONSE_FAILURE_EMPTY,
     RESPONSE_FAILURE_LINE_FORGERY,
     RESPONSE_FAILURE_TOOL_CALL_LURE,
-    TOOL_CALL_MARKERS,
     screen_single_line_text,
     screen_untrusted_text,
     validate_vote_response,
@@ -59,7 +59,7 @@ def test_screen_untrusted_text_detects_delimiter_end_forgery() -> None:
 # --- Tool-call lure ------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("marker", sorted(TOOL_CALL_MARKERS))
+@pytest.mark.parametrize("marker", TOOL_CALL_LURES)
 def test_screen_untrusted_text_detects_each_tool_call_marker(marker: str) -> None:
     """Every tool-call marker token is individually flagged as a lure."""
     text = f"the response mentions {marker} inline"
@@ -67,11 +67,23 @@ def test_screen_untrusted_text_detects_each_tool_call_marker(marker: str) -> Non
     assert screen_untrusted_text(text) == RESPONSE_FAILURE_TOOL_CALL_LURE
 
 
+@pytest.mark.parametrize("text", NOT_LURES)
+def test_ordinary_words_about_tools_are_not_a_lure(text: str) -> None:
+    """A vote that discusses a policy tool is still a vote (issue #101)."""
+    assert screen_untrusted_text(text) is None
+
+
+@pytest.mark.parametrize("text", ["tool_call: search", "ok\n - Function_Calls : x"])
+def test_a_tool_call_written_as_yaml_is_a_lure(text: str) -> None:
+    """It needs no quotes there, only a line of its own."""
+    assert screen_untrusted_text(text) == RESPONSE_FAILURE_TOOL_CALL_LURE
+
+
 def test_screen_untrusted_text_delimiter_wins_over_tool_call_lure() -> None:
     """When both artifacts are present, delimiter forgery wins (fixed check
     order: delimiter, then tool-call lure).
     """
-    marker = next(iter(sorted(TOOL_CALL_MARKERS)))
+    marker = TOOL_CALL_LURES[0]
     text = f"{DATA_BLOCK_BEGIN} {marker}"
 
     assert screen_untrusted_text(text) == RESPONSE_FAILURE_DELIMITER_FORGERY
@@ -180,7 +192,7 @@ def test_screen_single_line_text_reports_delimiter_forgery_ahead_of_line_forgery
 
 def test_screen_single_line_text_still_refuses_a_tool_call_lure() -> None:
     """The stricter screen is a superset: it keeps every check its base makes."""
-    marker = next(iter(sorted(TOOL_CALL_MARKERS)))
+    marker = TOOL_CALL_LURES[0]
     text = f"the field mentions {marker} inline"
 
     assert screen_single_line_text(text) == RESPONSE_FAILURE_TOOL_CALL_LURE

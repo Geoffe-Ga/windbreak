@@ -21,10 +21,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, Protocol
 
-from windbreak.forecast.budget import DEFAULT_SEARCH_PRICE_MICROS
+from windbreak.forecast.budget import (
+    DEFAULT_SEARCH_PRICE_MICROS,
+    PerForecastBudgetExceededError,
+)
 from windbreak.forecast.calibration import ensure_temporal_integrity
 from windbreak.forecast.citations import (
     content_hash_of,
@@ -65,7 +69,7 @@ from windbreak.forecast.sanitize import (
 from windbreak.timekeeping import iso_z
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Iterator, Mapping
     from datetime import datetime
 
     from windbreak.connector.models import NormalizedMarket
@@ -1089,17 +1093,13 @@ def _is_transport_failure(error: ProviderVoteError) -> bool:
 class _VoteCollection:
     """The outcome of driving every ensemble member's provider once.
 
-    Bundles the surviving forecasts with the aggregate cost and per-discard
-    transport classification of the *discarded* votes, so :func:`run_pipeline`
-    can both charge the failed spend and classify a zero/under-quorum-survivor
-    abstention -- while :func:`collect_model_votes` keeps its narrower,
-    forecasts-only contract.
+    Bundles the surviving forecasts with the transport classification of the
+    *discarded* votes, so :func:`run_pipeline` can classify a
+    zero/under-quorum-survivor abstention -- while :func:`collect_model_votes`
+    keeps its narrower, forecasts-only contract.
 
     Attributes:
         forecasts: The surviving provider forecasts, in call order.
-        discarded_cost_micros: The summed ``cost_micros`` of every discarded
-            vote's failure, charged into the research budget even though those
-            votes never reach aggregation.
         discard_transport_flags: Each discarded vote's
             :func:`_is_transport_failure` result, in discard order, used to
             distinguish a transport-only wipeout (no provider reached) from a
@@ -1107,7 +1107,6 @@ class _VoteCollection:
     """
 
     forecasts: tuple[ProviderForecast, ...]
-    discarded_cost_micros: int
     discard_transport_flags: tuple[bool, ...]
 
 
@@ -1128,10 +1127,22 @@ def _survival_outcome(forecast: ProviderForecast) -> str:
     return VOTE_OUTCOME_ABSTAINED if forecast.abstain else VOTE_OUTCOME_VOTED
 
 
+@dataclass(slots=True)
+class _Tab:
+    """What one run has spent so far.
+
+    Attributes:
+        micros: The total, in micros.
+    """
+
+    micros: int = 0
+
+
 def _collect_provider_forecasts(
     market: NormalizedMarket,
     baseline: BaselineQuoteSnapshot,
     *,
+    tab: _Tab,
     transport: LlmTransport,
     quotes: tuple[Exhibit, ...],
     recorder: _DiscardRecorder | None,
@@ -1146,15 +1157,17 @@ def _collect_provider_forecasts(
     screen-side rejection, a version drift, or a transport-class timeout/
     rate-limit/HTTP/cost-overrun fault) is *discarded* rather than crashing the
     whole run (#189, #193). A discarded vote is ledgered (when a recorder is
-    wired) with a fingerprint-only payload, its ``cost_micros`` accumulated for
-    the budget seam, and its :func:`_is_transport_failure` classification
-    collected so the caller can tell a transport wipeout (no provider reached)
-    from a screen-side or non-retryable-HTTP rejection. The result holds between
+    wired) with a fingerprint-only payload, and its
+    :func:`_is_transport_failure` classification collected so the caller can
+    tell a transport wipeout (no provider reached) from a screen-side or
+    non-retryable-HTTP rejection. The result holds between
     zero and ``len(members)`` surviving forecasts, in call order.
 
     Args:
         market: The market under forecast.
         baseline: The baseline quote snapshot.
+        tab: Where each vote's cost is added as soon as it is known, discarded
+            votes included (keyword-only).
         transport: The LLM transport the default fixture provider votes through.
         quotes: The sanitized web quotes threaded into each fixture vote prompt.
         recorder: The discard recorder, or ``None`` to ledger nothing.
@@ -1163,11 +1176,9 @@ def _collect_provider_forecasts(
             default fixture provider.
 
     Returns:
-        The surviving forecasts plus the discarded votes' aggregate cost and
-        per-discard transport-class flags.
+        The surviving forecasts plus the discarded votes' transport-class flags.
     """
     forecasts: list[ProviderForecast] = []
-    discarded_cost_micros = 0
     discard_transport_flags: list[bool] = []
     for index, member in enumerate(members):
         provider = _build_provider(provider_factory, transport, member)
@@ -1180,7 +1191,7 @@ def _collect_provider_forecasts(
             screen_market_metadata(market)
             forecast = provider.forecast(market, baseline, index, quotes)
         except ProviderVoteError as failed:
-            discarded_cost_micros += failed.cost_micros
+            tab.micros += failed.cost_micros
             discard_transport_flags.append(_is_transport_failure(failed))
             if recorder is not None:
                 recorder.record_discard(
@@ -1199,6 +1210,7 @@ def _collect_provider_forecasts(
                     failure_code=failed.failure_code,
                 )
             continue
+        tab.micros += forecast.cost_micros
         forecasts.append(forecast)
         if recorder is not None:
             recorder.record_vote_cost(
@@ -1211,7 +1223,6 @@ def _collect_provider_forecasts(
             )
     return _VoteCollection(
         forecasts=tuple(forecasts),
-        discarded_cost_micros=discarded_cost_micros,
         discard_transport_flags=tuple(discard_transport_flags),
     )
 
@@ -1284,6 +1295,7 @@ def collect_model_votes(
     collection = _collect_provider_forecasts(
         market,
         baseline,
+        tab=_Tab(),
         transport=transport,
         quotes=quotes,
         recorder=recorder,
@@ -1937,6 +1949,35 @@ def _charge_research(
         budget.charge_forecast(cost_micros, market_ticker=market.ticker, at=created_at)
 
 
+@contextmanager
+def _charged(
+    budget: ResearchBudget | None, market: NormalizedMarket, created_at: datetime
+) -> Iterator[_Tab]:
+    """Charge what a run spends, once, however it ends.
+
+    Args:
+        budget: The research budget, or ``None`` for a no-op.
+        market: The market under forecast, for the audit trail.
+        created_at: The run's creation instant, bucketing the spend to a day.
+
+    Yields:
+        The tab to add each cost to as soon as it is known.
+
+    Raises:
+        PerForecastBudgetExceededError: If the total exceeds the per-forecast
+            ceiling. An error that ended the run is raised in its place.
+    """
+    tab = _Tab()
+    try:
+        yield tab
+    except Exception:
+        if tab.micros:
+            with suppress(PerForecastBudgetExceededError):
+                _charge_research(budget, tab.micros, market, created_at)
+        raise
+    _charge_research(budget, tab.micros, market, created_at)
+
+
 def _open_budget_day(budget: ResearchBudget | None, created_at: datetime) -> int | None:
     """Open the budget's UTC day and return stage 5's page ceiling.
 
@@ -2010,17 +2051,15 @@ def _collect_votes(
     created_at: datetime,
     min_ensemble_votes: int,
     ledger: ForecastLedgerWriter | None,
-    budget: ResearchBudget | None,
     ensemble: tuple[EnsembleMemberLike, ...] | None,
     provider_factory: Callable[[EnsembleMemberLike], ForecastProvider] | None,
-    research_cost_micros: int,
+    tab: _Tab,
 ) -> _VoteBundle:
-    """Drive the vote stage, charge its spend, and classify any shortfall.
+    """Drive the vote stage, add up its spend, and classify any shortfall.
 
-    Collects one forecast per ensemble member (discarding per-vote failures),
-    charges the run's full spend -- what its research cost plus every
-    surviving *and* discarded vote's cost (an abstaining member is charged too:
-    it did call the provider) -- into ``budget``. It then partitions off any
+    Collects one forecast per ensemble member (discarding per-vote failures) and
+    adds every surviving *and* discarded vote's cost to ``tab`` (an abstaining
+    member's too: it did call the provider). It then partitions off any
     explicitly abstaining members (:func:`_partition_abstaining`): only the
     voting survivors build model votes and back the bundle's forecasts, while the
     abstainer count feeds the shortfall classification. The bundle's shortfall
@@ -2032,38 +2071,28 @@ def _collect_votes(
         baseline: The baseline quote snapshot the votes are struck against.
         transport: The LLM transport the default fixture provider votes through.
         quotes: The sanitized, verified web quotes threaded into each vote prompt.
-        created_at: The run's creation instant, bucketing the budget spend.
+        created_at: The run's creation instant, stamping the discard events.
         min_ensemble_votes: The minimum surviving votes a full record requires.
         ledger: The ledger writer for vote-discard events, or ``None``.
-        budget: The research budget to charge, or ``None`` for a no-op.
         ensemble: The vote ensemble to drive, or ``None`` for the pinned default.
         provider_factory: The caller's provider factory, or ``None`` for the
             default fixture provider.
-        research_cost_micros: What the run's research cost, in micros.
+        tab: What the run has spent so far, which the votes add to.
 
     Returns:
         The surviving votes and forecasts paired with the shortfall abstention
         reason, which is ``None`` when the quorum is met.
-
-    Raises:
-        PerForecastBudgetExceededError: If the run's research cost exceeds the
-            per-forecast ceiling.
     """
     collection = _collect_provider_forecasts(
         market,
         baseline,
+        tab=tab,
         transport=transport,
         quotes=quotes,
         recorder=_build_discard_recorder(ledger, created_at),
         members=_resolve_vote_ensemble(ensemble),
         provider_factory=provider_factory,
     )
-    cost_micros = (
-        research_cost_micros
-        + sum(forecast.cost_micros for forecast in collection.forecasts)
-        + collection.discarded_cost_micros
-    )
-    _charge_research(budget, cost_micros, market, created_at)
     voting_forecasts, abstain_count = _partition_abstaining(collection.forecasts)
     votes = tuple(_build_model_vote(forecast) for forecast in voting_forecasts)
     shortfall_reason = _vote_shortfall_reason(
@@ -2076,7 +2105,7 @@ def _collect_votes(
         votes=votes,
         forecasts=voting_forecasts,
         shortfall_reason=shortfall_reason,
-        cost_micros=cost_micros,
+        cost_micros=tab.micros,
     )
 
 
@@ -2232,9 +2261,10 @@ def run_pipeline(
     the day is exhausted, bounds stage 5's fetches to ``budget.max_pages``, and
     charges the run's research cost (raising fail-closed on a per-forecast
     overrun). That charge is made once, after the last vote is in, or when the
-    run abstains before any vote. An error that ends the run before then, such
-    as a missing recording, leaves nothing charged. Given identical inputs and
-    ``created_at``, two runs produce equal records and byte-identical payloads.
+    run abstains before any vote. An error that ends the run before then charges
+    what the finished steps cost, and is raised even if that is an overrun. Given
+    identical inputs and ``created_at``, two runs produce equal records and
+    byte-identical payloads.
 
     Args:
         market: The market under forecast.
@@ -2358,27 +2388,29 @@ def run_pipeline(
             abstention_reason=evidence.abstention_reason,
             research_cost_micros=evidence.cost_micros,
         )
-    counterargument = _argue_other_side(
-        challenger,
-        market,
-        quotes=evidence.quotes,
-        created_at=created_at,
-        ledger=ledger,
-    )
-    bundle = _collect_votes(
-        market,
-        baseline,
-        transport=transport,
-        quotes=evidence.quotes + _notes(counterargument),
-        created_at=created_at,
-        min_ensemble_votes=min_ensemble_votes,
-        ledger=ledger,
-        budget=budget,
-        ensemble=ensemble,
-        provider_factory=provider_factory,
-        research_cost_micros=evidence.cost_micros
-        + (0 if counterargument is None else counterargument.cost_micros),
-    )
+    with _charged(budget, market, created_at) as tab:
+        tab.micros += evidence.cost_micros
+        counterargument = _argue_other_side(
+            challenger,
+            market,
+            quotes=evidence.quotes,
+            created_at=created_at,
+            ledger=ledger,
+        )
+        if counterargument is not None:
+            tab.micros += counterargument.cost_micros
+        bundle = _collect_votes(
+            market,
+            baseline,
+            transport=transport,
+            quotes=evidence.quotes + _notes(counterargument),
+            created_at=created_at,
+            min_ensemble_votes=min_ensemble_votes,
+            ledger=ledger,
+            ensemble=ensemble,
+            provider_factory=provider_factory,
+            tab=tab,
+        )
     if bundle.shortfall_reason is not None:
         return _build_abstention_record(
             market=market,

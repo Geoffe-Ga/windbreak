@@ -22,7 +22,7 @@ from windbreak.ledger.store import SqliteLedgerStore
 from windbreak.main import main
 from windbreak.riskkernel.modes import Mode
 from windbreak.scheduler import loop
-from windbreak.scheduler.forecast_desk import BackgroundDesk
+from windbreak.scheduler.forecast_desk import BackgroundDesk, Question
 from windbreak.scheduler.loop import run_single_tick
 
 if TYPE_CHECKING:
@@ -266,3 +266,22 @@ def test_a_quick_answer_still_waits_for_the_next_beat(
     assert asked.forecast_ids == ()
     assert deps.desk.busy
     assert len(run_single_tick(deps, beat=2).forecast_ids) == 1
+
+
+def test_a_desk_whose_thread_was_told_to_exit_is_free_again(tmp_path: Path) -> None:
+    """Without an answer it would stay busy, and nothing would be asked again."""
+    desk = BackgroundDesk(lambda: SqliteLedgerStore(tmp_path / "ledger.db"))
+    question = Question("KXFED-27MAR", 5_000, datetime(2024, 12, 10, tzinfo=UTC))
+
+    def leave(_store: SqliteLedgerStore | None) -> None:
+        raise SystemExit
+
+    desk.ask(question, leave)
+    for thread in threading.enumerate():
+        if thread.name == "forecast":
+            thread.join(timeout=30)
+    answer = desk.collect()
+
+    assert answer is not None
+    assert isinstance(answer.error, SystemExit)
+    assert not desk.busy

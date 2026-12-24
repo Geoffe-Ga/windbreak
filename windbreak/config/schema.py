@@ -598,9 +598,9 @@ class ResearchSettings:
             it (issue #657). Both supported vendors publish one cent.
         model: The AI model that does the research. It also argues against the
             first answer before the votes (issue #653).
-        model_timeout_seconds: The longest one research request may take, in
-            whole seconds. Longer than a vote's, because the model reads several
-            pages before it answers.
+        model_timeout_seconds: The longest the research model may take, in whole
+            seconds, its retries included. Longer than a vote's, because the model
+            reads several pages before it answers.
     """
 
     search_endpoint_url: str = UNCONFIGURED_PLACEHOLDER
@@ -718,7 +718,8 @@ class ProviderRetryConfig:
         max_attempts: The maximum provider attempts (one initial call plus
             retries).
         total_deadline_ms: The total wall-clock deadline across all attempts,
-            in whole milliseconds.
+            in whole milliseconds. No request waits past it. Web research gets
+            ``research.model_timeout_seconds`` instead when that is longer.
         backoff_base_ms: The exponential-backoff base wait, in whole
             milliseconds; attempt ``n`` waits ``backoff_base_ms << (n - 1)``
             unless the provider supplies an explicit ``Retry-After`` hint.

@@ -1005,7 +1005,7 @@ def test_a_first_look_that_fails_makes_no_forecast_and_says_so(
     [look] = _payloads(pairs, _FIRST_LOOK_EVENT)
     assert (look["outcome"], look["first_look_ppm"]) == ("failed", None)
     assert look["failure_code"] == RESPONSE_FAILURE_HTTP_STATUS
-    assert look["cost_micros"] == 20_000
+    assert look["cost_micros"] == 0, "the key was refused"
     assert _payloads(pairs, _FORECAST_EVENT) == []
     assert f"no first look at {_TICKER}, so no forecast" in caplog.text
 

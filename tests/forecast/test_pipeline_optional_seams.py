@@ -712,19 +712,14 @@ def test_run_pipeline_charges_the_discarded_vote_cost_with_no_ledger_wired(
         pytest.param(LiveCallForbiddenError("no live calls"), id="forbidden_call"),
     ],
 )
-def test_run_pipeline_charges_nothing_when_an_uncaught_error_ends_it(
+def test_an_error_that_ends_the_run_still_charges_what_was_spent(
     market: NormalizedMarket,
     baseline: BaselineQuoteSnapshot,
     created_at: datetime,
     research_tools: ResearchTools,
     error: Exception,
 ) -> None:
-    """The charge comes after the last vote, so an error before that skips it.
-
-    The research and the first vote were already paid for here, and neither is
-    booked. This pins what happens today (issue #261), so that moving the charge
-    is a choice and not an accident.
-    """
+    """The research and the first vote were paid for before it went wrong."""
     routes = _two_survivors_one_discard_routes()
     routes[_MEMBER_B.model_version] = _FailingProvider(error)
     ledger = InMemoryBudgetLedger()
@@ -741,8 +736,35 @@ def test_run_pipeline_charges_nothing_when_an_uncaught_error_ends_it(
             provider_factory=_routed_provider_factory(routes),
         )
 
-    assert budget.day_spent_micros(at=created_at) == 0
-    assert ledger.events_by_type(BUDGET_SPEND_RECORDED_EVENT) == ()
+    assert budget.day_spent_micros(at=created_at) == (
+        RECORDED_RESEARCH_COST_MICROS + _MEMBER_A_COST_MICROS
+    )
+    assert len(ledger.events_by_type(BUDGET_SPEND_RECORDED_EVENT)) == 1
+
+
+def test_the_error_that_ended_the_run_is_raised_even_over_the_limit(
+    market: NormalizedMarket,
+    baseline: BaselineQuoteSnapshot,
+    created_at: datetime,
+    research_tools: ResearchTools,
+) -> None:
+    """Saying that it cost too much would hide what went wrong."""
+    routes = _two_survivors_one_discard_routes()
+    routes[_MEMBER_B.model_version] = _FailingProvider(CassetteMissError("none"))
+    ledger = InMemoryBudgetLedger()
+
+    with pytest.raises(CassetteMissError):
+        run_pipeline(
+            market,
+            baseline,
+            transport=ForbiddenLiveTransport(),
+            created_at=created_at,
+            research_tools=research_tools,
+            budget=ResearchBudget(ledger=ledger, per_forecast_micros=1),
+            provider_factory=_routed_provider_factory(routes),
+        )
+
+    assert len(ledger.events_by_type(BUDGET_SPEND_RECORDED_EVENT)) == 1
 
 
 def test_a_providers_own_citations_are_kept_but_never_count_as_checked(

@@ -28,6 +28,7 @@ from windbreak.forecast.providers import (
     ProviderHTTPError,
     ProviderMalformedResponseError,
 )
+from windbreak.forecast.providers.base import Bill
 from windbreak.forecast.providers.research import (
     MAX_FINDINGS,
     MAX_SEARCHES,
@@ -391,3 +392,37 @@ def test_a_refused_request_is_an_error(
 
     with pytest.raises(ProviderHTTPError):
         _model(build, http).ask("a question")
+
+
+@pytest.mark.parametrize(("build", "reply"), _VENDORS)
+def test_a_reply_that_hands_nothing_over_says_what_it_was_billed(
+    build: Callable[..., Any], reply: Callable[..., dict[str, Any]]
+) -> None:
+    """The searches and tokens were still paid for (issue #704)."""
+    http = _Vendor(_without_the_call(reply([finding()], searches=2)))
+
+    with pytest.raises(ProviderMalformedResponseError) as failed:
+        _model(build, http).ask("a question")
+
+    assert failed.value.bill == Bill("model-x", TokenUsage(20_000, 1_000), 2)
+
+
+def test_searches_that_cannot_be_counted_are_billed_as_the_most_allowed() -> None:
+    """The list of what was done is where they would have been counted."""
+    broken = openai_reply([]) | {"output": "text"}
+
+    with pytest.raises(ProviderMalformedResponseError) as failed:
+        _model(OpenAiResearchModel, _Vendor(broken)).ask("a question")
+
+    assert failed.value.bill == Bill("model-x", TokenUsage(20_000, 1_000), MAX_SEARCHES)
+
+
+def test_a_turn_that_fails_after_a_pause_keeps_the_bill_so_far() -> None:
+    """The first half was billed even though the second never came."""
+    half = anthropic_reply([], searches=2)
+    half["stop_reason"] = "pause_turn"
+
+    with pytest.raises(ProviderMalformedResponseError) as failed:
+        _model(AnthropicResearchModel, _Vendor(half, "not a reply")).ask("a question")
+
+    assert failed.value.bill == Bill("model-x", TokenUsage(20_000, 1_000), 2)

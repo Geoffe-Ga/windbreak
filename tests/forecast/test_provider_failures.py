@@ -648,8 +648,8 @@ def test_retrying_provider_deadline_exhaustion_stops_before_max_attempts(
 ) -> None:
     """A short total deadline halts retries before `max_attempts` is reached,
     even though the failure itself (a timeout) is otherwise retryable: the
-    first backoff wait (1000ms) fits the 1500ms deadline, but the second
-    (2000ms) would not.
+    first backoff wait (1000ms) leaves a second of the 2500ms deadline to ask
+    again in, but the second (2000ms) would not.
     """
     error = ProviderTimeoutError()
     inner = _FailingProvider(error)
@@ -658,7 +658,7 @@ def test_retrying_provider_deadline_exhaustion_stops_before_max_attempts(
         inner,
         clock=clock,
         policy=_retry_policy(
-            max_attempts=10, backoff_base_ms=1_000, total_deadline_ms=1_500
+            max_attempts=10, backoff_base_ms=1_000, total_deadline_ms=2_500
         ),
     )
 
@@ -714,7 +714,7 @@ def test_retrying_provider_does_not_retry_http_404(
     market: NormalizedMarket, baseline: BaselineQuoteSnapshot
 ) -> None:
     """A non-retryable status (`404`) is never retried: exactly one inner
-    call, and the error's `cost_micros` reflects the single charged attempt.
+    call, which the provider refused, so it is booked at nothing (issue #704).
     """
     error = ProviderHTTPError(404, "c" * 64)
     inner = _FailingProvider(error)
@@ -725,7 +725,7 @@ def test_retrying_provider_does_not_retry_http_404(
         retrying.forecast(market, baseline, 0, ())
 
     assert inner.calls == 1
-    assert error.cost_micros == _TEST_PRICE_MICROS
+    assert error.cost_micros == 0
     assert clock.waits == []
 
 

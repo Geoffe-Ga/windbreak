@@ -43,6 +43,7 @@ from windbreak.forecast.providers import (
     ProviderTimeoutError,
     RetryingProvider,
 )
+from windbreak.forecast.providers.time_limit import time_left_ms
 from windbreak.forecast.records import BaselineQuoteSnapshot
 from windbreak.forecast.sandbox import EgressDeniedError
 from windbreak.scheduler.provider_wiring import (
@@ -898,6 +899,40 @@ def test_either_vendors_model_can_do_the_research(
     assert (result.model_version, result.searches) == ("model-x", 2)
     # 20,000 tokens in at $1 a million, 1,000 out at $5, two searches.
     assert result.cost_micros == 20_000 + 5_000 + 2 * 7_000
+
+
+class _SilentVendor:
+    """A vendor that says nothing, and keeps how long each request had left."""
+
+    def __init__(self) -> None:
+        """Start with no request."""
+        self.left_ms: list[int | None] = []
+
+    def send(self, request: HttpRequest) -> HttpResponse:
+        """Note the time left and fail in a way that isn't tried again."""
+        del request
+        self.left_ms.append(time_left_ms())
+        return HttpResponse(401, "")
+
+
+def test_research_gets_its_own_longer_time_and_the_argument_a_votes(
+    tmp_path: Path,
+) -> None:
+    """Five minutes against two, by default (issue #700)."""
+    http = _SilentVendor()
+    config = _config_researching_with("anthropic")
+    asked_at = datetime(2024, 12, 10, 12, tzinfo=UTC)
+
+    build_researcher(config, http).research(
+        _market(), tools=offline_research_tools(tmp_path), created_at=asked_at
+    )
+    build_challenger(config, http).challenge(_market(), quotes=(), asked_at=asked_at)
+
+    research, argument = http.left_ms
+    assert research is not None
+    assert argument is not None
+    assert 290_000 < research <= 300_000
+    assert 110_000 < argument <= 120_000
 
 
 def test_the_research_model_also_argues_the_other_side() -> None:

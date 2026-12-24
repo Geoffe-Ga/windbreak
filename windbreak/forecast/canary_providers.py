@@ -166,6 +166,12 @@ def _run_one_spec(
 
     Returns:
         The provider's reduced verdict.
+
+    Raises:
+        ValueError: If the answers aren't to exactly the questions asked. That
+            stops the whole battery on purpose (issue #283): its question file and
+            its answers belong to different runs, so nothing scored from them would
+            mean anything, and running it again is cheap.
     """
     try:
         observation = spec.observer.observe(spec)
@@ -193,7 +199,11 @@ def _run_one_spec(
         alerts=alerts,
         ledger=ledger,
     )
-    scored = score_canary_run(spec.questions, observation.observed_ppm)
+    try:
+        scored = score_canary_run(spec.questions, observation.observed_ppm)
+    except ValueError as error:
+        msg = f"canary answers of provider {spec.provider!r}: {error}"
+        raise ValueError(msg) from error
     answer_drifted = gate.apply_run(
         scored,
         checked_at=checked_at,
@@ -259,6 +269,10 @@ def run_provider_canaries(
 
     Returns:
         One verdict per spec, in spec order.
+
+    Raises:
+        ValueError: If a provider's answers aren't to exactly its questions; the
+            providers after it aren't checked.
     """
     return tuple(
         _run_one_spec(

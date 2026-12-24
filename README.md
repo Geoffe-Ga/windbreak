@@ -86,7 +86,7 @@ The design descends from publicly documented AI-forecasting pipelines (screen by
 1. **Floor Invariant** — worst-case equity must always be ≥ a configured floor, computed conservatively and enforced pre-trade by an independent process. Any unprovable input halts the system.
 2. **Bounded-loss instruments only** — fully collateralized binary contracts with exactly known maximum loss at order time. Margin, perps, options, leverage, and equities/crypto spot/derivs are forbidden, not configurable.
 3. **No trade credentials outside the Order Gateway** — research, forecasting, selection, and dashboard components never hold trade-capable credentials.
-4. **The owner opens every step** — the software shows the evidence and may offer the next step, and never raises its own limit; stopping is automatic (SPEC §1.3).
+4. **The owner opens every step** — the software shows the evidence and may offer the next step, and never raises its own limit; stopping is automatic (SPEC §1.3). A stricter check exists and is off by default: it keeps each AI provider's votes from backing a live order until its own settled forecasts have beaten the price ([how it works](docs/RUNBOOK.md#prove-a-provider-before-it-can-back-a-live-order-issue-305)).
 5. **Research/execution firewall** — web content and model output can influence only the probability fields of a forecast; never config, credentials, routing, or control flow.
 6. **Temporal integrity** — only real-time forecasts on then-unresolved questions count toward gates, guarding against LLM training-data leakage from backtests.
 7. **Append-only auditability** — every snapshot, forecast, decision, veto, approval, order transition, and reconciliation is written to a hash-chained ledger.

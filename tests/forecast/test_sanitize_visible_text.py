@@ -63,7 +63,28 @@ def test_empty_style_attribute_does_not_hide_its_element() -> None:
 
 @pytest.mark.parametrize(
     "style_value",
-    ["DISPLAY: NONE", "Visibility: Hidden", "color:red;  font-size: 0"],
+    [
+        "DISPLAY: NONE",
+        "Visibility: Hidden",
+        "color:red;  font-size: 0",
+        "display:/**/none !important",
+        "visibility:collapse",
+        "content-visibility:hidden",
+        "opacity:0",
+        "opacity: 0.00",
+        "font-size:.0em",
+        "text-indent:-9999px",
+        "position:absolute; left:-9999px",
+        "top:-100vh;position:fixed",
+        "position:absolute;clip:rect(0 0 0 0)",
+        "position:absolute;clip:rect(1px, 1px, 1px, 1px)",
+        "clip-path:inset(50%)",
+        "clip-path: circle(0)",
+        "transform: rotate(3deg) scale(0)",
+        "height:0;overflow:hidden",
+        "max-width: 0px; overflow: clip",
+        "display:block;display:none",
+    ],
 )
 def test_hiding_style_is_matched_case_and_space_insensitively(
     style_value: str,
@@ -78,13 +99,34 @@ def test_hiding_style_is_matched_case_and_space_insensitively(
     assert sanitize_content(page) == "before after"
 
 
-def test_non_hiding_display_style_leaves_its_element_visible() -> None:
-    """`display:block` is a near miss for `display:none` and must not hide.
-
-    Pins that the token test is a real substring test over the hidden-token set
-    rather than a `display:`-prefix test that would swallow every layout style.
+@pytest.mark.parametrize(
+    "style_value",
+    [
+        "display:block",
+        "display:none;display:block",
+        "font-size:0.9em",
+        "opacity:0.5",
+        "opacity:1.0",
+        "text-indent:-2em",
+        "left:-9999px",
+        "position:absolute;left:-10px",
+        "position:relative;left:-9999px",
+        "clip-path:inset(10%)",
+        "transform:scale(0.95)",
+        "height:0",
+        "overflow:hidden",
+        "height:100px;overflow:hidden",
+        "line-height:0;overflow:hidden",
+        ";;:;",
+    ],
+)
+def test_a_style_that_does_not_hide_leaves_its_element_visible(
+    style_value: str,
+) -> None:
+    """Near misses of each hiding style, and common ones: a page's real words must
+    not go missing (issue #101).
     """
-    page = 'before <div style="display:block">keep-this</div> after'
+    page = f'before <div style="{style_value}">keep-this</div> after'
 
     assert sanitize_content(page) == "before keep-this after"
 
@@ -324,3 +366,16 @@ def test_non_object_json_response_is_malformed(response: str) -> None:
     because it discriminates.
     """
     assert validate_vote_response(response) == RESPONSE_FAILURE_MALFORMED_VOTE_JSON
+
+
+@pytest.mark.parametrize(
+    "hidden", ["<script>x()</script>", "<span hidden>SECRET</span>", "<style>a</style>"]
+)
+def test_words_on_either_side_of_something_hidden_stay_two(hidden: str) -> None:
+    """Run together they would count as one against a quote's length (issue #101)."""
+    assert sanitize_content(f"wordA{hidden}wordB") == "wordA wordB"
+
+
+def test_markup_inside_a_word_does_not_split_it() -> None:
+    """Only something hidden does."""
+    assert sanitize_content("un<b>believ</b>able") == "unbelievable"
