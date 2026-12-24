@@ -21,6 +21,7 @@ classifiers = [
 ]
 dependencies = [
     "PyYAML>=6.0.5",
+    "pyrage>=1.4.0",
     "requests>=2.34.2",
 ]
 
@@ -113,6 +114,11 @@ python_version = "3.11"
 # `strict_concatenate` (folded into --strict's `extra_checks`). Kept in lockstep
 # with the hook's `--strict` by tests/toolchain/test_precommit_scope.py.
 strict = true
+
+# pyrage is a compiled module that ships no type information.
+[[tool.mypy.overrides]]
+module = "pyrage"
+ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
 module = "tests.*"

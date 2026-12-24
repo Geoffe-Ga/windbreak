@@ -141,6 +141,30 @@ def iso_date(value: object, path: str) -> str | None:
         ) from exc
 
 
+def age_public_key(value: object, path: str) -> str | None:
+    """Read the optional public half of the owner's backup key (issue #201).
+
+    Args:
+        value: The raw YAML value.
+        path: The dotted config path, for error messages.
+
+    Returns:
+        The key, or ``None`` when there isn't one.
+
+    Raises:
+        ConfigError: If ``value`` is anything else. It isn't repeated, because it may
+            be the secret half, pasted by mistake.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.startswith("age1"):
+        raise ConfigError(
+            f"{path}: expected a public key, which starts with age1. The secret half "
+            "never belongs in the settings"
+        )
+    return value
+
+
 def parked_checks(value: object, path: str) -> tuple[str, ...]:
     """Read the list of parked checks to turn back on.
 
@@ -227,6 +251,7 @@ def positive_int(value: object, path: str) -> int:
 
 #: Registry mapping a schema field's ``convert`` tag to its converter.
 _CONVERTERS: dict[str, Callable[[object, str], object]] = {
+    "age_public_key": age_public_key,
     "confidence_to_ppm": confidence_to_ppm,
     "iso_date": iso_date,
     "parked_checks": parked_checks,
