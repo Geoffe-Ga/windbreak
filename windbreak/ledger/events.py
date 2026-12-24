@@ -1727,6 +1727,62 @@ class ResearchBudgetHalted(Event):
 
 
 @dataclass(frozen=True)
+class FirstLookRecorded(Event):
+    """Records what the cheap first look said about a market (issue #655).
+
+    Written for every market the first look reads, before any full research, so
+    a market that was skipped still has its number beside the price. Whether
+    skipping was right can then be checked once the market settles.
+
+    Attributes:
+        market_ticker: The market that was looked at.
+        outcome: ``"researched"``, ``"skipped"`` (too close to the price to be
+            worth it) or ``"failed"`` (no usable answer, so no research).
+        first_look_ppm: The model's probability, in ppm, or ``None`` when it
+            declined to give one or never answered.
+        price_ppm: The market price as a probability, in ppm.
+        threshold_ppm: How far apart the two had to be, in ppm.
+        forced: Whether an operator or a refresh asked for full research
+            whatever the first look said.
+        provider: The provider asked.
+        model_version: The model asked.
+        cost_micros: What asking cost, in micros. Not part of the forecast's
+            own ``research_cost_micros``.
+        failure_code: Why there is no answer, or ``""`` when there is one.
+    """
+
+    market_ticker: str
+    outcome: str
+    first_look_ppm: int | None
+    price_ppm: int
+    threshold_ppm: int
+    forced: bool
+    provider: str
+    model_version: str
+    cost_micros: int
+    failure_code: str
+    event_type: str = field(init=False)
+    payload_schema_version: int = field(init=False)
+    payload: dict[str, object] = field(init=False)
+
+    def __post_init__(self) -> None:
+        """Assemble the payload and derive the base ``Event`` fields."""
+        payload: dict[str, object] = {
+            "market_ticker": self.market_ticker,
+            "outcome": self.outcome,
+            "first_look_ppm": self.first_look_ppm,
+            "price_ppm": self.price_ppm,
+            "threshold_ppm": self.threshold_ppm,
+            "forced": self.forced,
+            "provider": self.provider,
+            "model_version": self.model_version,
+            "cost_micros": self.cost_micros,
+            "failure_code": self.failure_code,
+        }
+        _derive_typed_event(self, payload)
+
+
+@dataclass(frozen=True)
 class ExchangeStatusObserved(Event):
     """Records one observation of the exchange's trading status (issue #342).
 
@@ -1823,6 +1879,7 @@ EVENT_TYPES: dict[str, type[Event]] = {
     "ProviderVoteRecorded": ProviderVoteRecorded,
     "ProviderGateHeld": ProviderGateHeld,
     "ResearchBudgetHalted": ResearchBudgetHalted,
+    "FirstLookRecorded": FirstLookRecorded,
     "ExchangeStatusObserved": ExchangeStatusObserved,
     "PipelineHeartbeatRecorded": PipelineHeartbeatRecorded,
 }

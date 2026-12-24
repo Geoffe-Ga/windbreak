@@ -57,6 +57,7 @@ from windbreak.forecast.budget import (
     DEFAULT_PER_MONTH_BUDGET_MICROS,
     DEFAULT_SEARCH_PRICE_MICROS,
     DEFAULT_VOTE_ENSEMBLE_SIZE,
+    FIRST_LOOK_ATTEMPT_COST_MICROS,
     FULL_PIPELINE_RESEARCH_COST_MICROS,
     SEARCHES_PER_FORECAST,
     STAGE0_PRIOR_COST_MICROS,
@@ -115,8 +116,14 @@ def test_the_ceiling_is_the_sum_of_its_terms_and_not_merely_a_larger_number() ->
 
 
 def test_the_stage0_prior_costs_two_percent_of_the_full_pipeline_it_avoids() -> None:
-    """Stage-0 is priced against the pipeline it exists to skip, per SPEC S8.4."""
+    """A first look is limited by the forecast it exists to skip, per SPEC S8.4."""
     assert STAGE0_PRIOR_COST_MICROS <= _POST_TRIAGE_WORST_CASE_MICROS // 50
+
+
+def test_the_first_looks_limit_is_three_tries() -> None:
+    """The limit is what its provider enforces, so the term is a true bound."""
+    assert FIRST_LOOK_ATTEMPT_COST_MICROS == 20_000
+    assert STAGE0_PRIOR_COST_MICROS == 3 * FIRST_LOOK_ATTEMPT_COST_MICROS
 
 
 def test_a_forecast_searches_once_per_subquestion(market: NormalizedMarket) -> None:

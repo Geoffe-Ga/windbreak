@@ -20,6 +20,7 @@ Three things live here:
   on the scheduler side of that boundary.
 * :func:`build_provider_factory` -- the per-ensemble-member provider builder
   the pipeline drives votes through.
+* :func:`build_first_look` -- the cheap model asked before any full forecast.
 
 **Why only the live path is wrapped in a retrying, priced provider.** Replaying
 a recorded cassette spends no money and suffers no transient transport faults.
@@ -59,7 +60,7 @@ the ban, because the final hop into ``time.sleep`` is necessarily fractional.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -73,6 +74,8 @@ from windbreak.config.schema import (
     ReplayCorpusConfig,
 )
 from windbreak.forecast.budget import (
+    FIRST_LOOK_ATTEMPT_COST_MICROS,
+    STAGE0_PRIOR_COST_MICROS,
     ModelRateTable,
     ModelTokenRate,
     ProviderPriceTable,
@@ -97,6 +100,7 @@ from windbreak.forecast.providers import (
     RetryPolicy,
 )
 from windbreak.forecast.sandbox import build_research_tools
+from windbreak.forecast.triage import FirstLook, TriageModel
 from windbreak.net.live_http import RoutingLlmTransport, monotonic_ms, sleep_ms
 
 if TYPE_CHECKING:
@@ -115,6 +119,10 @@ if TYPE_CHECKING:
 #: The transport is a parameter rather than a captured value so the bundle's
 #: swap seam keeps working; see :func:`build_provider_factory`.
 ProviderFactory = Callable[["LlmTransport", "EnsembleMemberLike"], "ForecastProvider"]
+
+#: Builds the cheap first look over a completion transport, which is a parameter
+#: for the same reason as :data:`ProviderFactory`'s.
+FirstLookFactory = Callable[["LlmTransport"], FirstLook]
 
 #: The provider identifier each live LLM adapter is registered under. These
 #: match the ``provider`` field of a configured vote-ensemble member and the
@@ -414,8 +422,8 @@ def routable_live_providers() -> frozenset[str]:
     return frozenset(_LLM_ADAPTER_BUILDERS)
 
 
-def live_vote_providers(config: WindbreakConfig) -> tuple[str, ...]:
-    """Return the distinct providers the configured vote ensemble draws on.
+def live_model_providers(config: WindbreakConfig) -> tuple[str, ...]:
+    """Return the distinct providers the votes and the first look draw on.
 
     Order-preserving and de-duplicated, because the default ensemble names one
     provider twice (two OpenAI models) and only one transport per provider is
@@ -427,9 +435,9 @@ def live_vote_providers(config: WindbreakConfig) -> tuple[str, ...]:
     Returns:
         Each distinct provider identifier, in first-appearance order.
     """
-    return tuple(
-        dict.fromkeys(member.provider for member in config.forecast.vote_ensemble)
-    )
+    forecast = config.forecast
+    votes = (member.provider for member in forecast.vote_ensemble)
+    return tuple(dict.fromkeys((*votes, forecast.triage_model.provider)))
 
 
 def _require_routable(config: WindbreakConfig, provider_http: LiveProviderHttp) -> None:
@@ -453,18 +461,20 @@ def _require_routable(config: WindbreakConfig, provider_http: LiveProviderHttp) 
             no HTTP seam was built for it.
     """
     routable = sorted(routable_live_providers())
-    for provider in live_vote_providers(config):
+    for provider in live_model_providers(config):
         if provider not in _LLM_ADAPTER_BUILDERS:
             msg = (
-                f"forecast.vote_ensemble names provider {provider!r}, which has "
-                f"no live transport; live-routable providers are {routable}. "
-                f"Remove it from the ensemble or select the 'cassette' transport"
+                f"forecast.vote_ensemble or forecast.triage_model names provider "
+                f"{provider!r}, which has no live transport; live-routable "
+                f"providers are {routable}. Name another model or select the "
+                f"'cassette' transport"
             )
             raise ValueError(msg)
         if provider not in provider_http.llm:
             msg = (
-                f"forecast.vote_ensemble names provider {provider!r} but no live "
-                f"HTTP seam was built for it; supply one or remove the member"
+                f"forecast.vote_ensemble or forecast.triage_model names provider "
+                f"{provider!r} but no live HTTP seam was built for it; supply one "
+                f"or name another model"
             )
             raise ValueError(msg)
 
@@ -687,3 +697,57 @@ def build_provider_factory(config: WindbreakConfig, *, live: bool) -> ProviderFa
         )
 
     return _live_provider
+
+
+def build_first_look(config: WindbreakConfig) -> FirstLookFactory:
+    """Build the cheap first look a live run takes at each market (SPEC S8.4).
+
+    It is an ordinary vote by ``forecast.triage_model``, retried as the full
+    votes are but held to its own small limit: no try is booked above
+    :data:`~windbreak.forecast.budget.FIRST_LOOK_ATTEMPT_COST_MICROS` unless its
+    own token count says so, and all of them together stay within
+    :data:`~windbreak.forecast.budget.STAGE0_PRIOR_COST_MICROS`. The votes' list
+    prices don't apply, because one failed cheap call would then cost more than
+    a hundred good ones.
+
+    Args:
+        config: The active configuration naming the model, its token rates and
+            the retry policy.
+
+    Returns:
+        A factory building the first look over a completion transport.
+    """
+    named = config.forecast.triage_model
+    model = TriageModel(named.provider, named.model)
+    policy = replace(
+        retry_policy_from_config(config), max_cost_micros=STAGE0_PRIOR_COST_MICROS
+    )
+    price_table = ProviderPriceTable(
+        prices_micros={model.provider: FIRST_LOOK_ATTEMPT_COST_MICROS},
+        unknown_provider_price_micros=FIRST_LOOK_ATTEMPT_COST_MICROS,
+    )
+    rate_table = replace(
+        rate_table_from_config(config), unmetered_micros=FIRST_LOOK_ATTEMPT_COST_MICROS
+    )
+
+    def _first_look(transport: LlmTransport) -> FirstLook:
+        """Build the first look over ``transport``.
+
+        Args:
+            transport: The completion transport the question is asked through.
+
+        Returns:
+            The model and the retried, metered provider that asks it.
+        """
+        provider = RetryingProvider(
+            FixtureVoteProvider(transport, model),
+            provider_name=model.provider,
+            policy=policy,
+            price_table=price_table,
+            rate_table=rate_table,
+            monotonic_ms=monotonic_ms,
+            sleep_ms=sleep_ms,
+        )
+        return FirstLook(model=model, provider=provider)
+
+    return _first_look

@@ -279,10 +279,16 @@ def test_a_month_of_zero_is_shut_even_to_a_free_forecast() -> None:
 
 
 def test_a_triaged_forecast_carries_the_month_into_its_second_stage() -> None:
-    """The budget handed on after the first stage still knows the month's limit."""
-    at = datetime(2026, 12, 24, 12, 0, tzinfo=UTC)
-    rest = _month(150, {}).charge_stage(60, market_ticker="MKT", at=at)
+    """What is left of the month must cover what is left of the forecast's limit.
 
+    After 60 of a possible 100, the second stage may cost 40. A month with 40
+    left has room for it, and one with 39 does not.
+    """
+    at = datetime(2026, 12, 24, 12, 0, tzinfo=UTC)
+
+    _month(100, {}).charge_stage(60, market_ticker="MKT", at=at).ensure_day_open(at=at)
+
+    rest = _month(99, {}).charge_stage(60, market_ticker="MKT", at=at)
     with pytest.raises(MonthlyBudgetExhaustedError):
         rest.ensure_day_open(at=at)
 
