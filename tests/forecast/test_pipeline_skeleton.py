@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from windbreak.config.schema import ForecastConfig
 from windbreak.forecast.cassettes import (
     CassetteMissError,
     Completion,
@@ -551,3 +552,8 @@ class _CountingTransport:
         """
         self.call_count += 1
         return self._transport.complete(request)  # type: ignore[attr-defined]
+
+
+def test_the_engine_and_the_config_default_to_the_same_weight_on_the_price() -> None:
+    """The engine can't import config, so this is what keeps the two equal."""
+    assert ForecastConfig().shrink_to_market_lambda_ppm == DEFAULT_PRICE_WEIGHT_PPM

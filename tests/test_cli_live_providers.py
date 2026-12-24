@@ -141,7 +141,9 @@ def test_a_missing_key_error_names_the_variable_not_any_value(
 
 
 def _ensemble_config(*providers: str) -> WindbreakConfig:
-    """Build a live config whose vote ensemble names exactly ``providers``.
+    """Build a live config whose models come from exactly ``providers``.
+
+    The first provider also takes the first look.
 
     Args:
         *providers: The provider identifiers the ensemble draws on.
@@ -149,7 +151,7 @@ def _ensemble_config(*providers: str) -> WindbreakConfig:
     Returns:
         The configuration under test.
     """
-    from windbreak.config.schema import EnsembleMemberConfig
+    from windbreak.config.schema import EnsembleMemberConfig, ModelRef
 
     base = _config()
     forecast = dataclasses.replace(
@@ -158,8 +160,29 @@ def _ensemble_config(*providers: str) -> WindbreakConfig:
             EnsembleMemberConfig(provider, f"{provider}-pinned", "2025-01-01")
             for provider in providers
         ),
+        triage_model=ModelRef(providers[0], f"{providers[0]}-small"),
     )
     return dataclasses.replace(base, forecast=forecast)
+
+
+def test_the_first_looks_provider_needs_its_key_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first look is a paid live call, so a run can't start without its key."""
+    from windbreak.config.schema import ModelRef
+
+    monkeypatch.setenv(_ANTHROPIC_ENV, _ANTHROPIC_CANARY)
+    monkeypatch.delenv(_OPENAI_ENV, raising=False)
+    config = _ensemble_config("anthropic")
+    config = dataclasses.replace(
+        config,
+        forecast=dataclasses.replace(
+            config.forecast, triage_model=ModelRef("openai", "small-and-cheap")
+        ),
+    )
+
+    with pytest.raises(ValueError, match=_OPENAI_ENV):
+        _resolve_provider_http(config)
 
 
 def test_only_the_configured_ensembles_providers_need_keys(

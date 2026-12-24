@@ -223,6 +223,7 @@ def _refit_line(markets: int, proposed_ppm: int | None) -> str:
     percent = (proposed_ppm + _PPM_PER_PERCENT // 2) // _PPM_PER_PERCENT
     return (
         f"Proposed weight on the price: {percent}%, the best fit to these "
-        f"{markets} results. Nothing changes until the owner sets "
+        f"{markets} results, so it looks a little better here than it will on new "
+        f"ones. Nothing changes until the owner sets "
         f"forecast.shrink_to_market_lambda_ppm to {percent * _PPM_PER_PERCENT}."
     )

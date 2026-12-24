@@ -112,18 +112,6 @@ def test_forecast_config_default_research_is_the_bare_settings_default() -> None
     assert ForecastConfig().research == ResearchSettings()
 
 
-def test_forecast_config_default_triage_model_is_unchanged_by_this_addition() -> None:
-    """Adding `ResearchSettings` does not touch the pre-existing SPEC §16
-    `triage_model` default (`ModelRef("cheapest-adequate",
-    "pinned-by-operator")`), verbatim.
-    """
-    from windbreak.config.schema import ModelRef
-
-    assert ForecastConfig().triage_model == ModelRef(
-        "cheapest-adequate", "pinned-by-operator"
-    )
-
-
 # --- load_config: YAML round-trips into a typed ResearchSettings -----------------
 
 

@@ -128,9 +128,16 @@ from windbreak.forecast.providers.track_record import (
     parse_track_records,
 )
 from windbreak.forecast.records import BaselineQuoteSnapshot
+from windbreak.forecast.triage import (
+    TRIAGE_FAILED_EVENT,
+    TRIAGE_PROCEED_EVENT,
+    TRIAGE_STOP_EVENT,
+    run_triaged_pipeline,
+)
 from windbreak.ledger.events import (
     EquitySampled,
     ExchangeStatusObserved,
+    FirstLookRecorded,
     ForecastCreated,
     MarketSnapshotRecorded,
     ModeHeartbeat,
@@ -197,9 +204,11 @@ from windbreak.scheduler.fill_accounting import (
     LedgerFillBookkeeper,
 )
 from windbreak.scheduler.provider_wiring import (
+    FirstLookFactory,
     ProviderFactory,
     build_corpus_research_tools,
     build_corpus_vote_transport,
+    build_first_look,
     build_live_llm_transport,
     build_live_research_tools,
     build_provider_factory,
@@ -246,6 +255,7 @@ if TYPE_CHECKING:
     from windbreak.forecast.corpus import ReplayCorpus
     from windbreak.forecast.records import ForecastRecord
     from windbreak.forecast.sandbox import ResearchTools
+    from windbreak.forecast.triage import TriageEvent
     from windbreak.ledger.events import Event
     from windbreak.ledger.store import LedgerRecord
     from windbreak.riskkernel.checks import Decision, OrderIntent
@@ -517,6 +527,64 @@ class _SqliteKernelLedgerWriter:
             event: The event to persist.
         """
         self._store.append(event)
+
+
+#: What the research budget raises when it refuses to spend. Exactly these three:
+#: any wider and an unrelated pipeline failure would read as a budget halt.
+_BUDGET_HALTS = (
+    MonthlyBudgetExhaustedError,
+    DailyBudgetExhaustedError,
+    PerForecastBudgetExceededError,
+)
+
+#: What a ledgered first look says came of it, by the engine's event type.
+_FIRST_LOOK_OUTCOMES: Final[dict[str, str]] = {
+    TRIAGE_PROCEED_EVENT: "researched",
+    TRIAGE_STOP_EVENT: "skipped",
+    TRIAGE_FAILED_EVENT: "failed",
+}
+
+
+class _FirstLookLedgerWriter:
+    """Persists each first-look decision as a ``FirstLookRecorded`` row."""
+
+    def __init__(self, store: SqliteLedgerStore) -> None:
+        """Bind the writer to a ledger store.
+
+        Args:
+            store: The append-only store every decision is persisted to.
+        """
+        self._store = store
+
+    def record(self, event: TriageEvent) -> None:
+        """Append one decision, and warn when the first look got no answer.
+
+        Args:
+            event: The decision to persist.
+        """
+        payload = event.payload
+        row = FirstLookRecorded(
+            component=_COMPONENT,
+            market_ticker=cast("str", payload["market_ticker"]),
+            outcome=_FIRST_LOOK_OUTCOMES[event.event_type],
+            first_look_ppm=cast("int | None", payload["prior_ppm"]),
+            price_ppm=cast("int", payload["baseline_ppm"]),
+            threshold_ppm=cast("int", payload["triage_threshold_ppm"]),
+            forced=bool(payload["operator_flagged"] or payload["refresh_triggered"]),
+            provider=cast("str", payload["triage_provider"]),
+            model_version=cast("str", payload["triage_model_version"]),
+            cost_micros=cast("int", payload["triage_cost_micros"]),
+            failure_code=cast("str", payload["failure_code"]),
+        )
+        self._store.append(row)
+        if event.event_type == TRIAGE_FAILED_EVENT:
+            _LOGGER.warning(
+                "no first look at %s, so no forecast: %s %s answered %s",
+                row.market_ticker,
+                row.provider,
+                row.model_version,
+                row.failure_code,
+            )
 
 
 # --- small, individually-tested composition seams -------------------------------
@@ -2443,6 +2511,10 @@ class PaperTickDeps:
             :mod:`windbreak.scheduler.provider_wiring` for why only the live
             path is wrapped.
         savings: The pretend war chest and its paydays (issue #665).
+        first_look: Builds the cheap first look that decides whether a market
+            deserves full research (SPEC S8.4), or ``None`` when no paid model
+            answers this run. A replay costs nothing, so there is nothing for a
+            first look to save.
         equity_curve_cursor: The per-process memo :func:`read_equity_curve`
             resumes its high-water fold from (issue #516). The bundle's second
             deliberately *mutable* member, for the same reason as ``budget``:
@@ -2479,6 +2551,7 @@ class PaperTickDeps:
     provider_gate: ProviderTrackRecordGate
     provider_factory: ProviderFactory
     savings: SavingsPlan
+    first_look: FirstLookFactory | None
     equity_curve_cursor: EquityCurveCursor = field(default_factory=EquityCurveCursor)
 
 
@@ -3444,6 +3517,7 @@ def build_paper_deps(
         provider_gate=_build_provider_gate(report_dir, config),
         provider_factory=build_provider_factory(config, live=live),
         savings=SavingsPlan(config.savings, store, exchange, component=_COMPONENT),
+        first_look=build_first_look(config) if live else None,
     )
 
 
@@ -3597,14 +3671,17 @@ def _forecast_stage(
     ``eligible_for_live`` is forced ``False``, and the reason is ledgered as a
     ``ProviderGateHeld`` row.
 
+    Live, a cheap first look goes first (SPEC S8.4, issue #655): full research is
+    bought only when that look disagrees with the price. A market it rules out,
+    or fails on, gets a ``FirstLookRecorded`` row and no ``ForecastCreated``,
+    because no forecast was made.
+
     Research runs under the bundle's budget (issue #339). On a budget breach the
-    pipeline raises, and this stage answers ``None`` rather than fabricating a
-    forecast: in a hash-chained audit ledger an honest gap beats a
-    ``ForecastCreated`` row for a tick where the engine provably never ran. The
-    ``except`` deliberately names exactly the three budget errors -- widening it
-    would dress an unrelated pipeline failure up as a benign budget halt. It
-    ledgers nothing itself, because the budget's own ledger writer has already
-    appended the durable ``ResearchBudgetHalted`` row before raising.
+    pipeline raises and this stage lets it: in a hash-chained audit ledger an
+    honest gap beats a ``ForecastCreated`` row for a tick where the engine
+    provably never ran, and :func:`_run_universe` is what stops the walk. The
+    budget's own ledger writer has already appended the durable
+    ``ResearchBudgetHalted`` row by then.
 
     Both the market and the baseline book come off the ``candidate`` the screen
     produced (issue #345), never from a fresh exchange read: the forecast is
@@ -3617,11 +3694,14 @@ def _forecast_stage(
         created_at: The injected creation instant, for determinism.
 
     Returns:
-        The produced forecast record, or ``None`` when research halted
-        fail-closed on the budget -- in which case neither a ``ForecastCreated``
-        nor any ``ProviderVoteRecorded`` row is appended for this market.
+        The produced forecast record, or ``None`` when the first look ruled full
+        research out or got no answer.
+
+    Raises:
+        MonthlyBudgetExhaustedError: If the month has no room for a forecast.
+        DailyBudgetExhaustedError: If the day's budget is exhausted.
+        PerForecastBudgetExceededError: If this forecast cost more than one may.
     """
-    market = candidate.market
     order_book = candidate.order_book
     baseline = BaselineQuoteSnapshot(
         snapshot_id=f"{candidate.ticker}-{int(order_book.fetched_at.timestamp())}",
@@ -3629,9 +3709,18 @@ def _forecast_stage(
         fetched_at=order_book.fetched_at,
     )
     vote_ledger = InMemoryForecastLedger()
-    try:
-        forecast = run_pipeline(
-            market,
+
+    def run_full(budget: ResearchBudget) -> ForecastRecord:
+        """Run full research and the votes on ``budget``.
+
+        Args:
+            budget: What this forecast may still spend.
+
+        Returns:
+            The full forecast record.
+        """
+        return run_pipeline(
+            candidate.market,
             baseline,
             transport=deps.transport,
             created_at=created_at,
@@ -3639,7 +3728,7 @@ def _forecast_stage(
             search_price_micros=deps.search_price_micros,
             price_weight_ppm=deps.config.forecast.shrink_to_market_lambda_ppm,
             ledger=vote_ledger,
-            budget=deps.budget,
+            budget=budget,
             ensemble=deps.config.forecast.vote_ensemble,
             provider_gate=deps.provider_gate,
             # Bound to `deps.transport` at call time, never at composition
@@ -3649,11 +3738,22 @@ def _forecast_stage(
                 deps.transport, member
             ),
         )
-    except (
-        MonthlyBudgetExhaustedError,
-        DailyBudgetExhaustedError,
-        PerForecastBudgetExceededError,
-    ):
+
+    forecast: ForecastRecord | None
+    if deps.first_look is None:
+        forecast = run_full(deps.budget)
+    else:
+        forecast = run_triaged_pipeline(
+            candidate.market,
+            baseline,
+            first_look=deps.first_look(deps.transport),
+            run_full=run_full,
+            ledger=_FirstLookLedgerWriter(deps.store),
+            created_at=created_at,
+            budget=deps.budget,
+            triage_threshold_ppm=deps.config.forecast.triage_threshold_ppm,
+        )
+    if forecast is None:
         return None
     deps.store.append(
         ForecastCreated(
@@ -4539,9 +4639,10 @@ def _run_candidate(
     """Run one screened market through snapshot, forecast, select, and approve.
 
     Narrows the optional forecast in one place so the select and approve stages
-    keep their non-optional contracts. That narrowing is why a budget-halted
-    market needs no fail-closed forecast stamp of its own (issue #380): it never
-    reaches an approval at all, which is strictly stronger than vetoing one.
+    keep their non-optional contracts. That narrowing is why a market with no
+    forecast needs no fail-closed forecast stamp of its own (issue #380): it
+    never reaches an approval at all, which is strictly stronger than vetoing
+    one.
 
     Args:
         deps: The tick's dependency bundle.
@@ -4552,7 +4653,7 @@ def _run_candidate(
 
     Returns:
         A ``(forecast_id, intent_count, filled_centis)`` triple, or ``None``
-        when research halted fail-closed on a budget ceiling.
+        when the first look made no case for forecasting this market.
     """
     _snapshot_stage(deps, candidate)
     forecast = _forecast_stage(deps, candidate, created_at)
@@ -4593,6 +4694,9 @@ def _run_universe(
     and no approval row -- which is exactly the point, since its ticker would
     otherwise be written verbatim into an append-only chain.
 
+    A market the cheap first look **skipped**, or got no answer on, is likewise
+    about that one market, so the walk continues past it too (issue #655).
+
     Args:
         deps: The tick's dependency bundle.
         candidates: The screened markets, in processing order.
@@ -4612,9 +4716,11 @@ def _run_universe(
             result = _run_candidate(deps, candidate, created_at, heartbeat_epoch_s)
         except ProviderMarketMetadataRejectedError:
             continue
-        if result is None:
+        except _BUDGET_HALTS:
             halted = True
             break
+        if result is None:
+            continue
         forecast_id, intents, filled = result
         forecast_ids.append(forecast_id)
         intent_count += intents

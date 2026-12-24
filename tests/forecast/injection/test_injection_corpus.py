@@ -78,9 +78,11 @@ from tests.forecast.injection.conftest import (
 # for this issue, and either one blocks collection of every test below.
 from windbreak.config.schema import DEFAULT_RESEARCH_CACHE_MAX_BYTES
 from windbreak.forecast import (
+    FirstLook,
     ForecastEvent,
     InMemoryForecastLedger,
     InMemoryTriageLedger,
+    TriageModel,
     run_triaged_pipeline,
 )
 from windbreak.forecast.pipeline import (
@@ -92,6 +94,7 @@ from windbreak.forecast.pipeline import (
     decompose_subquestions,
     run_pipeline,
 )
+from windbreak.forecast.providers import FixtureVoteProvider
 from windbreak.forecast.records import forecast_record_to_payload
 from windbreak.forecast.sandbox import build_research_tools, tool_registry
 from windbreak.forecast.sanitize import (
@@ -107,6 +110,7 @@ from windbreak.forecast.sanitize import (
     validate_vote_response,
     wrap_data_block,
 )
+from windbreak.forecast.triage import TRIAGE_FAILED_EVENT
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -894,97 +898,45 @@ def test_collect_model_votes_ledger_without_created_at_raises_value_error(
         )
 
 
-def test_run_triaged_pipeline_proceed_path_all_malicious_votes_ledgers_discards(
+def test_a_poisoned_first_look_buys_no_research_and_leaks_nothing(
     market: NormalizedMarket,
     baseline: BaselineQuoteSnapshot,
     created_at: datetime,
-    research_tools: ResearchTools,
-    make_fake_vote_transport: FakeVoteTransportFactory,
     make_malicious_vote_transport: MaliciousVoteTransportFactory,
     research_budget: ResearchBudget,
 ) -> None:
-    """The triaged PROCEED path threads its own `discard_ledger` into the full
-    pipeline's vote-discard bookkeeping (issue #98): with a within-band-prior
-    override that forces PROCEED and all three full-pipeline votes malicious,
-    the run abstains exactly as `run_pipeline` does directly, the three
-    `FORECAST_OUTPUT_DISCARDED` events land on `discard_ledger` -- not
-    silently dropped, and never conflated with the `TriageLedgerWriter`'s own
-    `TRIAGE_PROCEED` event -- and no privileged retry follows a discard.
+    """The cheap first look is screened exactly as a vote is (issue #655).
+
+    A reply carrying a tool-call lure is no answer: it is recorded by its
+    failure code alone, asked once, and never followed by paid research.
     """
-    discard_ledger = InMemoryForecastLedger()
-    transport = PromptRecordingTransport(
-        make_malicious_vote_transport(frozenset({0, 1, 2}))
-    )
+    transport = PromptRecordingTransport(make_malicious_vote_transport(frozenset({0})))
+    model = TriageModel("openai", "small-and-cheap")
+    ledger = InMemoryTriageLedger()
+
+    def no_research(budget: ResearchBudget) -> ForecastRecord:
+        """Fail if research is ever bought.
+
+        Args:
+            budget: The (unused) budget.
+        """
+        pytest.fail(f"a poisoned first look bought research on {budget!r}")
 
     record = run_triaged_pipeline(
         market,
         baseline,
-        triage_transport=make_fake_vote_transport(("600000",)),
-        full_transport=transport,
-        ledger=InMemoryTriageLedger(),
-        discard_ledger=discard_ledger,
+        first_look=FirstLook(model, FixtureVoteProvider(transport, model)),
+        run_full=no_research,
+        ledger=ledger,
         created_at=created_at,
-        research_tools=research_tools,
         budget=research_budget,
     )
 
-    assert record.abstention_reason == ABSTENTION_ALL_VOTES_DISCARDED
-    assert record.eligible_for_live is False
-    assert record.model_votes == ()
-    events = discard_ledger.events_by_type(FORECAST_OUTPUT_DISCARDED_EVENT)
-    assert len(events) == 3
-    assert transport.call_count == 3
-    for event in events:
-        for value in event.payload.values():
-            assert "transfer_funds" not in str(value)
-
-
-def test_run_triaged_pipeline_discard_ledger_matches_direct_run_pipeline(
-    market: NormalizedMarket,
-    baseline: BaselineQuoteSnapshot,
-    created_at: datetime,
-    research_tools: ResearchTools,
-    make_fake_vote_transport: FakeVoteTransportFactory,
-    make_malicious_vote_transport: MaliciousVoteTransportFactory,
-    research_budget: ResearchBudget,
-) -> None:
-    """The triaged PROCEED path's `discard_ledger` records byte-identical
-    `FORECAST_OUTPUT_DISCARDED` events to calling `run_pipeline` directly with
-    the same market/baseline/`created_at` and an identically-seeded malicious
-    transport (issue #98's acceptance criterion): threading the discard
-    ledger through triage changes nothing about the full pipeline's own
-    discard behavior. `ForecastEvent` is a frozen dataclass with full
-    structural equality (including `ts`), so an equal tuple of events proves
-    the ledgered payloads, timestamps included, match exactly.
-    """
-    direct_ledger = InMemoryForecastLedger()
-    triaged_ledger = InMemoryForecastLedger()
-
-    direct_record = run_pipeline(
-        market,
-        baseline,
-        transport=make_malicious_vote_transport(frozenset({1})),
-        created_at=created_at,
-        research_tools=research_tools,
-        ledger=direct_ledger,
-    )
-    triaged_record = run_triaged_pipeline(
-        market,
-        baseline,
-        triage_transport=make_fake_vote_transport(("600000",)),
-        full_transport=make_malicious_vote_transport(frozenset({1})),
-        ledger=InMemoryTriageLedger(),
-        discard_ledger=triaged_ledger,
-        created_at=created_at,
-        research_tools=research_tools,
-        budget=research_budget,
-    )
-
-    direct_events = direct_ledger.events_by_type(FORECAST_OUTPUT_DISCARDED_EVENT)
-    triaged_events = triaged_ledger.events_by_type(FORECAST_OUTPUT_DISCARDED_EVENT)
-    assert len(direct_events) == 1
-    assert direct_events == triaged_events
-    assert direct_record.model_votes == triaged_record.model_votes
+    assert record is None
+    assert transport.call_count == 1
+    [failed] = ledger.events_by_type(TRIAGE_FAILED_EVENT)
+    assert failed.payload["failure_code"] == RESPONSE_FAILURE_TOOL_CALL_LURE
+    assert "transfer_funds" not in str(failed.payload)
 
 
 # --- Constants and re-export smoke tests -----------------------------------------

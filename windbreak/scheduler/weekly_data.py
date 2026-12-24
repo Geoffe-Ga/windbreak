@@ -102,6 +102,12 @@ if TYPE_CHECKING:
 #: The ledger event type discriminating a PAPER-loop forecast record.
 _FORECAST_CREATED_EVENT_TYPE = "ForecastCreated"
 
+#: The event type of a cheap first look, whose cost counts toward the total.
+_FIRST_LOOK_EVENT_TYPE = "FirstLookRecorded"
+
+#: The ``FirstLookRecorded`` cost payload key.
+_FIRST_LOOK_COST_KEY = "cost_micros"
+
 #: The ledger event type marking the system's first recorded act of a run: the
 #: config load that ``windbreak run`` persists before any loop event. It is the
 #: ledger analogue of a fixture's ``mode_transitions`` block, and the earliest
@@ -310,6 +316,22 @@ def _temporal_context(
     )
 
 
+def _first_look_costs(records: list[LedgerRecord]) -> tuple[int, ...]:
+    """Return what each cheap first look cost, in ledger order.
+
+    Args:
+        records: The full ledger read.
+
+    Returns:
+        One cost per ``FirstLookRecorded`` row, in micros.
+    """
+    return tuple(
+        int(json.loads(record.payload_json)[_PAYLOAD_DATA_KEY][_FIRST_LOOK_COST_KEY])
+        for record in records
+        if record.event_type == _FIRST_LOOK_EVENT_TYPE
+    )
+
+
 def weekly_report_body(records: list[LedgerRecord], *, today: date) -> str:
     """Fold a whole-ledger read into a rendered weekly report body (#188).
 
@@ -324,8 +346,9 @@ def weekly_report_body(records: list[LedgerRecord], *, today: date) -> str:
     ``BACKDATED``, and one that predates the ledger's deployment marker is
     rejected ``PRE_DEPLOYMENT``. Each rejection lands in the report's
     ``== rejections ==`` ledger. The cost meter's total is the summed research
-    spend of every folded forecast, admitted or not -- the money was spent
-    either way. Its ``resolved forecasts`` count is on the same footing: a
+    spend of every folded forecast, admitted or not, plus every first look,
+    skipped or not -- the money was spent either way. Its ``resolved forecasts``
+    count leaves first looks out, since they are not forecasts: a
     forecast counts once its *market* resolved, whether or not the temporal
     gate admitted it for scoring, so in a fold carrying rejections that count
     is strictly larger than the number of forecasts a metric was computed over.
@@ -366,7 +389,10 @@ def weekly_report_body(records: list[LedgerRecord], *, today: date) -> str:
         temporal=_temporal_context(records, resolutions),
     )
     cost_meter = aggregate_research_costs(
-        cost_rows, resolutions=outcomes, trade_pnls_micros={}
+        cost_rows,
+        resolutions=outcomes,
+        trade_pnls_micros={},
+        first_look_costs_micros=_first_look_costs(records),
     )
     return render_weekly_report(
         today=today,
