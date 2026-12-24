@@ -295,7 +295,7 @@ def test_select_rejects_when_the_net_edge_does_not_survive_being_sized() -> None
 
     assert decision.intents == ()
     assert len(decision.reasons) == _EXPECTED_REASON_COUNT
-    assert all(reason.startswith("pass:") for reason in decision.reasons[:-1])
+    assert not any(reason.startswith("fail:") for reason in decision.reasons[:-1])
     assert decision.reasons[-1] == _reject_reason(30_000)
     assert _SIZING_REASON not in decision.reasons
 

@@ -622,6 +622,7 @@ def test_a_halt_on_the_second_market_ledgers_its_snapshot_but_no_forecast(
         # statement that the halted market spent nothing.
         ("ResearchSpendRecorded", "MKT-ISO-A"),
         ("ForecastCreated", "MKT-ISO-A"),
+        ("ForecastRecorded", "MKT-ISO-A"),
         ("SelectorDecisionRecorded", "MKT-ISO-A"),
         ("ExchangeStatusObserved", ""),
         # MKT-ISO-B: snapshotted, then halted before it could forecast.

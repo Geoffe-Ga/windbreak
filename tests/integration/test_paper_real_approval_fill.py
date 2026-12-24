@@ -414,6 +414,7 @@ def test_a_real_kernel_approval_fills_and_ledgers_a_golden_sequence(
         ("ProviderVoteRecorded", TICKER),
         ("ProviderVoteRecorded", TICKER),
         ("ProviderVoteRecorded", TICKER),
+        ("ForecastRecorded", TICKER),
         ("SelectorDecisionRecorded", TICKER),
         ("ExchangeStatusObserved", ""),
         # No ReservationCreated and no ApprovalTokenIssued follow a veto: the
@@ -428,11 +429,7 @@ def test_a_real_kernel_approval_fills_and_ledgers_a_golden_sequence(
         ("PipelineHeartbeatRecorded", ""),
         ("VerificationPassed", ""),
         ("MarketSnapshotRecorded", TICKER),
-        ("ResearchSpendRecorded", TICKER),
-        ("ForecastCreated", TICKER),
-        ("ProviderVoteRecorded", TICKER),
-        ("ProviderVoteRecorded", TICKER),
-        ("ProviderVoteRecorded", TICKER),
+        # Nothing is asked again: beat 1's forecast still stands (issue #658).
         ("SelectorDecisionRecorded", TICKER),
         ("ExchangeStatusObserved", ""),
         ("IntentApproved", ""),

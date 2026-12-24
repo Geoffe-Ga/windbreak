@@ -62,6 +62,7 @@ forecast:
   triage_threshold_ppm: 50000
   shrink_to_market_lambda_ppm: 670000
   budget: {per_forecast_micros: 4660000, per_day_micros: 20000000, per_month_micros: 30000000, max_pages: 20}
+  refresh: {every_hours: 24, price_move_pips: 500}
   min_verified_citations: 3
   canary: {enabled: true, cadence_days: 7}
 

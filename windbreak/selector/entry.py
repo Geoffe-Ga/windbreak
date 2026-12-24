@@ -49,11 +49,14 @@ class EntryCheck:
         name: The pinned SPEC S9.3 condition name.
         passed: Whether the condition holds (``True`` admits, ``False`` blocks).
         detail: A short, deterministic explanation carrying the operative values.
+        not_checked: What to say in place of "pass" when the condition blocks
+            nothing because there was nothing to check it against.
     """
 
     name: str
     passed: bool
     detail: str
+    not_checked: str | None = None
 
 
 def _reference_instant(inputs: SelectorInputs) -> datetime:
@@ -162,12 +165,13 @@ def _fee_model_current(inputs: SelectorInputs, reference: datetime) -> EntryChec
 
 
 def _market_coherent(inputs: SelectorInputs) -> EntryCheck:
-    """Check the forecast was not flagged incoherent (SPEC S9.3)."""
-    flagged = inputs.forecast.coherence_flag
+    """Check the forecast was not flagged incoherent (SPEC S9.3, S8.7)."""
+    forecast = inputs.forecast
     return EntryCheck(
         name="market_coherent",
-        passed=not flagged,
-        detail=f"coherence_flag={flagged}",
+        passed=not forecast.coherence_flag,
+        detail=f"group_sum_ppm={forecast.coherence_group_sum_ppm}",
+        not_checked=forecast.coherence_not_checked,
     )
 
 

@@ -119,8 +119,10 @@ def test_moving_money_out_is_not_a_loss(tmp_path: Path) -> None:
     clock.now += 1
 
     moved = run_single_tick(deps, beat=2)
+    decided = len(_payloads(deps, "SelectorDecisionRecorded"))
+    run_single_tick(deps, beat=3)
 
-    assert run_single_tick(deps, beat=3).forecast_ids
+    assert len(_payloads(deps, "SelectorDecisionRecorded")) == decided + 1
     assert deps.kernel.mode is Mode.PAPER
     assert moved.equity_micros < PAYDAY_MICROS // 2
 

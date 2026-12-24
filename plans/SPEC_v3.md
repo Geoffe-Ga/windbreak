@@ -130,7 +130,7 @@ Winnings stay in the pocket and are bet again. They don't count against the limi
 | T14 | Training-data leakage & model drift | Backtests contaminated; provider silently swaps model | Temporal-integrity rule (§1.1-6); model version pinning; response fingerprints; weekly canary question set with drift alerts |
 | T15 | Metric shopping / Goodhart | Operator or coding agent tunes gates until they pass | Pre-registered gate plan hashed into ledger at PAPER entry; changes reset the PAPER clock (§13.6) |
 | T16 | Resolution reversal / dispute | Exchange corrects a settlement | `SETTLEMENT_REVERSED` events; position/equity recompute; Kernel uncertainty buffer; DISPUTED order state |
-| T17 | Structural incoherence | Ensemble probabilities across mutually exclusive outcomes sum ≫ or ≪ 1 | Coherence normalization per event group; incoherent forecasts flagged, live-ineligible (§8.7) |
+| T17 | Structural incoherence | Ensemble probabilities across mutually exclusive outcomes sum ≫ or ≪ 1 | Forecasts for a set of outcomes added up; a set that is off is flagged, live-ineligible (§8.7) |
 | T18 | Settlement-lag mis-accounting | Unsettled proceeds counted as deployable | Deployable cash = exchange-verified *available* cash per balance-semantics contract; unsettled proceeds excluded until credited |
 
 ---
@@ -359,7 +359,7 @@ question normalization → resolution-criteria extraction
 → bounded web research → source-reliability pass
 → adversarial counterargument pass
 → independent structured model votes (no tools) → median aggregation
-→ coherence normalization within mutually exclusive groups
+→ comparison with the other outcomes of a set (§8.7)
 → versioned calibration map → shrinkage toward market baseline (λ)
 → schema-validated ForecastRecord
 ```
@@ -386,6 +386,8 @@ Allowed: `search`, `fetch`, citation verification. Forbidden: ledger queries, co
 
 The full research pipeline runs only if `|first look − executable_price| ≥ triage_threshold` (default 5 points), the cheap model says it can't tell, the market is operator-flagged, or a refresh trigger fired (§'s screener policy). A first look that fails is not an answer: no research follows, no number stands in for it, and the failure is recorded.
 
+**When a market is asked about again (v3.1).** The loop beats every few seconds, and a forecast costs real money, so a market is forecast when it is first picked, then again only after `forecast.refresh.every_hours`, or once its price has moved `forecast.refresh.price_move_pips` since the last look. A look that came to nothing counts as a look. In between, the last forecast stands: each beat decides again against that beat's price, until the forecast is too old for the Risk Kernel or the price has moved that far. A forecast from before such a move backs no bet, even when there is no money for a new one. The timetable is read back off the ledger, so a restart neither buys a forecast twice nor loses one that stands. The month's AI money is paced: no forecast starts once a day has spent its share of what the month has left, or while the month is ahead of an even pace, and `ForecastPutOff` says which market is waiting.
+
 Every first look is ledgered as `FirstLookRecorded` before any full research, with its number beside the price, so skipped markets can be checked later against how they turned out. A skipped market is no forecast: it writes no `ForecastCreated` and is never scored or bet on. A replayed run takes no first look, because it costs nothing. Both stages' costs are ledgered; the evaluation system reports research cost per resolved forecast and per profitable trade.
 
 ### 8.5 Prompt-injection defense (T1)
@@ -398,7 +400,9 @@ Ensemble members are pinned to explicit model versions; each vote records provid
 
 ### 8.7 Coherence across mutually exclusive outcomes (T17)
 
-For markets sharing a `mutually_exclusive_group_id`, ensemble probabilities are jointly normalized (respecting any residual "other" bucket). If the raw pre-normalization sum deviates from 1 beyond tolerance, all forecasts in the group are flagged (`coherence_flag=true`) and are live-ineligible pending refresh — incoherence is treated as evidence of confusion, not as an arbitrage prompt (structural dutch-book detection is deliberately post-v1, §19).
+When only one of several markets can resolve YES (they share a `mutually_exclusive_group_id`), the AI's own numbers for all of them are added up. A sum more than 10 points from 100% flags every forecast in the set (`coherence_flag=true`), and a flagged forecast can't back a bet: at least one number is wrong, and nothing says which. Incoherence is treated as evidence of confusion, not as an arbitrage prompt (structural dutch-book detection is deliberately post-v1, §19).
+
+**How the set is compared (v3.1).** Every picked market in a set is forecast before any of them is bet on. An outcome that wasn't picked counts with its newest forecast, if that is at most seven days old. With an outcome missing, a sum over 110% is still flagged, and anything less is recorded as `not_compared`, which doesn't stop a bet. A market with no related outcomes is recorded as `not_applicable`, never as passed. Each comparison is ledgered as `OutcomesCompared`. The numbers themselves aren't adjusted, so the AI's can be scored as it gave it (§8.2).
 
 ### 8.8 Citation verification & abstention
 
@@ -752,6 +756,7 @@ forecast:
   triage_threshold_ppm: 50000            # full pipeline only if |prior − price| ≥ 5 pts
   shrink_to_market_lambda_ppm: 670000
   budget: {per_forecast_micros: 4660000, per_day_micros: 20000000, per_month_micros: 30000000, max_pages: 20}
+  refresh: {every_hours: 24, price_move_pips: 500}   # forecast again after a day, or a 5-point move
   min_verified_citations: 3
   canary: {enabled: true, cadence_days: 7}
 

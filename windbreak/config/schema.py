@@ -463,6 +463,22 @@ class ForecastBudget:
 
 
 @dataclass(frozen=True, slots=True)
+class RefreshConfig:
+    """When a market the loop has forecast is forecast again (SPEC S8.4, #658).
+
+    Neither may be zero. Zero hours, or a move of nothing, would buy a new forecast
+    on every beat.
+
+    Attributes:
+        every_hours: How long a forecast stands before the next one, in hours.
+        price_move_pips: How far the price has to move for one sooner, in pips.
+    """
+
+    every_hours: int = field(default=24, metadata={_CONVERT: "positive_int"})
+    price_move_pips: int = field(default=500, metadata={_CONVERT: "positive_int"})
+
+
+@dataclass(frozen=True, slots=True)
 class CanaryConfig:
     """Cadence policy for canary forecasts that probe calibration drift."""
 
@@ -958,6 +974,7 @@ class ForecastConfig:
         default=670000, metadata={_CONVERT: "share_ppm"}
     )
     budget: ForecastBudget = field(default_factory=ForecastBudget)
+    refresh: RefreshConfig = field(default_factory=RefreshConfig)
     min_verified_citations: int = 3
     canary: CanaryConfig = field(default_factory=CanaryConfig)
     vote_ensemble: tuple[EnsembleMemberConfig, ...] = field(

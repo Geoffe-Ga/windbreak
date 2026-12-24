@@ -723,6 +723,7 @@ def test_run_research_per_day_micros_books_the_charge_it_permits(
     assert spends[0]["market_ticker"] == "MKT-DEEP"
 
 
+@pytest.mark.usefixtures("forecast_every_beat")
 def test_run_survives_a_malformed_spend_row_instead_of_failing_to_compose(
     tmp_path: Path,
 ) -> None:

@@ -137,6 +137,7 @@ def test_a_market_nothing_fits_is_not_bet_on(tmp_path: Path, ai: _Labelled) -> N
 @pytest.mark.parametrize(
     "reply", ["weather", '{"drivers": ["crypto"]}', '{"drivers": ["geopolitics-"]}']
 )
+@pytest.mark.usefixtures("forecast_every_beat")
 def test_an_unusable_answer_is_not_kept(
     tmp_path: Path, ai: _Labelled, reply: str
 ) -> None:

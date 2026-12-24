@@ -129,11 +129,11 @@ def _render(check: EntryCheck) -> str:
         check: The evaluated entry condition.
 
     Returns:
-        ``"pass:<name>"`` when the condition passed, else
-        ``"fail:<name>: <detail>"``.
+        ``"pass:<name>"`` when the condition passed, with what it says instead of
+        "pass" when nothing was checked, else ``"fail:<name>: <detail>"``.
     """
     if check.passed:
-        return f"pass:{check.name}"
+        return f"{check.not_checked or 'pass'}:{check.name}"
     return f"fail:{check.name}: {check.detail}"
 
 

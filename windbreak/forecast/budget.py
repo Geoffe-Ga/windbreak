@@ -58,6 +58,7 @@ meant the day's ceiling reset as often as the process died.
 
 from __future__ import annotations
 
+from calendar import monthrange
 from dataclasses import dataclass
 from datetime import UTC
 from typing import TYPE_CHECKING, Final, Protocol
@@ -507,6 +508,11 @@ DEFAULT_MODEL_RATE_TABLE: Final[ModelRateTable] = ModelRateTable(
 )
 
 
+def _divide_up(amount: int, parts: int) -> int:
+    """Divide, rounding up."""
+    return -(-amount // parts)
+
+
 def _utc_day_key(at: datetime) -> str:
     """Return the ISO ``YYYY-MM-DD`` UTC-day key for an instant.
 
@@ -750,6 +756,57 @@ class ResearchBudget:
             if day.startswith(f"{month}-")
         )
 
+    def day_spent_micros(self, *, at: datetime) -> int:
+        """Return what ``at``'s UTC day has cost so far.
+
+        Args:
+            at: Any instant in the day (keyword-only).
+
+        Returns:
+            The day's cumulative spend, in micros.
+        """
+        return self._spend_by_day.get(_utc_day_key(at), 0)
+
+    def month_has_room(self, *, at: datetime) -> bool:
+        """Say whether the month could still pay for a forecast at its dearest.
+
+        Args:
+            at: Any instant in the month (keyword-only).
+
+        Returns:
+            Whether the month's limit would let one start.
+        """
+        left = self._per_month_micros - self.month_spent_micros(at=at)
+        return left >= self._per_forecast_micros
+
+    def share_of_today_micros(self, *, at: datetime) -> int:
+        """Return what ``at``'s UTC day may spend, so the money lasts the month.
+
+        It is the smaller of two amounts. One is what was left this morning, split
+        evenly over the days that remain: a quiet week leaves more for each day
+        after it, and none of them can spend it all. The other is how far the month
+        is behind an even pace: after a dear forecast, the days catch up before
+        another starts.
+
+        It is a pace and not a ceiling. The loop starts no forecast once the day has
+        spent its share (issue #658), and the last one it starts may run past it.
+        What the month keeps back for its last forecast is left out, because the
+        month's own limit would refuse to spend it.
+
+        Args:
+            at: Any instant in the day (keyword-only).
+
+        Returns:
+            The share, in micros: ``0`` when the month is ahead of its pace.
+        """
+        day = at.astimezone(UTC).date()
+        days = monthrange(day.year, day.month)[1]
+        spent_before = self.month_spent_micros(at=at) - self.day_spent_micros(at=at)
+        spendable = self._per_month_micros - self._per_forecast_micros + 1
+        even_split = _divide_up(spendable - spent_before, days - day.day + 1)
+        behind_pace = _divide_up(spendable * day.day, days) - spent_before
+        return max(0, min(even_split, behind_pace))
+
     def ensure_day_open(
         self, *, at: datetime, may_cost_micros: int | None = None
     ) -> None:
@@ -783,7 +840,7 @@ class ResearchBudget:
             may_cost_micros = self._per_forecast_micros - self._already_charged_micros
         self._ensure_month_open(at, may_cost_micros)
         day = _utc_day_key(at)
-        spent = self._spend_by_day.get(day, 0)
+        spent = self.day_spent_micros(at=at)
         if spent >= self._per_day_micros:
             payload: dict[str, object] = {
                 "utc_day": day,
