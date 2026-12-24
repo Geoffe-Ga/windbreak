@@ -89,16 +89,18 @@ if TYPE_CHECKING:
     from windbreak.connector.interface import MarketConnector
     from windbreak.connector.live import MarketDataSource
     from windbreak.dashboard.app import DashboardStatus
-    from windbreak.evaluation.ingest import IngestedResolution, ResolutionFold
+    from windbreak.evaluation.ingest import MarketClaim, ResolutionFold
     from windbreak.forecast.providers.base import ForecastProvider
     from windbreak.forecast.providers.track_record import ProviderTrackRecord
     from windbreak.ledger import Event, LedgerStore
+    from windbreak.net.allowlist import OutboundAllowlist
     from windbreak.net.live_http import LiveHttpTransport
     from windbreak.riskkernel.kill import KillIntegration
     from windbreak.riskkernel.process import KernelLedgerWriter, RiskKernel
     from windbreak.riskkernel.verification import ReadOnlyVerifier
     from windbreak.scheduler.notebook import NotebookDeps
     from windbreak.scheduler.provider_wiring import LiveProviderHttp
+    from windbreak.scheduler.results import ResultsRead
 
 #: Operating mode reported in a heartbeat line whose beat had no tick to report
 #: a mode of. Matches the RESEARCH state of the SPEC mode machine, which is what
@@ -692,6 +694,26 @@ def _add_forecast_arguments(forecast_parser: argparse.ArgumentParser) -> None:
     forecast_parser.set_defaults(process="pipeline")
 
 
+def _add_read_results_arguments(results_parser: argparse.ArgumentParser) -> None:
+    """Register the ``read-results`` subcommand's options (issue #659).
+
+    Args:
+        results_parser: The ``read-results`` subparser to populate.
+    """
+    results_parser.add_argument(
+        "--ledger-path",
+        type=Path,
+        required=True,
+        help="Path to the SQLite ledger holding the forecasts to look up.",
+    )
+    results_parser.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help="Path to a SPEC §16 YAML config (default: built-in defaults).",
+    )
+
+
 def _add_evaluate_providers_arguments(
     evaluate_parser: argparse.ArgumentParser,
 ) -> None:
@@ -993,6 +1015,12 @@ def build_parser() -> argparse.ArgumentParser:
         subparsers.add_parser(
             "statement",
             help="Print what was paid in, and where that money is now.",
+        )
+    )
+    _add_read_results_arguments(
+        subparsers.add_parser(
+            "read-results",
+            help="Ask the exchange how forecast markets ended, and record it. Free.",
         )
     )
     _add_kill_arguments(
@@ -1935,7 +1963,7 @@ def _conflicting_ingest_refusal(store: SqliteLedgerStore, event: MarketResolved)
     fold, refusal = _folded_or_refusal(store, "ingest", candidate.market_ticker)
     if fold is None:
         return refusal
-    existing = fold.resolution_of(candidate.market_ticker)
+    existing = fold.claim_of(candidate.market_ticker)
     if existing is None or not resolutions_conflict(existing, candidate):
         return ""
     target = fold.claim_sequence_numbers[candidate.market_ticker]
@@ -2032,7 +2060,7 @@ def _no_resolution_refusal(market_ticker: str) -> str:
 
 
 def _wrong_target_refusal(
-    market_ticker: str, named: int, target: int, current: IngestedResolution
+    market_ticker: str, named: int, target: int, current: MarketClaim
 ) -> str:
     """Phrase the refusal for a correction naming the wrong ledger row.
 
@@ -2060,7 +2088,7 @@ def _wrong_target_refusal(
 
 
 def _no_op_correction_refusal(
-    market_ticker: str, target: int, claim: IngestedResolution
+    market_ticker: str, target: int, claim: MarketClaim
 ) -> str:
     """Phrase the refusal for a correction that changes nothing.
 
@@ -2103,7 +2131,7 @@ def _correction_refusal(store: SqliteLedgerStore, event: SettlementReversed) -> 
     fold, refusal = _folded_or_refusal(store, "correct", ticker)
     if fold is None:
         return refusal
-    current = fold.resolution_of(ticker)
+    current = fold.claim_of(ticker)
     if current is None:
         return _no_resolution_refusal(ticker)
     target = fold.claim_sequence_numbers[ticker]
@@ -2295,7 +2323,7 @@ def _track_record_summary(records: tuple[ProviderTrackRecord, ...]) -> str:
     )
 
 
-def _existing_ledger_refusal(ledger_path: Path) -> str | None:
+def _existing_ledger_refusal(ledger_path: Path, consequence: str) -> str | None:
     """Return why ``--ledger-path`` cannot be appended to, or ``None``.
 
     ``set-research-budget`` is the one verb whose whole purpose is to *stop*
@@ -2312,6 +2340,7 @@ def _existing_ledger_refusal(ledger_path: Path) -> str | None:
 
     Args:
         ledger_path: The ``--ledger-path`` value to check.
+        consequence: Why a new ledger would be no use to the calling verb.
 
     Returns:
         The refusal message, or ``None`` when the path is an existing file.
@@ -2320,9 +2349,8 @@ def _existing_ledger_refusal(ledger_path: Path) -> str | None:
         return f"--ledger-path is a directory, not a ledger database: {ledger_path}"
     if not ledger_path.exists():
         return (
-            f"no ledger database at {ledger_path}: refusing to create one. A "
-            "cap change appended to a new ledger is invisible to the running "
-            "loop, which reads the ledger it was started with."
+            f"no ledger database at {ledger_path}: refusing to create one. "
+            f"{consequence}"
         )
     return None
 
@@ -2368,7 +2396,11 @@ def _run_set_research_budget(args: argparse.Namespace) -> int:
     except ValueError as exc:
         _LOGGER.critical("FATAL: %s", exc)
         return 1
-    refusal = _existing_ledger_refusal(args.ledger_path)
+    refusal = _existing_ledger_refusal(
+        args.ledger_path,
+        "A cap change appended to a new ledger is invisible to the running "
+        "loop, which reads the ledger it was started with.",
+    )
     if refusal is not None:
         _LOGGER.critical("FATAL: %s", refusal)
         return 1
@@ -2403,16 +2435,99 @@ def _notebook_market_data(config: WindbreakConfig) -> MarketDataSource:
     """
     from windbreak.connector.live import build_kalshi_market_data
     from windbreak.connector.snapshot import LoggingEventLedgerWriter
+
+    environment, allowlist = _real_exchange(config)
+    return build_kalshi_market_data(
+        environment=environment,
+        allowlist=allowlist,
+        ledger_writer=LoggingEventLedgerWriter(),
+    )
+
+
+def _real_exchange(config: WindbreakConfig) -> tuple[str, OutboundAllowlist]:
+    """Name the real exchange, and the hosts reading it may reach.
+
+    Args:
+        config: The loaded configuration.
+
+    Returns:
+        The environment's name and its allowlist.
+    """
     from windbreak.net.allowlist import allowlist_from_config
 
     real = dataclasses.replace(
         config, exchange=dataclasses.replace(config.exchange, environment="production")
     )
-    return build_kalshi_market_data(
-        environment=real.exchange.environment,
-        allowlist=allowlist_from_config(real),
-        ledger_writer=LoggingEventLedgerWriter(),
+    return real.exchange.environment, allowlist_from_config(real)
+
+
+def _record_results(config: WindbreakConfig, store: SqliteLedgerStore) -> ResultsRead:
+    """Read how forecast markets ended from the real exchange, and ledger it.
+
+    The real one for the reason given on :func:`_notebook_market_data`: a
+    forecast is scored against what happened.
+
+    Args:
+        config: The loaded configuration.
+        store: The ledger holding the forecasts.
+
+    Returns:
+        What was new.
+
+    Raises:
+        ResultsUnreadableError: If the exchange can't be read.
+        ValueError: If the ledger's results contradict each other.
+    """
+    from windbreak.connector.live import build_kalshi_result_reader
+    from windbreak.connector.snapshot import LoggingEventLedgerWriter
+    from windbreak.scheduler.results import record_results
+
+    environment, allowlist = _real_exchange(config)
+    return record_results(
+        store,
+        build_kalshi_result_reader(
+            environment=environment,
+            allowlist=allowlist,
+            ledger_writer=LoggingEventLedgerWriter(),
+        ),
     )
+
+
+def _run_read_results(args: argparse.Namespace) -> int:
+    """Record how every forecast market ended (issue #659).
+
+    ``windbreak forecast`` does the same on each run. This is for doing it on its
+    own: it asks no AI model and costs nothing.
+
+    Args:
+        args: Parsed ``read-results`` arguments.
+
+    Returns:
+        The process exit code: 0 once the results are recorded, 1 when they
+        can't be (with the reason logged as a ``FATAL`` critical).
+    """
+    from windbreak.scheduler.results import ResultsUnreadableError
+
+    refusal = _existing_ledger_refusal(
+        args.ledger_path, "A new ledger holds no forecasts to look up."
+    )
+    if refusal is not None:
+        _LOGGER.critical("FATAL: %s", refusal)
+        return 1
+    try:
+        config = _load_configured(args, InMemoryConfigEventRecorder())
+    except ConfigError as exc:
+        _LOGGER.critical("FATAL: %s", exc)
+        return 1
+    store = SqliteLedgerStore(args.ledger_path)
+    try:
+        print(_record_results(config, store).summary())
+    except (ResultsUnreadableError, ValueError) as exc:
+        _LOGGER.critical("FATAL: %s", exc)
+        return 1
+    finally:
+        store.close()
+    return 0
 
 
 def _notebook_provider(config: WindbreakConfig) -> ForecastProvider | None:
@@ -2484,6 +2599,7 @@ def _run_forecast(args: argparse.Namespace) -> int:
     store = SqliteLedgerStore(args.ledger_path)
     try:
         notebook = open_notebook(args.report_dir)
+        _record_results_if_possible(config, store)
         deps = NotebookDeps(
             market_data=_notebook_market_data(config),
             store=store,
@@ -2507,6 +2623,25 @@ def _run_forecast(args: argparse.Namespace) -> int:
     finally:
         store.close()
     return 0
+
+
+def _record_results_if_possible(
+    config: WindbreakConfig, store: SqliteLedgerStore
+) -> None:
+    """Read results before forecasting, without letting a failure stop the run.
+
+    Results missed now are picked up by the next run.
+
+    Args:
+        config: The loaded configuration.
+        store: The ledger holding the forecasts.
+    """
+    from windbreak.scheduler.results import ResultsUnreadableError
+
+    try:
+        _LOGGER.info("%s", _record_results(config, store).summary())
+    except (ResultsUnreadableError, ValueError) as exc:
+        _LOGGER.warning("results not read this time: %s", exc)
 
 
 def _note_market(deps: NotebookDeps, ticker: str, notebook: Path) -> None:
@@ -4096,6 +4231,7 @@ _COMMAND_HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
     "set-research-budget": _run_set_research_budget,
     "forecast": _run_forecast,
     "statement": _run_statement,
+    "read-results": _run_read_results,
     "kill": _run_kill,
     "ack": _run_ack,
     "rearm": _run_rearm,

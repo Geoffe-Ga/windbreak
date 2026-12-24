@@ -1,0 +1,59 @@
+{
+  "markets": [
+    {
+      "ticker": "KXRAIN-27JAN04",
+      "event_ticker": "KXRAIN-27JAN04-E",
+      "market_type": "binary",
+      "yes_sub_title": "Rain",
+      "no_sub_title": "No rain",
+      "close_time": "2027-01-05T04:59:00Z",
+      "status": "finalized",
+      "result": "yes",
+      "settlement_value_dollars": "1.0000",
+      "settlement_ts": "2027-01-05T15:10:00Z",
+      "occurrence_datetime": null,
+      "expiration_value": "0.31"
+    },
+    {
+      "ticker": "KXSNOW-27JAN04",
+      "event_ticker": "KXSNOW-27JAN04-E",
+      "market_type": "binary",
+      "yes_sub_title": "Snow",
+      "no_sub_title": "No snow",
+      "close_time": "2027-01-05T04:59:00Z",
+      "status": "finalized",
+      "result": "no",
+      "settlement_value_dollars": "0.0000",
+      "settlement_ts": "2027-01-05T15:10:00Z",
+      "occurrence_datetime": "2027-01-04T18:00:00Z",
+      "expiration_value": "0"
+    },
+    {
+      "ticker": "KXDEBATE-27JAN04",
+      "event_ticker": "KXDEBATE-27JAN04-E",
+      "market_type": "binary",
+      "yes_sub_title": "Before 9pm",
+      "no_sub_title": "Not before 9pm",
+      "close_time": "2027-01-05T02:00:00Z",
+      "status": "finalized",
+      "result": "scalar",
+      "settlement_value_dollars": "0.4700",
+      "settlement_ts": "2027-01-05T20:00:00Z",
+      "expiration_value": "Cancelled"
+    },
+    {
+      "ticker": "KXCPI-27JAN",
+      "event_ticker": "KXCPI-27JAN-E",
+      "market_type": "binary",
+      "yes_sub_title": "Above 3%",
+      "no_sub_title": "3% or below",
+      "close_time": "2027-01-12T13:25:00Z",
+      "status": "determined",
+      "result": "yes",
+      "settlement_value_dollars": "1.0000",
+      "settlement_ts": null,
+      "expiration_value": "3.1"
+    }
+  ],
+  "cursor": ""
+}
