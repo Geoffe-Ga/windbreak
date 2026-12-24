@@ -62,7 +62,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 from windbreak.config.schema import (
     DEFAULT_RESEARCH_CACHE_MAX_BYTES,
@@ -99,7 +99,7 @@ from windbreak.forecast.providers import (
     RetryingProvider,
     RetryPolicy,
 )
-from windbreak.forecast.sandbox import build_research_tools
+from windbreak.forecast.sandbox import ReadableSites, build_research_tools
 from windbreak.forecast.triage import FirstLook, TriageModel
 from windbreak.net.live_http import RoutingLlmTransport, monotonic_ms, sleep_ms
 
@@ -132,6 +132,10 @@ OPENAI_PROVIDER = "openai"
 
 #: How many candidate URLs a live search requests per subquestion.
 _SEARCH_MAX_RESULTS = 10
+
+#: Sites research never reads: the exchange itself, whose pages show the price.
+#: The votes aren't told the price (SPEC S8.2), so research mustn't find it out.
+_REFUSED_RESEARCH_DOMAINS: Final = frozenset({"kalshi.com", "kalshi.co"})
 
 #: ``source=`` token logged when a configuration file selected this run's
 #: replay-corpus section.
@@ -512,15 +516,33 @@ def build_live_llm_transport(
     return RoutingLlmTransport(adapters)
 
 
+def readable_sites(config: WindbreakConfig) -> ReadableSites:
+    """Return which sites live research may read (issue #651).
+
+    One rule for both places that ask: the sandbox before it calls its
+    transport, and the transport again at every redirect.
+
+    Args:
+        config: The active configuration.
+
+    Returns:
+        Any public site when ``forecast.research.allowed_research_hosts`` is
+        empty, else only the hosts it lists. Never the exchange's own site.
+    """
+    hosts = config.forecast.research.allowed_research_hosts
+    return ReadableSites(
+        listed=frozenset(host.lower() for host in hosts) if hosts else None,
+        refused_domains=_REFUSED_RESEARCH_DOMAINS,
+    )
+
+
 def build_live_research_tools(
     config: WindbreakConfig, provider_http: LiveProviderHttp, cache_dir: Path
 ) -> ResearchTools:
     """Build sandboxed research tools over the live search/fetch transports.
 
-    The sandbox's own host allowlist comes from
-    ``config.forecast.research.allowed_research_hosts``, which defaults to
-    empty: an unconfigured deployment therefore reaches *no* research host even
-    in live mode, rather than inheriting a plausible-looking default.
+    What may be read is :func:`readable_sites`: any public site, unless the
+    operator listed the only ones.
 
     This is the *only* path that can grow the fetch cache, so it is the path
     that carries the operator's ``forecast.research.cache_max_bytes`` into it
@@ -544,8 +566,10 @@ def build_live_research_tools(
     research = config.forecast.research
     if provider_http.search is None or provider_http.fetch is None:
         return offline_research_tools(cache_dir)
+    sites = readable_sites(config)
     return build_research_tools(
-        allowed_hosts=research.allowed_research_hosts,
+        allowed_hosts=sites.listed,
+        refused_domains=sites.refused_domains,
         cache_dir=cache_dir,
         search_transport=LiveSearchTransport(
             provider_http.search,
