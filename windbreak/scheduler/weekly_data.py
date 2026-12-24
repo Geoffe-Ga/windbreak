@@ -61,6 +61,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING
 
+from windbreak.evaluation.blend import render_blend_lines
 from windbreak.evaluation.costs import aggregate_research_costs
 from windbreak.evaluation.ingest import (
     fold_resolutions,
@@ -68,7 +69,11 @@ from windbreak.evaluation.ingest import (
     resolution_instants,
     resolution_outcomes,
 )
-from windbreak.evaluation.registry import EvaluationInputs, FixtureForecast
+from windbreak.evaluation.registry import (
+    EvaluationInputs,
+    FixtureForecast,
+    gate_evaluation_inputs,
+)
 from windbreak.evaluation.report import build_evaluation_report, render_weekly_report
 from windbreak.evaluation.temporal import (
     TemporalContext,
@@ -112,6 +117,9 @@ _RESEARCH_COST_KEY = "research_cost_micros"
 
 #: The v2 ``ForecastCreated`` baseline-price payload key the fold reads verbatim.
 _BASELINE_PIPS_KEY = "market_price_baseline_pips"
+
+#: The v3 ``ForecastCreated`` key for what the AI said by itself (#656).
+_AI_PROBABILITY_KEY = "ai_probability_ppm"
 
 #: The deployment sequence an *empty* fold gates against. Real sequence numbers
 #: start at ``1``, so ``0`` admits everything -- which is inert here precisely
@@ -186,6 +194,8 @@ def _forecast_from_record(
     data: dict[str, Any] = envelope[_PAYLOAD_DATA_KEY]
     research_cost = _require_payload_int(data, _RESEARCH_COST_KEY)
     baseline_pips = _require_payload_int(data, _BASELINE_PIPS_KEY)
+    # Absent from a row written before #656, which then has no AI score.
+    ai_ppm = data.get(_AI_PROBABILITY_KEY)
     forecast = FixtureForecast(
         forecast_id=data["forecast_id"],
         market_ticker=data["market_ticker"],
@@ -196,6 +206,7 @@ def _forecast_from_record(
         baseline_executable_price_pips=baseline_pips,
         created_sequence=record.sequence_number,
         live=False,
+        ai_probability_ppm=None if ai_ppm is None else ProbabilityPpm(ai_ppm),
     )
     cost_row = _ForecastCostRow(
         market_ticker=data["market_ticker"],
@@ -361,6 +372,7 @@ def weekly_report_body(records: list[LedgerRecord], *, today: date) -> str:
         today=today,
         evaluation=build_evaluation_report(inputs),
         costs=cost_meter,
+        blend_lines=render_blend_lines(gate_evaluation_inputs(inputs)[0]),
         equity_lines=render_equity_lines(equity_curve_read_model(records)),
         position_lines=render_position_lines(positions_read_model(records)),
         decision_lines=render_decision_lines(selector_decisions_read_model(records)),

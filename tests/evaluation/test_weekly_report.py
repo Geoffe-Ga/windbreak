@@ -146,8 +146,9 @@ def test_render_weekly_report_includes_stub_headings_and_both_new_sections() -> 
 
     # Issue #195: a fourth "## Providers" section joins the three original
     # stub headings, defaulting to "No data yet." here since this call
-    # supplies no `provider_lines` -- 3 stub sections + 1 Providers fallback.
-    assert body.count("No data yet.") == 4
+    # supplies no `provider_lines` -- 3 stub sections + 1 Providers fallback,
+    # and one for "## AI, price and blend" (issue #656).
+    assert body.count("No data yet.") == 5
 
 
 # ---------------------------------------------------------------------------
@@ -168,8 +169,9 @@ def test_render_weekly_report_shows_no_data_yet_for_both_none_arguments() -> Non
     assert "## Evaluation" in body
     assert "## Cost meter" in body
     # Issue #195: was 5 (3 stub + evaluation + costs); +1 for the new
-    # "## Providers" section's own `provider_lines=None` -> fallback.
-    assert body.count("No data yet.") == 6
+    # "## Providers" section's own `provider_lines=None` -> fallback; +1 for
+    # "## AI, price and blend" (issue #656).
+    assert body.count("No data yet.") == 7
 
 
 def test_render_weekly_report_evaluation_and_costs_fall_back_independently() -> None:
@@ -186,15 +188,15 @@ def test_render_weekly_report_evaluation_and_costs_fall_back_independently() -> 
     assert str(MoneyMicros(3_500_000)) in body_costs_only
     # Issue #195: 3 stub sections + the evaluation section's own fallback +
     # the new Providers section's own fallback (no `provider_lines` supplied
-    # here either) = 5 (was 4).
-    assert body_costs_only.count("No data yet.") == 5
+    # here either) + "## AI, price and blend" (issue #656) = 6.
+    assert body_costs_only.count("No data yet.") == 6
 
     evaluation = _empty_evaluation_report()
     body_evaluation_only = render_weekly_report(
         today=today, evaluation=evaluation, costs=None
     )
     assert evaluation.render_text() in body_evaluation_only
-    assert body_evaluation_only.count("No data yet.") == 5
+    assert body_evaluation_only.count("No data yet.") == 6
 
 
 # ---------------------------------------------------------------------------

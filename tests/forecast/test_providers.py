@@ -393,8 +393,7 @@ def _expected_scaffold(
         f"{market.resolution_criteria}\n"
         f"{DATA_BLOCK_END}\n"
         f"Today's date: {baseline.fetched_at.date().isoformat()}\n"
-        f"Market closes at: {market.close_time.isoformat()}\n"
-        f"Current baseline price: {baseline.price_pips} pips.\n\n"
+        f"Market closes at: {market.close_time.isoformat()}\n\n"
         "Estimate the probability that this market resolves YES. If the "
         "available evidence does not support a confident estimate, abstain "
         "or express calibrated uncertainty rather than forcing a pick.\n\n"
@@ -464,13 +463,16 @@ def test_build_vote_prompt_includes_the_close_time_isoformat(
     assert market.close_time.isoformat() in prompt
 
 
-def test_build_vote_prompt_includes_the_baseline_price_pips(
+def test_build_vote_prompt_never_shows_the_price(
     market: NormalizedMarket, baseline: BaselineQuoteSnapshot
 ) -> None:
-    """The baseline's pip price appears in the prompt."""
+    """Issue #656: a model shown the price echoes it, so its number isn't its own."""
+    dearer = dataclasses.replace(baseline, price_pips=baseline.price_pips + 1_111)
+
     prompt = build_vote_prompt(market, baseline, 0, ())
 
-    assert str(baseline.price_pips) in prompt
+    assert prompt == build_vote_prompt(market, dearer, 0, ())
+    assert "price" not in prompt
 
 
 def test_build_vote_prompt_names_the_three_response_schema_keys_and_range(

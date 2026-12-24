@@ -27,7 +27,7 @@ windbreak forecast \
 Each note is printed and added to `notebook.md` in the report directory:
 
 ```text
-Will the Fed cut rates in March? AI 62%, market 55%. Settles March 18, 2027.
+Will the Fed cut rates in March? AI 62%, market 55%, blend 57%. Settles March 18, 2027.
 ```
 
 - **How it picks.** It reads every open market, drops the ones the `screener`
@@ -58,8 +58,14 @@ Will the Fed cut rates in March? AI 62%, market 55%. Settles March 18, 2027.
 - **It always asks a live model**, whatever `forecast.provider_transport.mode`
   says, because a replayed recording isn't a forecast.
 - **The market's number is what a "yes" costs to buy** at that moment.
-- **No research is done yet.** The model sees the question, the rules and the
-  current price, and nothing else. It answers from what it learned in training.
+- **The AI never sees the price,** so its number is its own.
+- **The blend is what a bet would be judged on.** It starts at about one third AI
+  and two thirds price (`forecast.shrink_to_market_lambda_ppm`). The weekly
+  report scores the AI, the price and the blend separately. Once 100 markets have
+  settled it also proposes the weight that would have done best. Nothing changes
+  until you edit that setting.
+- **No research is done yet.** The model sees the question and the rules, and
+  nothing else. It answers from what it learned in training.
 - It exits 1, and writes no note, when the market or the list can't be read or
   the configuration is wrong. The log says why.
 

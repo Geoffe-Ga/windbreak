@@ -620,6 +620,7 @@ def test_a_clean_ticker_still_ledgers_byte_identically(
             "abstention_reason": "no_verified_citations",
             "research_cost_micros": 30_000,
             "market_price_baseline_pips": 4_400,
+            "ai_probability_ppm": None,
         },
         {
             "forecast_id": second_id,
@@ -629,6 +630,7 @@ def test_a_clean_ticker_still_ledgers_byte_identically(
             "abstention_reason": "no_verified_citations",
             "research_cost_micros": 30_000,
             "market_price_baseline_pips": 3_400,
+            "ai_probability_ppm": None,
         },
     ]
     assert _payloads_of(rows, "ScreenDecisionRecorded") == [

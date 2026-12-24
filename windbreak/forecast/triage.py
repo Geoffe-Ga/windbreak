@@ -48,8 +48,8 @@ from windbreak.forecast.budget import (
 from windbreak.forecast.cassettes import LlmRequest
 from windbreak.forecast.pipeline import (
     _forecast_horizon_hours,
+    baseline_probability_ppm,
     normalize_question,
-    outside_view_base_rate,
     run_pipeline,
 )
 from windbreak.forecast.providers.base import screen_market_metadata
@@ -625,7 +625,7 @@ def run_triaged_pipeline(
     remaining_budget = budget.charge_stage(
         prior.cost_micros, market_ticker=market.ticker, at=created_at
     )
-    baseline_ppm = outside_view_base_rate(baseline)
+    baseline_ppm = baseline_probability_ppm(baseline)
     context = _TriageContext(
         market_ticker=market.ticker,
         prior=prior,

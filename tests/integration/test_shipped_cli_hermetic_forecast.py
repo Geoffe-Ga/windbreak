@@ -448,14 +448,11 @@ def test_the_shipped_cli_ledgers_a_forecast_and_an_approved_intent(
 
     * ``research_cost_micros`` is zero, because a replayed search and a replayed
       vote cost nothing and no flat charge stands in for them (issue #657);
-    * ``probability_ppm`` equals the **lowest** recorded corpus vote, read from
-      the committed file. That is the pipeline's own arithmetic and not a
-      coincidence: the ensemble median is shrunk toward the market's own
-      50 000 ppm baseline and the result is then clamped into the vote CI, whose
-      low bound is the minimum vote. It is asserted *unequal* to the baseline
-      price in ppm as well -- the exact inverse of the identity #520 pinned,
-      where the "forecast" was the price echoed back and therefore carried no
-      information at all.
+    * ``ai_probability_ppm`` is the median recorded corpus vote, read from the
+      committed file, and ``probability_ppm`` is that number blended two thirds
+      of the way to the market's own 50 000 ppm price (issue #656). It is
+      asserted *unequal* to the price as well, the inverse of the identity #520
+      pinned, where the "forecast" was the price echoed back.
 
     Args:
         tmp_path: pytest's per-test temporary directory.
@@ -481,7 +478,12 @@ def test_the_shipped_cli_ledgers_a_forecast_and_an_approved_intent(
     assert forecast["eligible_for_live"] is True
     assert forecast["market_price_baseline_pips"] == DEMO_ASK_PIPS
     assert forecast["research_cost_micros"] == 0
-    assert forecast["probability_ppm"] == min(recorded.values())
+    ai_ppm = sorted(recorded.values())[1]
+    assert forecast["ai_probability_ppm"] == ai_ppm
+    price_ppm = DEMO_ASK_PIPS * PPM_PER_PIP
+    assert forecast["probability_ppm"] == (
+        (ai_ppm * 330_000 + price_ppm * 670_000) // 1_000_000
+    )
     assert forecast["probability_ppm"] != DEMO_ASK_PIPS * PPM_PER_PIP
     votes = _rows_of(rows, "ProviderVoteRecorded")
     assert [

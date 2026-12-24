@@ -1107,7 +1107,8 @@ class ScreenDecisionRecorded(Event):
 #: :data:`_SCHEMA_VERSION` -- when the two cost/baseline fields the weekly
 #: evaluation/cost-meter fold reads were added, so a v1-shaped row already on
 #: disk is distinguishable from a v2 one without inspecting the payload's keys.
-_FORECAST_CREATED_SCHEMA_VERSION = 2
+#: Bumped to ``3`` when ``ai_probability_ppm`` was added beside the blend (#656).
+_FORECAST_CREATED_SCHEMA_VERSION = 3
 
 
 @dataclass(frozen=True)
@@ -1118,16 +1119,20 @@ class ForecastCreated(Event):
     -- the two fields the weekly evaluation/cost-meter fold reads verbatim off
     the ledgered payload -- and bumps ``payload_schema_version`` to ``2`` (see
     :data:`_FORECAST_CREATED_SCHEMA_VERSION`). Both new fields are scaled ints,
-    never floats (SPEC S6.1).
+    never floats (SPEC S6.1). Issue #656 adds ``ai_probability_ppm`` in version
+    ``3``, so the AI, the price and their blend can each be scored.
 
     Attributes:
         forecast_id: The forecast's deterministic id.
         market_ticker: The market the forecast is for.
-        probability_ppm: The forecast probability, in parts-per-million.
+        probability_ppm: The forecast probability, in parts-per-million: the
+            blend of the AI and the price.
         eligible_for_live: Whether the forecast may back a live order.
         abstention_reason: Why the engine abstained, or ``None`` when it did not.
         research_cost_micros: The forecast's research spend, in micros.
         market_price_baseline_pips: The baseline executable price, in pips.
+        ai_probability_ppm: What the AI said by itself, in ppm, or ``None`` when
+            no AI answered.
     """
 
     forecast_id: str
@@ -1137,6 +1142,7 @@ class ForecastCreated(Event):
     abstention_reason: str | None
     research_cost_micros: int
     market_price_baseline_pips: int
+    ai_probability_ppm: int | None = None
     event_type: str = field(init=False)
     payload_schema_version: int = field(init=False)
     payload: dict[str, object] = field(init=False)
@@ -1151,6 +1157,7 @@ class ForecastCreated(Event):
             "abstention_reason": self.abstention_reason,
             "research_cost_micros": self.research_cost_micros,
             "market_price_baseline_pips": self.market_price_baseline_pips,
+            "ai_probability_ppm": self.ai_probability_ppm,
         }
         _derive_typed_event(
             self, payload, schema_version=_FORECAST_CREATED_SCHEMA_VERSION
