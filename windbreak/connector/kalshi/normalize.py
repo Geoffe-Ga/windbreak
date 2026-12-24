@@ -73,7 +73,7 @@ MICROS_PER_CONTRACT_NOTIONAL: Final = 1_000_000
 _FULL_PRICE_CENTS: Final = 100
 
 #: Pips per dollar: also the full YES+NO price of a contract, in pips.
-_PIPS_PER_DOLLAR: Final = 10_000
+PIPS_PER_DOLLAR: Final = 10_000
 
 #: The exchange identifier stamped on every market this connector normalizes.
 KALSHI_EXCHANGE: Final = "kalshi"
@@ -245,7 +245,7 @@ def _is_grouped(raw_event: Mapping[str, object] | None) -> bool:
     return raw_event is not None and bool(raw_event.get("mutually_exclusive"))
 
 
-def _scaled(value: object, units_per_one: int, *, field: str) -> int:
+def scaled_units(value: object, units_per_one: int, *, field: str) -> int:
     """Convert one fixed-point decimal string to a whole number of small units.
 
     Args:
@@ -293,7 +293,7 @@ def dollars_to_pips(value: object, field: str) -> int:
         TypeError: If ``value`` is not a string.
         ValueError: If it isn't a decimal, or not a whole number of pips.
     """
-    return _scaled(value, _PIPS_PER_DOLLAR, field=field)
+    return scaled_units(value, PIPS_PER_DOLLAR, field=field)
 
 
 def _tick_pips(market: Mapping[str, Any]) -> int:
@@ -313,7 +313,7 @@ def _tick_pips(market: Mapping[str, Any]) -> int:
     ranges = market.get("price_ranges")
     if ranges:
         return max(
-            _scaled(entry["step"], _PIPS_PER_DOLLAR, field="price_ranges.step")
+            scaled_units(entry["step"], PIPS_PER_DOLLAR, field="price_ranges.step")
             for entry in ranges
         )
     raw_tick = market.get("tick_size")
@@ -336,7 +336,7 @@ def _volume_24h_micros(market: Mapping[str, Any]) -> int:
             a missing volume is never read as no volume.
     """
     if "volume_24h_fp" in market:
-        return _scaled(
+        return scaled_units(
             market["volume_24h_fp"], MICROS_PER_CONTRACT_NOTIONAL, field="volume_24h_fp"
         )
     return int(market["volume_24h"]) * MICROS_PER_CONTRACT_NOTIONAL
@@ -548,9 +548,11 @@ def _yes_bid_level_fp(pair: Sequence[object]) -> OrderBookLevel:
         The YES bid level, priced in pips and sized in contract-centis.
     """
     return OrderBookLevel(
-        price=PricePips(_scaled(pair[0], _PIPS_PER_DOLLAR, field="orderbook_fp price")),
+        price=PricePips(
+            scaled_units(pair[0], PIPS_PER_DOLLAR, field="orderbook_fp price")
+        ),
         quantity=ContractCentis(
-            _scaled(pair[1], CENTIS_PER_CONTRACT, field="orderbook_fp count")
+            scaled_units(pair[1], CENTIS_PER_CONTRACT, field="orderbook_fp count")
         ),
     )
 
@@ -566,7 +568,7 @@ def _no_bid_as_yes_ask_fp(pair: Sequence[object]) -> OrderBookLevel:
     """
     no_bid = _yes_bid_level_fp(pair)
     return OrderBookLevel(
-        price=PricePips(_PIPS_PER_DOLLAR - no_bid.price.value),
+        price=PricePips(PIPS_PER_DOLLAR - no_bid.price.value),
         quantity=no_bid.quantity,
     )
 

@@ -84,6 +84,7 @@ import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -94,10 +95,18 @@ from tests.connector.kalshi.conftest import (
     FakeKalshiSession,
     RecordingSleeper,
 )
+from tests.kalshi_account import AccountSession
+from tests.kalshi_account import connector as account_connector
+from tests.kalshi_account import replies as account_replies
 from windbreak.connector.fees import UnknownFeeModelError
 from windbreak.connector.interface import MarketConnector, UnknownMarketError
+from windbreak.connector.kalshi.account import AccountUnreadableError
 from windbreak.connector.kalshi.adapter import KALSHI_BALANCE_SEMANTICS, KalshiConnector
-from windbreak.connector.kalshi.client import KalshiApiError, KalshiClient
+from windbreak.connector.kalshi.client import (
+    KalshiApiError,
+    KalshiClient,
+    KalshiKeyMissingError,
+)
 from windbreak.connector.kalshi.normalize import MARKET_MALFORMED_EVENT
 from windbreak.connector.paper import (
     PaperExchange,
@@ -147,13 +156,6 @@ _CLOCK_FIXED: Final = datetime(2025, 6, 1, 12, 0, 0, tzinfo=UTC)
 #: The `Date` header every `FakeKalshiSession`-backed response carries
 #: (mirrors `tests/connector/kalshi/conftest.py`'s `_FIXED_SERVER_DATE`).
 _FIXTURE_SERVER_DATE: Final = datetime(2024, 12, 1, tzinfo=UTC)
-
-#: `KalshiConnector`'s exact current message for every deferred account method
-#: (`windbreak.connector.kalshi.adapter._ACCOUNT_DEFERRAL`, copied verbatim so
-#: this pin does not depend on importing a private module constant).
-_EXPECTED_ACCOUNT_DEFERRAL_MESSAGE: Final = (
-    "account access (balances, positions, open orders, fills) is deferred to issue #3"
-)
 
 _ENDPOINTS: Final[tuple[str, ...]] = (
     "list_markets",
@@ -342,6 +344,25 @@ def _resilience_policy(**overrides: int) -> ResiliencePolicy:
     return ResiliencePolicy(**fields)
 
 
+def _recorded_resilience(sleeper: RecordingSleeper) -> ResilientCaller:
+    """Build a real `ResilientCaller` whose waits are recorded, not slept.
+
+    Args:
+        sleeper: The recording sleeper its backoff waits are recorded on.
+
+    Returns:
+        The caller, allowed three attempts.
+    """
+    return ResilientCaller(
+        _resilience_policy(max_attempts=3),
+        InMemoryEventLedgerWriter(),
+        clock=FakeIntClock(),
+        sleeper=sleeper,
+        rng=random.Random(20260704),
+        wall_clock=_clock,
+    )
+
+
 def _rate_limited_client(
     routes: Mapping[str, list[Any]], sleeper: RecordingSleeper
 ) -> KalshiClient:
@@ -360,20 +381,12 @@ def _rate_limited_client(
         The wired client.
     """
     session = _RouteQueueSession(routes)
-    resilience = ResilientCaller(
-        _resilience_policy(max_attempts=3),
-        InMemoryEventLedgerWriter(),
-        clock=FakeIntClock(),
-        sleeper=sleeper,
-        rng=random.Random(20260704),
-        wall_clock=_clock,
-    )
     return KalshiClient(
         base_url=_FAKE_BASE_URL,
         allowlist=_FAKE_ALLOWLIST,
         timeout=5,
         session=session,
-        resilience=resilience,
+        resilience=_recorded_resilience(sleeper),
     )
 
 
@@ -968,44 +981,65 @@ def _kalshi_get_balance_semantics_happy() -> None:
 
 # =============================================================================
 # Kalshi cells: get_balances / get_positions / get_open_orders / get_fills
-# (deferred to issue #3: happy == the current NotImplementedError contract)
+# (issue #676; `tests/connector/kalshi/test_account.py` pins each value)
 # =============================================================================
 
-
-def _kalshi_get_balances_happy() -> None:
-    connector = _build_fixture_connector()
-
-    with pytest.raises(NotImplementedError) as exc_info:
-        connector.get_balances()
-
-    assert str(exc_info.value) == _EXPECTED_ACCOUNT_DEFERRAL_MESSAGE
-
-
-def _kalshi_get_positions_happy() -> None:
-    connector = _build_fixture_connector()
-
-    with pytest.raises(NotImplementedError) as exc_info:
-        connector.get_positions()
-
-    assert str(exc_info.value) == _EXPECTED_ACCOUNT_DEFERRAL_MESSAGE
+#: Each account read, by method name: the listing it asks for, and a call to it.
+_ACCOUNT_READS: Final[dict[str, tuple[str, Callable[[KalshiConnector], object]]]] = {
+    "get_balances": ("/portfolio/balance", lambda c: c.get_balances()),
+    "get_positions": ("/portfolio/positions", lambda c: c.get_positions()),
+    "get_open_orders": ("/portfolio/orders", lambda c: c.get_open_orders()),
+    "get_fills": (
+        "/portfolio/fills",
+        lambda c: c.get_fills(datetime(2026, 12, 1, tzinfo=UTC)),
+    ),
+}
 
 
-def _kalshi_get_open_orders_happy() -> None:
-    connector = _build_fixture_connector()
+def _kalshi_account_happy(endpoint: str) -> None:
+    connector = account_connector(AccountSession(account_replies()), clock=_clock)
 
-    with pytest.raises(NotImplementedError) as exc_info:
-        connector.get_open_orders()
-
-    assert str(exc_info.value) == _EXPECTED_ACCOUNT_DEFERRAL_MESSAGE
+    assert _ACCOUNT_READS[endpoint][1](connector)
 
 
-def _kalshi_get_fills_happy() -> None:
-    connector = _build_fixture_connector()
+def _kalshi_account_error(endpoint: str) -> None:
+    session = AccountSession(account_replies())
+    connector = account_connector(session, clock=_clock, signer=None)
 
-    with pytest.raises(NotImplementedError) as exc_info:
-        connector.get_fills(datetime(2024, 1, 1, tzinfo=UTC))
+    with pytest.raises(KalshiKeyMissingError):
+        _ACCOUNT_READS[endpoint][1](connector)
 
-    assert str(exc_info.value) == _EXPECTED_ACCOUNT_DEFERRAL_MESSAGE
+
+def _kalshi_account_rate_limit(endpoint: str) -> None:
+    session = AccountSession(account_replies())
+    session.refusals = 1
+    sleeper = RecordingSleeper()
+    connector = account_connector(
+        session, clock=_clock, resilience=_recorded_resilience(sleeper)
+    )
+
+    assert _ACCOUNT_READS[endpoint][1](connector)
+    assert sleeper.calls
+
+
+def _kalshi_account_malformed(endpoint: str) -> None:
+    listing, read = _ACCOUNT_READS[endpoint]
+    connector = account_connector(
+        AccountSession({**account_replies(), listing: [{}]}), clock=_clock
+    )
+
+    with pytest.raises(AccountUnreadableError):
+        read(connector)
+
+
+def _kalshi_account_schema_drift(endpoint: str) -> None:
+    listing, read = _ACCOUNT_READS[endpoint]
+    pages = account_replies()
+    pages[listing][0]["unexpected_leaf"] = 1
+    connector = account_connector(AccountSession(pages), clock=_clock)
+
+    with pytest.raises(SchemaAnomalyHaltError):
+        read(connector)
 
 
 # =============================================================================
@@ -1312,10 +1346,6 @@ _MATRIX: dict[tuple[str, str, str], Callable[[], None] | NotApplicable] = {
         "schema_drift",
     ): _kalshi_get_exchange_time_schema_drift,
     ("kalshi", "get_balance_semantics", "happy"): _kalshi_get_balance_semantics_happy,
-    ("kalshi", "get_balances", "happy"): _kalshi_get_balances_happy,
-    ("kalshi", "get_positions", "happy"): _kalshi_get_positions_happy,
-    ("kalshi", "get_open_orders", "happy"): _kalshi_get_open_orders_happy,
-    ("kalshi", "get_fills", "happy"): _kalshi_get_fills_happy,
     ("kalshi", "get_fee_model", "happy"): _kalshi_get_fee_model_happy,
     ("kalshi", "get_fee_model", "error"): _kalshi_get_fee_model_error,
     ("kalshi", "get_fee_model", "rate_limit"): _kalshi_get_fee_model_rate_limit,
@@ -1339,22 +1369,18 @@ _MATRIX: dict[tuple[str, str, str], Callable[[], None] | NotApplicable] = {
     ("paper", "get_order_book", "malformed"): _paper_get_order_book_malformed,
 }
 
-#: The four kalshi account-access methods deferred to issue #3 (SPEC S7.2):
-#: every non-happy scenario is N/A because no transport is ever dialed.
-_KALSHI_DEFERRED_ACCOUNT_ENDPOINTS: Final[tuple[str, ...]] = (
-    "get_balances",
-    "get_positions",
-    "get_open_orders",
-    "get_fills",
-)
+#: The one check each scenario makes of every account read (issue #676).
+_KALSHI_ACCOUNT_CELLS: Final[dict[str, Callable[[str], None]]] = {
+    "happy": _kalshi_account_happy,
+    "error": _kalshi_account_error,
+    "rate_limit": _kalshi_account_rate_limit,
+    "malformed": _kalshi_account_malformed,
+    "schema_drift": _kalshi_account_schema_drift,
+}
 
-for _endpoint in _KALSHI_DEFERRED_ACCOUNT_ENDPOINTS:
-    for _scenario in _NON_HAPPY_SCENARIOS:
-        _MATRIX[("kalshi", _endpoint, _scenario)] = NotApplicable(
-            f"{_endpoint} is deferred to issue #3 (see the 'happy' cell's "
-            "NotImplementedError contract); no transport is dialed, so this "
-            "scenario cannot occur."
-        )
+for _endpoint in _ACCOUNT_READS:
+    for _scenario, _cell in _KALSHI_ACCOUNT_CELLS.items():
+        _MATRIX[("kalshi", _endpoint, _scenario)] = partial(_cell, _endpoint)
 
 for _scenario in _NON_HAPPY_SCENARIOS:
     _MATRIX[("kalshi", "get_balance_semantics", _scenario)] = NotApplicable(
@@ -1472,7 +1498,7 @@ def test_matrix_accounts_for_every_endpoint_scenario_cell() -> None:
 
 
 def test_matrix_reports_the_runnable_versus_not_applicable_split() -> None:
-    """Sanity guard on the matrix's shape: 51 runnable cells, 59 N/A cells."""
+    """Sanity guard on the matrix's shape: 67 runnable cells, 43 N/A cells."""
     runnable = sum(
         1 for entry in _MATRIX.values() if not isinstance(entry, NotApplicable)
     )
@@ -1480,8 +1506,8 @@ def test_matrix_reports_the_runnable_versus_not_applicable_split() -> None:
         1 for entry in _MATRIX.values() if isinstance(entry, NotApplicable)
     )
 
-    assert runnable == 51
-    assert not_applicable == 59
+    assert runnable == 67
+    assert not_applicable == 43
     assert runnable + not_applicable == 110
 
 

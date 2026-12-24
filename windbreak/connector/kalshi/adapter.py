@@ -28,11 +28,12 @@ compared against nothing but an allowlist and is fixed for a market's life.
 The fee-model and balance-semantics methods are implemented here (issue #18):
 :meth:`KalshiConnector.get_fee_model` resolves a series' fee schedule and
 :meth:`KalshiConnector.get_balance_semantics` returns the recorded
-:data:`KALSHI_BALANCE_SEMANTICS` record. The remaining trading and account
-methods (order path is milestone M4; balances, positions, open orders, fills
-are issue #3) still raise :class:`NotImplementedError` until those issues wire
-them. This module sits on the money path guarded by
-``scripts/lint_no_floats.py``: no ``/`` or ``float`` appears anywhere.
+:data:`KALSHI_BALANCE_SEMANTICS` record. The account's balances, positions, open
+orders and fills are read through
+:class:`~windbreak.connector.kalshi.account.KalshiAccount` (issue #676). The order
+path (milestone M4) still raises :class:`NotImplementedError`. This module sits on
+the money path guarded by ``scripts/lint_no_floats.py``: no ``/`` or ``float``
+appears anywhere.
 """
 
 from __future__ import annotations
@@ -45,6 +46,7 @@ from typing import TYPE_CHECKING, Final, cast
 
 from windbreak.connector.fees import FeeModel, UnknownFeeModelError
 from windbreak.connector.interface import UnknownMarketError
+from windbreak.connector.kalshi.account import KalshiAccount
 from windbreak.connector.kalshi.client import KalshiApiError
 from windbreak.connector.kalshi.normalize import (
     MARKET_MALFORMED_EVENT,
@@ -105,11 +107,6 @@ _MALFORMED_MARKET_ERRORS: Final = (KeyError, ValueError, TypeError)
 
 #: Message naming the milestone that wires the order path (place/cancel).
 _ORDER_PATH_DEFERRAL: Final = "the order path is deferred to milestone M4"
-
-#: Message naming the issue that wires the remaining account access.
-_ACCOUNT_DEFERRAL: Final = (
-    "account access (balances, positions, open orders, fills) is deferred to issue #3"
-)
 
 #: One basis point is 100 ppm (1e-4 vs 1e-6), so a bps rate scales to ppm by
 #: multiplying by 100 (e.g. 700 bps -> 70_000 ppm) -- integer math only.
@@ -334,6 +331,7 @@ class KalshiConnector:
         gate_ttl: timedelta = DEFAULT_GATE_TTL,
         status_ttl: timedelta = DEFAULT_STATUS_TTL,
         may_trade: Callable[[str], bool] = nothing_stated,
+        subaccount: int = 0,
     ) -> None:
         """Initialize the connector.
 
@@ -349,6 +347,8 @@ class KalshiConnector:
                 is read again. Defaults to :data:`DEFAULT_STATUS_TTL`.
             may_trade: Says whether the owner has stated they may trade a
                 category. By default none is.
+            subaccount: Which numbered part of the account to read. ``0`` is the
+                main one.
         """
         self._client = client
         self._ledger_writer = ledger_writer
@@ -356,6 +356,9 @@ class KalshiConnector:
         self._gate_ttl = gate_ttl
         self._status_ttl = status_ttl
         self._may_trade = may_trade
+        self._account = KalshiAccount(
+            client, self._paginate, clock=clock, subaccount=subaccount
+        )
         self._open_as_of: datetime | None = None
         self._gate_index: _GateIndex | None = None
         self._named_gates: dict[str, _GateIndex] = {}
@@ -395,6 +398,7 @@ class KalshiConnector:
         item_key: str,
         *,
         filters: Mapping[str, str] | None = None,
+        required: bool = False,
     ) -> list[Mapping[str, Any]]:
         """Follow a Kalshi ``cursor`` across every page of one list endpoint.
 
@@ -410,11 +414,14 @@ class KalshiConnector:
             item_key: The response key whose list is aggregated across pages.
             filters: Query parameters sent with every page, or None for the
                 whole listing.
+            required: Whether a page without ``item_key`` is an error rather than
+                a page of nothing.
 
         Returns:
             Every item from every page, in page-then-position order.
 
         Raises:
+            KeyError: If ``required`` and a page has no ``item_key``.
             KalshiPaginationError: If the cursor is still non-empty after
                 :data:`_MAX_PAGES` pages.
         """
@@ -427,7 +434,7 @@ class KalshiConnector:
                 "Mapping[str, Any]",
                 self._client.get(*endpoint.split("/"), params=params).payload,
             )
-            items.extend(payload.get(item_key, []))
+            items.extend(payload[item_key] if required else payload.get(item_key, []))
             cursor = payload.get("cursor") or ""
             if not cursor:
                 return items
@@ -812,39 +819,59 @@ class KalshiConnector:
         return KALSHI_BALANCE_SEMANTICS
 
     def get_balances(self) -> BalanceSnapshot:
-        """Raise; account access is deferred (issue #3).
+        """Return the account's cash (issue #676).
+
+        Answered even while the exchange is closed: what the account holds doesn't
+        depend on trading being open.
+
+        Returns:
+            The cash; see
+            :meth:`~windbreak.connector.kalshi.account.KalshiAccount.balances`.
 
         Raises:
-            NotImplementedError: Always; see :data:`_ACCOUNT_DEFERRAL`.
+            AccountUnreadableError: If Kalshi's answer can't be trusted.
+            KalshiKeyMissingError: If the client has no key.
         """
-        raise NotImplementedError(_ACCOUNT_DEFERRAL)
+        return self._account.balances()
 
     def get_positions(self) -> tuple[Position, ...]:
-        """Raise; account access is deferred (issue #3).
+        """Return everything the account holds that hasn't settled.
+
+        Returns:
+            The holdings, by ticker, in terms of "yes" contracts.
 
         Raises:
-            NotImplementedError: Always; see :data:`_ACCOUNT_DEFERRAL`.
+            AccountUnreadableError: If Kalshi's answer can't be trusted.
+            KalshiKeyMissingError: If the client has no key.
         """
-        raise NotImplementedError(_ACCOUNT_DEFERRAL)
+        return self._account.positions()
 
     def get_open_orders(self) -> tuple[OpenOrder, ...]:
-        """Raise; account access is deferred (issue #3).
+        """Return every order still waiting to be filled.
+
+        Returns:
+            The orders.
 
         Raises:
-            NotImplementedError: Always; see :data:`_ACCOUNT_DEFERRAL`.
+            AccountUnreadableError: If Kalshi's answer can't be trusted.
+            KalshiKeyMissingError: If the client has no key.
         """
-        raise NotImplementedError(_ACCOUNT_DEFERRAL)
+        return self._account.open_orders()
 
     def get_fills(self, since: datetime) -> tuple[Fill, ...]:
-        """Raise; account access is deferred (issue #3).
+        """Return every fill after an instant, oldest first.
 
         Args:
-            since: Unused exclusive lower bound on fill timestamps.
+            since: The instant, not included.
+
+        Returns:
+            The fills.
 
         Raises:
-            NotImplementedError: Always; see :data:`_ACCOUNT_DEFERRAL`.
+            AccountUnreadableError: If Kalshi's answer can't be trusted.
+            KalshiKeyMissingError: If the client has no key.
         """
-        raise NotImplementedError(_ACCOUNT_DEFERRAL)
+        return self._account.fills(since)
 
     def get_fee_model(self, market_or_series: str) -> FeeModel:
         """Return the fee schedule for a market or its series, failing closed.

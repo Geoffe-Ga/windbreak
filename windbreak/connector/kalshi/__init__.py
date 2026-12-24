@@ -15,12 +15,11 @@ a single unnormalizable binary by ledgering a :data:`MARKET_MALFORMED_EVENT`.
 
 ``get_fee_model`` and ``get_balance_semantics`` are implemented (issue #18).
 
-Scope fence -- methods that intentionally raise :class:`NotImplementedError`
-until later work wires them:
+``get_balances``, ``get_positions``, ``get_open_orders`` and ``get_fills`` read one
+account, and need a client that can sign its requests (issue #676).
 
-    * ``place_order`` / ``cancel_order`` -- the order path (milestone M4).
-    * ``get_balances`` / ``get_positions`` / ``get_open_orders`` /
-      ``get_fills`` -- the remaining account access (issue #3).
+Scope fence: ``place_order`` and ``cancel_order`` intentionally raise
+:class:`NotImplementedError` until the order path (milestone M4) wires them.
 
 Everything on the price/money path uses :mod:`windbreak.numeric` scaled-integer
 types -- never floats (enforced by ``scripts/lint_no_floats.py``).
