@@ -20,15 +20,15 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
 ]
 dependencies = [
-    "PyYAML>=6.0.1",
-    "requests>=2.33.0",
+    "PyYAML>=6.0.5",
+    "requests>=2.34.2",
 ]
 
 [project.scripts]
 windbreak = "windbreak.main:main"
 
 [build-system]
-requires = ["setuptools>=68.0", "wheel"]
+requires = ["setuptools>=84.2.1", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
@@ -122,6 +122,11 @@ disallow_untyped_defs = false
 line-length = 88
 target-version = "py311"
 
+[tool.ruff.format]
+# Ruff also formats the code inside Markdown since 0.16. The examples in the plans
+# and guides are often half a function, laid out by hand to be read.
+exclude = ["*.md"]
+
 [tool.ruff.lint]
 select = [
     "E",      # pycodestyle errors
@@ -136,8 +141,26 @@ select = [
     "TCH",    # flake8-type-checking
     "RUF",    # Ruff-specific rules
     "D1",     # pydocstyle: the "missing docstring" family -- see below
+    "D2",     # and its other three, less the five rules named in `ignore`
+    "D3",
+    "D4",
+    "FURB",   # refurb
+    # tryceratops, minus two rules (issue #109). TRY003 wants no message written
+    # where an error is raised, and nearly every error here says what went wrong
+    # and what to do. TRY004 wants TypeError for a value of the wrong type, but the
+    # readers of files, ledger rows and AI replies refuse one with the ValueError
+    # their callers already catch: another type would crash where they now refuse.
+    "TRY002",
+    "TRY2",
+    "TRY3",
+    "TRY4",
 ]
-ignore = []
+# Five docstring rules are about looks alone, and between them they'd rewrite about
+# 2,000 docstrings and improve none (issue #410). D205 wants a one-line summary, and
+# summaries here often run to two. D209 moves closing quotes to their own line. D301
+# wants a raw string for any backslash, even an escaped one. D403 would write
+# `mypy` as "Mypy". D415 wants a full stop where a colon leads into a list.
+ignore = ["D205", "D209", "D301", "D403", "D415"]
 
 # THE DOCSTRING-COVERAGE GATE (issue #351)
 #
@@ -180,16 +203,11 @@ ignore = []
 # CLAUDE.md's row was corrected to state the rule actually enforced rather
 # than a percentage no tool computes.
 #
-# WHAT IS DELIBERATELY *NOT* ENABLED, AND WHY IT IS NOT A BLANKET IGNORE
+# THE REST OF `D` (issue #410)
 #
-# The rest of the `D` family (D2xx/D3xx/D4xx) governs docstring FORMATTING and
-# CONTENT -- blank line after summary, terminal punctuation, capitalisation --
-# not coverage. Selecting all of `D` reports ~1,900 further findings here,
-# dominated by 1,667 D205 (multi-line summaries). Those are a real style
-# question, but they are a DIFFERENT question from the documented gate, and
-# reflowing 1,667 docstrings would bury this change. Tracked as a follow-up
-# (see the PR for issue #351) rather than silenced: nothing here suppresses a
-# finding the documented gate asks for.
+# Coverage came first, on its own. The other rules are now on too, apart from the
+# five named beside `ignore`. The one that finds real gaps is D417: a docstring that
+# lists a function's arguments has to list all of them.
 # WHY THERE IS NO SECOND LINTER, AND WHY `PL` IS NOT SELECTED (issue #411)
 #
 # CLAUDE.md's Quality Standards table used to assert `Pylint Score >= 9.0`.

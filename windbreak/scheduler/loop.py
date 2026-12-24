@@ -4367,6 +4367,8 @@ def _approve_stage(
             (:func:`_decide_and_approve` short-circuits), so there is no
             approval here to fail closed -- the fail-closed ``None`` lives one
             seam down, on :func:`build_evaluation_context`.
+        exposure: What the account holds that bears on this market, or ``None`` when
+            that can't be proven, which refuses the order.
 
     Returns:
         The total quantity filled this tick, in contract-centis.

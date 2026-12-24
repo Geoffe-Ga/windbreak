@@ -499,7 +499,7 @@ def test_typecheck_probe_refuses_a_crash_with_no_summary(
 def test_typecheck_probe_refuses_a_failure_summarised_as_zero(
     probe: types.ModuleType, tmp_path: Path
 ) -> None:
-    """ "Found 0 errors" alongside a failing exit is refused as contradictory."""
+    """A failing exit that says "Found 0 errors" is refused as contradictory."""
     mypy = _emitter(tmp_path, "mypy", "Found 0 errors in 0 files\n", 1)
 
     assert probe.probe_typecheck(mypy) == {"errors": None}

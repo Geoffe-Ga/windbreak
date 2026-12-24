@@ -955,7 +955,6 @@ def test_a_research_model_nobody_can_reach_is_refused_by_name(
     build: Callable[..., object],
 ) -> None:
     """A typo stops the run at startup instead of leaving it without evidence."""
-
     with pytest.raises(ValueError, match=r"forecast\.research\.model.*'nobody'"):
         build(_config_researching_with("nobody"), _StubHttpTransport())
 

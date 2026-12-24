@@ -44,10 +44,10 @@ import hashlib
 import json
 import os
 import re
-import subprocess
+import subprocess  # nosec B404
 import sys
 import tempfile
-import xml.etree.ElementTree as ElementTree
+import xml.etree.ElementTree as ElementTree  # nosec B405
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
@@ -135,7 +135,8 @@ def _run(command: list[str], *, env: dict[str, str] | None = None) -> _ToolRun:
         "PATH": os.pathsep.join([tool_bin, os.environ.get("PATH", "")]),
         **(env or {}),
     }
-    completed = subprocess.run(
+    # No shell, and only this repo's own pinned tools (issue #210).
+    completed = subprocess.run(  # nosec B603
         command,
         cwd=_REPO_ROOT,
         capture_output=True,
@@ -298,6 +299,7 @@ def probe_security(bandit: str) -> dict[str, int | None]:
                 "pyproject.toml",
                 "-r",
                 "windbreak/",
+                "scripts/",
                 "-f",
                 "json",
                 "-o",
@@ -494,7 +496,8 @@ def _junit_totals(path: Path) -> dict[str, int] | None:
         None when the report is missing, malformed, or incomplete.
     """
     try:
-        root = ElementTree.parse(path).getroot()
+        # Written by this repo's own pytest, not by a stranger (issue #210).
+        root = ElementTree.parse(path).getroot()  # nosec B314
     except (OSError, ElementTree.ParseError):
         return None
     suite = root if root.tag == "testsuite" else root.find("testsuite")

@@ -30,6 +30,7 @@ from windbreak.alerts import AlertDispatcher, LoggingLedgerWriter
 from windbreak.config import load_default_config
 from windbreak.drills.framework import Drill, DrillFailedError, DrillPreconditionError
 from windbreak.preflight import (
+    TRADE_KEY_VAR,
     EnvTradeKeyLeakProber,
     KeyScopeProbe,
     run_preflight,
@@ -43,11 +44,8 @@ if TYPE_CHECKING:
 #: The Risk Kernel approval-token signing-key environment variable.
 _APPROVAL_SIGNING_KEY_VAR = "WINDBREAK_APPROVAL_TOKEN_KEY"
 
-#: The exchange trade-key environment variable.
-_TRADE_KEY_VAR = "WINDBREAK_TRADE_KEY"
-
 #: The credential variables the drill rotates, when present in the environment.
-_ROTATABLE_VARS: tuple[str, ...] = (_APPROVAL_SIGNING_KEY_VAR, _TRADE_KEY_VAR)
+_ROTATABLE_VARS: tuple[str, ...] = (_APPROVAL_SIGNING_KEY_VAR, TRADE_KEY_VAR)
 
 #: Bytes of entropy behind each rotated value; ``secrets.token_hex`` renders it
 #: as twice this many hex characters, so 32 bytes yields a 64-hex-char value.
@@ -208,7 +206,7 @@ class KeyRotationDrill(Drill):
         report = run_preflight(
             connector=_ReachableProbe(),
             scope_prober=_NullScopeProber(),
-            leak_prober=EnvTradeKeyLeakProber(environ={}, var=_TRADE_KEY_VAR),
+            leak_prober=EnvTradeKeyLeakProber(environ={}, var=TRADE_KEY_VAR),
             eligible_markets=(),
             # Deliberately sink-less, unlike the CLI's own preflight (issue
             # #274): a drill is a *rehearsal*, so grading the checklist must

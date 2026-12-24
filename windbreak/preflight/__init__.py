@@ -24,9 +24,11 @@ so scope-dependent checks SKIP rather than falsely pass.
 """
 
 from windbreak.preflight.checks import (
+    TRADE_KEY_VAR,
     CredentialScopeProber,
     EnvTradeKeyLeakProber,
     KeyScopeProbe,
+    ReadOnlyExchangeProbe,
     TradeKeyLeakProber,
     check_credentials_llm_budgets_configured,
     check_credentials_no_withdrawal_scope,
@@ -40,12 +42,14 @@ from windbreak.preflight.models import CheckStatus, PreflightCheck, PreflightRep
 from windbreak.preflight.runner import render_table, report_to_json, run_preflight
 
 __all__ = [
+    "TRADE_KEY_VAR",
     "CheckStatus",
     "CredentialScopeProber",
     "EnvTradeKeyLeakProber",
     "KeyScopeProbe",
     "PreflightCheck",
     "PreflightReport",
+    "ReadOnlyExchangeProbe",
     "TradeKeyLeakProber",
     "check_credentials_llm_budgets_configured",
     "check_credentials_no_withdrawal_scope",

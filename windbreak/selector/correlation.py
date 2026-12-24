@@ -167,7 +167,7 @@ def effective_buckets(tags: tuple[CorrelationTag, ...]) -> tuple[str, ...]:
         The effective bucket ids, deduplicated and lexicographically sorted.
     """
     human_tags = tuple(tag for tag in tags if tag.source == "human")
-    chosen = human_tags if human_tags else tags
+    chosen = human_tags or tags
     return tuple(sorted({tag.bucket_id for tag in chosen}))
 
 

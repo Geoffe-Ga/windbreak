@@ -160,9 +160,14 @@ windbreak preflight --fixture-dir <dir> --json
 
 Exit code `0` means every check passed or honestly skipped; nonzero means at
 least one failed. See [`SECURITY.md`](SECURITY.md) for the seven checks and
-their SPEC references. **Known limitation:** preflight runs against
-fixture-backed connectors only; real-connector preflight mode and a dedicated
-preflight runbook entry are tracked in issue #197.
+their SPEC references. Run it from any process but the Order Gateway's, which is
+the one process meant to hold the trading key.
+
+**Known limitations** (issue #197):
+
+- It checks the recorded exchange in `--fixture-dir`, not the real one. Checking
+  the real one means reading a balance, and that takes a key.
+- The two key-scope checks always say `SKIP`, for the same reason.
 
 ## 8. Rebuild read models from the ledger
 

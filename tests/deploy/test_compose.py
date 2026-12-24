@@ -185,3 +185,11 @@ def test_docker_compose_config_validates() -> None:
     )
 
     assert result.returncode == 0, result.stderr
+
+
+def test_the_readme_prints_a_state_for_every_service_after_a_kill() -> None:
+    """The transcript covers the whole stack, so the container tier can check it."""
+    victim, states = artifacts.readme_kill_transcript()
+
+    assert states.keys() == artifacts.compose_services().keys()
+    assert states[victim] == "exited"

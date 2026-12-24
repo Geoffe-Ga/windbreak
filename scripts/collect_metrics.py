@@ -24,7 +24,7 @@ import json
 import os
 import re
 import sqlite3
-import subprocess
+import subprocess  # nosec B404
 import sys
 from datetime import UTC, datetime
 from http import HTTPStatus
@@ -632,7 +632,8 @@ class MetricsCollector:
             return None
 
         try:
-            result = subprocess.run(
+            # No shell, and only this repo's own scripts (issue #210).
+            result = subprocess.run(  # nosec B603
                 [str(full_path), "--metrics"],
                 capture_output=True,
                 text=True,

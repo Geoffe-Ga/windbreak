@@ -309,6 +309,18 @@ def test_undocumented_public_function_is_reported(tmp_path: Path) -> None:
     )
 
 
+def test_an_argument_left_out_of_the_docstring_is_reported(tmp_path: Path) -> None:
+    """A docstring that lists some arguments has to list them all (issue #410)."""
+    findings = _ruff_findings(
+        '"""Probe module."""\n\n\ndef probe(a: int, b: int) -> int:\n'
+        '    """Add two numbers.\n\n    Args:\n        a: The first.\n    """\n'
+        "    return a + b\n",
+        tmp_path,
+    )
+
+    assert findings == ["D417"]
+
+
 def test_undocumented_public_method_and_class_are_reported(tmp_path: Path) -> None:
     """Undocumented classes and methods are reported, not just functions.
 

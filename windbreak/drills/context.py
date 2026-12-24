@@ -23,18 +23,13 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from windbreak.drills.exchanges import HeldPositionsExchange
+from windbreak.preflight.checks import TRADE_KEY_VAR
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
     from pathlib import Path
 
     from windbreak.drills.framework import DrillLedgerWriter
-
-#: The environment variable whose presence signals real exchange credentials are
-#: configured -- the same variable
-#: :class:`windbreak.preflight.checks.EnvTradeKeyLeakProber` inspects, reused
-#: here as the fail-closed gate on the manual ``--production`` binding.
-_PRODUCTION_CREDENTIAL_VAR = "WINDBREAK_TRADE_KEY"
 
 #: Subdirectory of ``state_dir`` a paper binding roots its scratch factory under.
 _SCRATCH_DIRNAME = "drill-scratch"
@@ -161,10 +156,10 @@ def bind_production_context(
         ProductionCredentialsMissingError: If ``env`` carries no non-empty
             exchange credential.
     """
-    if not env.get(_PRODUCTION_CREDENTIAL_VAR, "").strip():
+    if not env.get(TRADE_KEY_VAR, "").strip():
         raise ProductionCredentialsMissingError(
             "production drill requires a non-empty exchange credential in the "
-            f"environment ({_PRODUCTION_CREDENTIAL_VAR}); refusing to fall back "
+            f"environment ({TRADE_KEY_VAR}); refusing to fall back "
             "to paper"
         )
     return replace(paper, exchange=HeldPositionsExchange(open_orders=(), positions=()))
