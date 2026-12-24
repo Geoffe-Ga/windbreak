@@ -49,6 +49,7 @@ Will the Fed cut rates in March? AI 62%, market 55%. Settles March 18, 2027.
   usable answer, that it declined, that today's or this month's AI spending limit is
   reached, and
   that the market has no price right now.
+- **It reads old results first,** for free. See "Reading results from Kalshi".
 - **Only a real answer is stored as a forecast.** A `ForecastCreated` row means
   an AI model answered. Every other run leaves a `ForecastNotMade` row with the
   reason, and no price in it.
@@ -845,14 +846,47 @@ the dated report file, which is merely downstream of the directory that is
 wrong. The failure is escalated and survivable, not fatal: the beat is ledgered
 `TICK_FAILED` and alerted, and the loop keeps beating (issues #443/#444/#447).
 
-### Ingesting a resolved outcome (issue #439)
+### Reading results from Kalshi (issue #659)
 
-**Nothing in the running system learns that a market settled on its own.** There
-is no venue settlement feed (issues #450/#451). Until an operator runs the verb
-below, every evaluation metric in the weekly report reads `UNDEFINED` — not
-"not enough data yet", but structurally unreachable — so the paper track record
-can neither pass nor fail a promotion gate. **This is a manual step, and the
-unattended PAPER loop does not become self-evaluating without it.**
+You don't need to type results in. `windbreak forecast` asks Kalshi how every
+market it has a forecast on ended, each time it runs, before it forecasts
+anything new. To do only that:
+
+```bash
+windbreak read-results --ledger-path /path/to/state/ledger.db
+```
+
+```text
+Results read: 2 newly settled, 0 corrected, 1 ended with no answer, 5 still waiting.
+```
+
+It uses public pages, asks no AI model and costs nothing. Run it as often as you
+like: a result already on the ledger isn't added twice.
+
+| How the market stands | What happens |
+|------|---------|
+| Settled yes or no | A `MarketResolved` row. Its forecasts are scored. |
+| Still open, or its result can still be challenged | Nothing yet. Kalshi must list it as `finalized`. |
+| Ended with no yes or no, such as a cancelled event | A `MarketVoided` row. Its forecasts are never scored, and the weekly report lists them as `unresolved`. |
+| Kalshi changed a result it had already given | A row that replaces the old one. The score changes, and the weekly report's `## Resolution corrections` section names both. |
+
+- **When the answer counts as known.** The earliest of when the event happened,
+  when trading closed and when the market settled. A forecast made after that is
+  refused `backdated`.
+- **Kalshi's answer beats a typed one,** because Kalshi is who pays out.
+- **If Kalshi can't be reached,** `read-results` exits `1` and records nothing.
+  `windbreak forecast` logs a warning and carries on.
+- **The PAPER loop doesn't read results by itself.** Run one of the two commands
+  against its ledger.
+- **Not tried live yet.** It was built from Kalshi's published API reference and
+  made-up replies in that shape.
+
+### Ingesting a resolved outcome by hand (issue #439)
+
+For a market Kalshi doesn't list, or one to record before
+[Kalshi can be read](#reading-results-from-kalshi-issue-659). A market with no
+result leaves its forecasts unscored, and with none at all every metric in the
+weekly report reads `UNDEFINED`.
 
 ```bash
 windbreak ingest-resolution \
@@ -1010,12 +1044,9 @@ verb removes, reached one command later.
   `--token` CLI flag.
 - Weekly reports are structural stubs (`No data yet.` bodies); the real
   report content is a later pass.
-- Evaluation metrics only move if an operator runs `windbreak
-  ingest-resolution` (see "Ingesting a resolved outcome"). There is no venue
-  settlement feed, so an otherwise-unattended loop still needs this one manual
-  step per settled market. A wrong outcome ingested that way is correctable
-  since issue #484 — see "Correcting a wrong resolution" — but only by an
-  operator who notices it, since nothing cross-checks the claim.
+- Evaluation metrics only move once results are on the ledger. `windbreak
+  forecast` and `windbreak read-results` fetch them (see "Reading results from
+  Kalshi"), and the PAPER loop doesn't yet.
 
 ### Declaring correlation buckets (required to size anything)
 
