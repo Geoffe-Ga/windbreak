@@ -39,6 +39,8 @@ from windbreak.forecast.records import (
 from windbreak.ledger.events import Event
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from windbreak.config.schema import RefreshConfig
     from windbreak.forecast.records import ForecastRecord
     from windbreak.ledger.store import ReverseTypeScan
@@ -141,6 +143,7 @@ class Timetable:
         self._looks: dict[str, _Look] = {}
         self._forecasts: dict[str, ForecastRecord] = {}
         self._put_off: dict[str, date] = {}
+        self._new: set[str] = set()
 
     @classmethod
     def from_ledger(
@@ -227,6 +230,19 @@ class Timetable:
         self._forecasts.pop(ticker, None)
         if forecast is not None:
             self._forecasts[ticker] = forecast
+            self._new.add(ticker)
+
+    def has_new(self, tickers: Iterable[str]) -> bool:
+        """Say whether any of these markets has a forecast not yet settled."""
+        return not self._new.isdisjoint(tickers)
+
+    def settle(self, tickers: Iterable[str]) -> None:
+        """Note that these markets' forecasts were compared and kept on the ledger.
+
+        Args:
+            tickers: The markets.
+        """
+        self._new.difference_update(tickers)
 
     def keep(self, forecast: ForecastRecord) -> None:
         """Replace a market's forecast with the same one, marked by a later check.

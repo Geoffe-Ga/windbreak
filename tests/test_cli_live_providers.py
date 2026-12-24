@@ -22,10 +22,14 @@ These tests pin the properties that keep going live safe:
 
 from __future__ import annotations
 
+import argparse
 import dataclasses
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from tests.hermetic_demo import DEMO_BOOKS, SHIPPED_CASSETTE
+from windbreak.alerts import AlertDispatcher, LoggingLedgerWriter
 from windbreak.config.schema import (
     PROVIDER_TRANSPORT_CASSETTE,
     PROVIDER_TRANSPORT_LIVE,
@@ -33,8 +37,15 @@ from windbreak.config.schema import (
     ProviderTransportConfig,
     WindbreakConfig,
 )
-from windbreak.main import _resolve_provider_http
+from windbreak.main import _build_paper_on_beat, _resolve_provider_http
 from windbreak.net.allowlist import EgressDeniedError
+from windbreak.scheduler import loop
+from windbreak.scheduler.forecast_desk import BackgroundDesk
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from windbreak.scheduler.loop import PaperTickDeps
 
 #: The environment variables the default configuration names.
 _ANTHROPIC_ENV = "ANTHROPIC_API_KEY"
@@ -321,3 +332,39 @@ def test_research_gets_longer_to_answer_than_a_vote() -> None:
         for transport in (resolved.llm["anthropic"], resolved.research)
     ]
     assert waits == [120, 300]
+
+
+@pytest.mark.parametrize(
+    ("mode", "beside"),
+    [(PROVIDER_TRANSPORT_LIVE, True), (PROVIDER_TRANSPORT_CASSETTE, False)],
+)
+@pytest.mark.usefixtures("_keys")
+def test_only_a_run_that_asks_a_real_ai_thinks_beside_the_loop(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str, beside: bool
+) -> None:
+    """A real answer takes minutes, and a recorded one takes none (issue #670)."""
+    built: list[PaperTickDeps] = []
+    real = loop.build_paper_deps
+
+    def keep(**wiring: Any) -> PaperTickDeps:
+        """Build the loop for real, and keep it."""
+        built.append(real(**wiring))
+        return built[-1]
+
+    monkeypatch.setattr(loop, "build_paper_deps", keep)
+    args = argparse.Namespace(
+        paper_books_dir=DEMO_BOOKS,
+        cassette_path=SHIPPED_CASSETTE,
+        ledger_path=tmp_path / "ledger.db",
+        report_dir=tmp_path / "report",
+        paper_live_ticker=None,
+    )
+
+    _build_paper_on_beat(
+        args,
+        _config(mode),
+        dispatcher=AlertDispatcher(sinks=[], ledger_writer=LoggingLedgerWriter()),
+    )
+
+    [deps] = built
+    assert isinstance(deps.desk, BackgroundDesk) is beside

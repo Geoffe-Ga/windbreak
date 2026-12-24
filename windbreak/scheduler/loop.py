@@ -209,6 +209,13 @@ from windbreak.scheduler.fill_accounting import (
     LedgerFillAccountingFeed,
     LedgerFillBookkeeper,
 )
+from windbreak.scheduler.forecast_desk import (
+    Answer,
+    BackgroundDesk,
+    ForecastDesk,
+    InlineDesk,
+    Question,
+)
 from windbreak.scheduler.labels import Labeller, read_labels
 from windbreak.scheduler.pocket import Pocket, read_pocket, restart_to_record
 from windbreak.scheduler.provider_wiring import (
@@ -2271,6 +2278,8 @@ class PaperTickDeps:
             first look to save.
         timetable: When each market was last forecast, and what came of it (issue
             #658). Mutable like ``budget``, and one per process.
+        desk: Where forecasts are made: beside the loop on a live run, whose
+            forecasts take minutes, and inside the beat otherwise (issue #670).
     """
 
     config: WindbreakConfig
@@ -2298,6 +2307,7 @@ class PaperTickDeps:
     savings: SavingsPlan
     first_look: FirstLookFactory | None
     timetable: Timetable
+    desk: ForecastDesk
 
 
 def _default_clock() -> int:
@@ -3102,6 +3112,7 @@ def build_paper_deps(
     live_ticker: str | None = None,
     provider_http: LiveProviderHttp | None = None,
     dispatcher: AlertDispatcher | None = None,
+    think_in_background: bool = False,
 ) -> PaperTickDeps:
     """Assemble every real component one PAPER tick runs against.
 
@@ -3180,6 +3191,8 @@ def build_paper_deps(
             and unknown-jurisdiction alerts are delivered through, or ``None``
             (the default) for the log-only fallback a deployment with no
             deliverable sink documents.
+        think_in_background: Whether forecasts are made beside the loop, for a run
+            whose AI takes minutes (issue #670), or inside the beat (the default).
 
     Returns:
         A fully wired :class:`PaperTickDeps`.
@@ -3286,6 +3299,11 @@ def build_paper_deps(
         provider_factory=build_provider_factory(config, live=live),
         savings=SavingsPlan(config.savings, store, exchange, component=_COMPONENT),
         first_look=build_first_look(config) if live else None,
+        desk=(
+            BackgroundDesk(lambda: SqliteLedgerStore(ledger_path))
+            if think_in_background
+            else InlineDesk()
+        ),
         timetable=Timetable.from_ledger(
             config.forecast.refresh,
             store,
@@ -4591,6 +4609,19 @@ class _UniverseOutcome:
 
 
 @dataclass(frozen=True, slots=True)
+class _Collected:
+    """What an answer that came in between beats led to.
+
+    Attributes:
+        forecast_ids: The id of the forecast, if there was one.
+        halted: Whether a budget ceiling stopped it.
+    """
+
+    forecast_ids: tuple[str, ...]
+    halted: bool
+
+
+@dataclass(frozen=True, slots=True)
 class _ForecastBatch:
     """What there is to decide on in one batch of markets.
 
@@ -4668,11 +4699,7 @@ def _due_now(
 def _forecast_due(
     deps: PaperTickDeps, candidate: MarketCandidate, created_at: datetime
 ) -> str | None:
-    """Forecast one market if it is due, and note that it was looked at.
-
-    A market refused for its own hostile text was never put to the AI, and neither
-    was one the day or month had no money for, so neither counts as a look. One
-    that cost more than a forecast may does: the money is spent.
+    """Put one market to the AI if it is due and nothing else is being asked.
 
     Args:
         deps: The tick's dependency bundle.
@@ -4680,28 +4707,97 @@ def _forecast_due(
         created_at: The injected creation instant, for determinism.
 
     Returns:
-        The id of the forecast made, or ``None`` when none was.
+        The id of the forecast made, or ``None`` when there is none yet.
 
     Raises:
         MonthlyBudgetExhaustedError: If the month has no room for a forecast.
         DailyBudgetExhaustedError: If the day's budget is exhausted.
         PerForecastBudgetExceededError: If this forecast cost more than one may.
     """
+    if deps.desk.busy:
+        return None
     because = _due_now(deps, candidate, created_at)
     if because is None:
         return None
-    price_pips = _baseline_pips(candidate.order_book)
-    try:
+
+    def ask(store: SqliteLedgerStore | None) -> ForecastRecord | None:
+        """Forecast the market, and label it, on ``store`` or the loop's own."""
+        own = deps
+        if store is not None:
+            own = dataclasses.replace(
+                deps, store=store, budget=build_research_budget(store, deps.config)
+            )
         forecast = _forecast_stage(
-            deps, candidate, created_at, price_moved=because == DUE_PRICE_MOVE
+            own, candidate, created_at, price_moved=because == DUE_PRICE_MOVE
         )
-    except ProviderMarketMetadataRejectedError:
+        if forecast is not None:
+            _label_stage(own, candidate, forecast, created_at)
+        return forecast
+
+    price_pips = _baseline_pips(candidate.order_book)
+    question = Question(candidate.ticker, price_pips, created_at)
+    return _take_answer(deps, deps.desk.ask(question, ask))
+
+
+def _take_answer(deps: PaperTickDeps, answer: Answer | None) -> str | None:
+    """Take the desk's answer, if there is one, and note that the market was looked at.
+
+    A market refused for its own hostile text was never put to the AI, and neither
+    was one the day or month had no money for, so neither counts as a look. One
+    that cost more than a forecast may does: the money is spent.
+
+    Args:
+        deps: The tick's dependency bundle.
+        answer: The answer, or ``None`` when there isn't one yet.
+
+    Returns:
+        The id of the forecast, or ``None`` when there is none.
+
+    Raises:
+        MonthlyBudgetExhaustedError: If the month has no room for a forecast.
+        DailyBudgetExhaustedError: If the day's budget is exhausted.
+        PerForecastBudgetExceededError: If this forecast cost more than one may.
+        Exception: Whatever else went wrong with it, as if the loop had made it.
+    """
+    if answer is None or isinstance(answer.error, ProviderMarketMetadataRejectedError):
         return None
-    except PerForecastBudgetExceededError:
-        deps.timetable.looked(candidate.ticker, price_pips, None, at=created_at)
-        raise
-    deps.timetable.looked(candidate.ticker, price_pips, forecast, at=created_at)
+    asked, forecast = answer.question, answer.forecast
+    if answer.error is None or isinstance(answer.error, PerForecastBudgetExceededError):
+        deps.timetable.looked(
+            asked.ticker, asked.price_pips, forecast, at=asked.asked_at
+        )
+    if answer.error is not None:
+        raise answer.error
     return None if forecast is None else forecast.forecast_id
+
+
+def _collect_stage(deps: PaperTickDeps) -> _Collected:
+    """Take an answer that came in between beats, before any price is read.
+
+    So the bet it leads to is decided on a price fetched after the AI finished
+    (issue #670).
+
+    Args:
+        deps: The tick's dependency bundle.
+
+    Returns:
+        What was collected.
+    """
+    try:
+        forecast_id = _take_answer(deps, deps.desk.collect())
+    except _BUDGET_HALTS:
+        return _Collected((), halted=True)
+    return _Collected(() if forecast_id is None else (forecast_id,), halted=False)
+
+
+def _still_asking(
+    deps: PaperTickDeps, batch: tuple[MarketCandidate, ...], at: datetime
+) -> bool:
+    """Say whether a market in a batch is being asked about, or is next in line."""
+    return deps.desk.busy and any(
+        deps.timetable.due(market.ticker, _baseline_pips(market.order_book), at=at)
+        for market in batch
+    )
 
 
 def _standing_forecasts(
@@ -4735,7 +4831,8 @@ def _forecast_batch(
     """Snapshot every market in a batch, and forecast the ones that are due.
 
     A market with no forecast never reaches a decision at all, which is why it needs
-    no fail-closed stamp of its own (issue #380).
+    no fail-closed stamp of its own (issue #380). Nor does any market in a set while
+    the AI is still on one of them: the set is added up first (issue #654).
 
     Args:
         deps: The tick's dependency bundle.
@@ -4756,15 +4853,15 @@ def _forecast_batch(
             break
         if forecast_id is not None:
             made_ids.append(forecast_id)
-    if made_ids:
+    if _still_asking(deps, batch, created_at):
+        return _ForecastBatch(tuple(made_ids), (), halted)
+    tickers = [candidate.ticker for candidate in batch]
+    if deps.timetable.has_new(tickers):
         _compare_stage(deps, batch, created_at)
-    standing = _standing_forecasts(deps, batch, created_at)
-    if made_ids:
-        for _, forecast in standing:
+        for _, forecast in _standing_forecasts(deps, batch, created_at):
             deps.store.append(ForecastRecorded(component=_COMPONENT, record=forecast))
-    for candidate, forecast in standing:
-        if forecast.forecast_id in made_ids:
-            _label_stage(deps, candidate, forecast, created_at)
+        deps.timetable.settle(tickers)
+    standing = _standing_forecasts(deps, batch, created_at)
     return _ForecastBatch(tuple(made_ids), standing, halted)
 
 
@@ -5100,6 +5197,7 @@ def run_single_tick(deps: PaperTickDeps, *, beat: int) -> TickOutcome:
     now_epoch_s = deps.clock()
     created_at = datetime.fromtimestamp(now_epoch_s, UTC)
     _kill_stage(deps)
+    collected = _collect_stage(deps)
     _account_stage(deps)
     candidates = _screen_stage(deps)
     heartbeat_epoch_s = _heartbeat_stage(deps, now_epoch_s)
@@ -5142,10 +5240,10 @@ def run_single_tick(deps: PaperTickDeps, *, beat: int) -> TickOutcome:
     return TickOutcome(
         beat=beat,
         candidate_tickers=tuple(candidate.ticker for candidate in candidates),
-        forecast_ids=universe.forecast_ids,
+        forecast_ids=collected.forecast_ids + universe.forecast_ids,
         intent_count=universe.intent_count,
         filled_centis=universe.filled_centis,
         equity_micros=equity,
-        research_halted=universe.research_halted,
+        research_halted=collected.halted or universe.research_halted,
         kernel_halted=mode is Mode.HALT,
     )
