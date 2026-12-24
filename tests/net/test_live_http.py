@@ -308,6 +308,19 @@ def test_the_response_content_type_is_relayed() -> None:
     assert response.content_type == "text/html"
 
 
+def test_the_content_type_is_found_among_other_headers_in_any_case() -> None:
+    """Real replies put other headers first and capitalize the name."""
+    session = _StubSession(
+        _StubResponse(
+            200, "{}", {"Date": "today", "Content-Type": "text/html", "Server": "x"}
+        )
+    )
+
+    response = _transport(session).send(_request())
+
+    assert response.content_type == "text/html"
+
+
 def test_a_missing_content_type_header_relays_as_empty() -> None:
     """An absent header is reported as absent, never guessed at."""
     session = _StubSession(_StubResponse(200, "{}"))
