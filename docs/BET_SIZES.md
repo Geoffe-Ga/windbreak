@@ -99,7 +99,7 @@ dear ends for the same edge, and theirs moves that money to the middle.
 **We can't say yet which is better for us.** That takes forecasts with known
 results, and the only ten recorded so far are made up for testing. Neither rule
 would bet on any of them, because no edge is left after the fee. Their own live
-test was one $200 account over 45 days, with most of the gain still on
+test was one $200 account for about a month, with most of the gain still on
 paper, and they say not to read it as advice.
 
 So nothing changes for now. The limits do most of the work at these sizes, and

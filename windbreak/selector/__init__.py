@@ -96,9 +96,6 @@ _SIZED_SUFFIX = "sized"
 #: Converts a level's pip price into the ppm-of-$1 the notional caps clip at.
 _PPM_PER_PIP = 100
 
-#: The price a contract is charged the most on, in pips.
-_HALF_DOLLAR_PIPS = 5_000
-
 __all__ = [
     "BucketExposureEntry",
     "CloseTrigger",
@@ -326,8 +323,9 @@ def _cap_reference_price_ppm(order_book: OrderBookSnapshot) -> int:
 def _most_fee_micros(inputs: SelectorInputs, size_centis: int) -> int:
     """Return the most the fee can be on a fill of this size (issue #671).
 
-    The fee is highest at 50 cents, so a fill that walks through several prices
-    is charged as if all of it were at whichever is nearest to that.
+    It's the fee at the price the caps clip at. A cheaper contract can be charged
+    more, but never by as much as it saves, so price and fee together are most
+    at the dearest.
 
     Args:
         inputs: The selector inputs, for the book and the fee schedule.
@@ -338,8 +336,7 @@ def _most_fee_micros(inputs: SelectorInputs, size_centis: int) -> int:
     """
     if size_centis <= 0:
         return 0
-    asks = inputs.order_book.yes_asks
-    dearest = min(asks[-1].price.value, max(asks[0].price.value, _HALF_DOLLAR_PIPS))
+    dearest = inputs.order_book.yes_asks[-1].price.value
     return _fee_micros(inputs.fee_model, dearest, size_centis)
 
 

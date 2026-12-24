@@ -166,7 +166,9 @@ def _rules_table() -> str:
 def _block(name: str) -> str:
     """Return the part of the page between one pair of markers."""
     page = PAGE.read_text(encoding="utf-8")
-    found = re.search(rf"<!-- {name} -->\n\n(.*?)\n\n<!-- end -->", page, re.DOTALL)
+    found = re.search(
+        rf"<!-- {re.escape(name)} -->\n\n(.*?)\n\n<!-- end -->", page, re.DOTALL
+    )
     assert found is not None, name
     return found.group(1)
 
