@@ -179,11 +179,11 @@ def test_require_success_records_nothing() -> None:
 
 def test_allowlist_from_config_derives_the_kalshi_exchange_host_by_default() -> None:
     """`WindbreakConfig()`'s default ``exchange.provider == "kalshi"``
-    contributes exactly the production Kalshi host.
+    in the default ``demo`` environment contributes the demo Kalshi host.
     """
     allowlist = allowlist_from_config(WindbreakConfig())
 
-    allowlist.require(f"https://{_KALSHI_HOST}/trade-api/v2/markets")
+    allowlist.require(f"https://{_KALSHI_DEMO_HOST}/trade-api/v2/markets")
 
 
 def test_allowlist_from_config_derives_both_default_forecast_provider_hosts() -> None:
@@ -285,16 +285,11 @@ def test_exchange_hosts_in_a_production_environment_exclude_the_demo_host() -> N
     assert hosts == frozenset({_KALSHI_HOST})
 
 
-def test_exchange_hosts_in_a_demo_environment_add_the_demo_host() -> None:
-    """A ``demo`` environment derives exactly the production *and* demo hosts.
-
-    The complementary arm, pinned as a set so the demo addition cannot silently
-    disappear (which would leave a demo deployment unable to reach its own venue)
-    and cannot silently grow a third host either.
-    """
+def test_exchange_hosts_in_a_demo_environment_are_the_demo_host_alone() -> None:
+    """A demo deployment can't reach the exchange where the money is real (#433)."""
     hosts = _exchange_hosts(_exchange_with_environment("demo"))
 
-    assert hosts == frozenset({_KALSHI_HOST, _KALSHI_DEMO_HOST})
+    assert hosts == frozenset({_KALSHI_DEMO_HOST})
 
 
 @pytest.mark.parametrize(
@@ -346,13 +341,10 @@ def test_allowlist_from_config_in_production_denies_the_demo_kalshi_host() -> No
     )
 
 
-def test_allowlist_from_config_in_a_demo_environment_admits_the_demo_host() -> None:
-    """Through the public seam: a ``demo`` deployment may dial the demo host.
-
-    The positive control for the test above -- without it, an allowlist that had
-    stopped deriving the demo host entirely would still satisfy the production
-    assertion.
-    """
+def test_allowlist_from_config_in_a_demo_environment_admits_its_own_host_alone() -> (
+    None
+):
+    """Practice money must not be able to reach the real exchange (issue #433)."""
     config = dataclasses.replace(
         WindbreakConfig(), exchange=_exchange_with_environment("demo")
     )
@@ -360,6 +352,8 @@ def test_allowlist_from_config_in_a_demo_environment_admits_the_demo_host() -> N
     allowlist = allowlist_from_config(config)
 
     allowlist.require(f"https://{_KALSHI_DEMO_HOST}/trade-api/v2/markets")
+    with pytest.raises(EgressDeniedError, match=_KALSHI_HOST):
+        allowlist.require(f"https://{_KALSHI_HOST}/trade-api/v2/markets")
 
 
 def test_allowlist_from_config_forwards_the_recorder() -> None:
@@ -571,7 +565,7 @@ def test_allowlist_from_config_research_hosts_additive() -> None:
 
     allowlist = allowlist_from_config(config)
 
-    allowlist.require(f"https://{_KALSHI_HOST}/trade-api/v2/markets")
+    allowlist.require(f"https://{_KALSHI_DEMO_HOST}/trade-api/v2/markets")
     allowlist.require(f"https://{_ANTHROPIC_HOST}/v1/messages")
     allowlist.require("https://news.example/article")
 

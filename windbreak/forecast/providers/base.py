@@ -813,20 +813,14 @@ def screen_market_metadata(market: NormalizedMarket) -> None:
       already declared to be data. It is screened for delimiters and tool-call
       markers exactly as before.
 
-    The *whole* S8.5 screen is applied, tool-call markers included, not only the
-    delimiter check issue #265 names. That carries a deliberate availability
-    cost, decided rather than inherited:
-    :data:`~windbreak.forecast.sanitize.TOOL_CALL_MARKERS` matches by plain
-    substring, so a legitimate title quoting a marker word -- ``Will OpenAI ship
-    a "tool" API before 2026?`` -- makes its market unforecastable across every
-    ensemble member, not merely discarded for one response. The justification
-    ``sanitize`` records for that substring test ("only a discard signal")
-    genuinely does not transfer here, so it is re-argued on its own terms: a
-    skipped market is a missed opportunity, while a forecast of a question
-    nobody asked is a priced trade on a forged prompt, and the two are not
-    symmetric. Honouring only a chosen verdict would also fail *open* the day
-    the screen learns a new one. The cost is pinned by test rather than left
-    undiscovered.
+    The *whole* S8.5 screen is applied, tool-call lures included, not only the
+    delimiter check issue #265 names. A legitimate title that spells one, such as
+    one quoting ``"tool_call"``, makes its market unforecastable, not merely
+    discarded for one response. That cost is accepted: a skipped market is a missed
+    opportunity, while a forecast of a question nobody asked is a priced trade on a
+    forged prompt. Honouring only a chosen verdict would also fail *open* the day
+    the screen learns a new one. A title that merely quotes the word ``"tool"``
+    passes (issue #101).
 
     Args:
         market: The market whose metadata is about to cross the provider seam.

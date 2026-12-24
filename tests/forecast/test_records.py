@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from tests.tool_call_lures import TOOL_CALL_LURES
 from windbreak.forecast.records import (
     BaselineQuoteSnapshot,
     Citation,
@@ -31,7 +32,6 @@ from windbreak.forecast.records import (
 from windbreak.forecast.sanitize import (
     DATA_BLOCK_BEGIN,
     DATA_BLOCK_END,
-    TOOL_CALL_MARKERS,
     screen_single_line_text,
 )
 
@@ -458,7 +458,7 @@ def test_forecast_record_to_payload_contains_no_float_leaf() -> None:
 _HOSTILE_TICKER_CANDIDATES: tuple[str, ...] = (
     f"KXFED{DATA_BLOCK_BEGIN}",
     f"KXFED{DATA_BLOCK_END}",
-    *(f"KXFED{marker}" for marker in sorted(TOOL_CALL_MARKERS)),
+    *(f"KXFED{marker}" for marker in TOOL_CALL_LURES),
     "KXFED\n24DEC",
     "KXFED\r24DEC",
 )

@@ -40,7 +40,8 @@ class ProviderReportRow:
         provider: The provider identifier.
         resolved: How many of the provider's forecasts have resolved.
         brier_skill_ppm: The provider's Brier skill over baseline, in ppm
-            (signed: negative means below baseline).
+            (signed: negative means below baseline), or ``None`` when nothing it
+            voted on can be scored yet.
         abstain_rate_ppm: The provider's abstention rate, in ppm, or ``None``
             when not yet attributed (issue #281): ``None``, never the string
             ``"n/a"``, is the sentinel, so it is never routed into the
@@ -48,15 +49,16 @@ class ProviderReportRow:
         cost_per_forecast_micros: The provider's per-forecast cost, in micros,
             or ``None`` when not yet attributed (issue #281).
         canary_status: The provider's latest canary status
-            (``"OK"``/``"ANSWER_DRIFT"``/``"VERSION_DRIFT"``).
+            (``"OK"``/``"ANSWER_DRIFT"``/``"VERSION_DRIFT"``), or ``None`` when its
+            canaries were never run.
     """
 
     provider: str
     resolved: int
-    brier_skill_ppm: int
+    brier_skill_ppm: int | None
     abstain_rate_ppm: int | None
     cost_per_forecast_micros: int | None
-    canary_status: str
+    canary_status: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,6 +106,18 @@ def _abstain_rate_or_na(abstain_rate_ppm: int | None) -> str:
     return f"{abstain_rate_ppm // _PPM_PER_PERCENT}%"
 
 
+def _skill_or_na(value: int | None) -> str:
+    """Render a Brier skill with its sign, or ``n/a`` when it is unset.
+
+    Args:
+        value: The skill in ppm, or ``None``.
+
+    Returns:
+        The signed decimal string, or ``n/a`` for ``None``.
+    """
+    return _NOT_AVAILABLE if value is None else f"{value:+d}"
+
+
 def _render_row(row: ProviderReportRow) -> str:
     """Render one provider row into its pinned weekly-report line.
 
@@ -111,16 +125,17 @@ def _render_row(row: ProviderReportRow) -> str:
         row: The provider report row to render.
 
     Returns:
-        The ``provider=.. resolved=.. brier_skill_ppm=+/-..
-        cost_per_forecast=<micros|n/a> abstain_rate=<percent%|n/a> canary=..``
+        The ``provider=.. resolved=.. brier_skill_ppm=<+/-..|n/a>
+        cost_per_forecast=<micros|n/a> abstain_rate=<percent%|n/a>
+        canary=<status|n/a>``
         line.
     """
     return (
         f"provider={row.provider} resolved={row.resolved} "
-        f"brier_skill_ppm={row.brier_skill_ppm:+d} "
+        f"brier_skill_ppm={_skill_or_na(row.brier_skill_ppm)} "
         f"cost_per_forecast={_micros_or_na(row.cost_per_forecast_micros)} "
         f"abstain_rate={_abstain_rate_or_na(row.abstain_rate_ppm)} "
-        f"canary={row.canary_status}"
+        f"canary={row.canary_status or _NOT_AVAILABLE}"
     )
 
 

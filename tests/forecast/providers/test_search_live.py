@@ -313,10 +313,10 @@ def test_search_json_escaped_delimiter_in_a_url_string_yields_empty_tuple() -> N
 
 
 def test_search_tool_call_marker_anywhere_in_body_yields_empty_tuple() -> None:
-    """A tool-call-lure marker anywhere in the raw response body is caught by
+    """A tool-call lure anywhere in the raw response body is caught by
     the whole-body screen, even outside the `results` array.
     """
-    body = json.dumps({"results": ["https://research.local/a"], "extra": "tool"})
+    body = json.dumps({"results": ["https://research.local/a"], "tool": "search"})
     transport = _StubHttpTransport(body)
     live_search = LiveSearchTransport(transport, _config())
 

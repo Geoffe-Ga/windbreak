@@ -35,10 +35,10 @@ def _row(
     *,
     provider: str = "futuresearch",
     resolved: int = 212,
-    brier_skill_ppm: int = 14_200,
+    brier_skill_ppm: int | None = 14_200,
     abstain_rate_ppm: int | None = 90_000,
     cost_per_forecast_micros: int | None = None,
-    canary_status: str = "OK",
+    canary_status: str | None = "OK",
 ) -> object:
     """Build one `ProviderReportRow`, deferring the import to call time."""
     from windbreak.reports.providers import ProviderReportRow
@@ -227,3 +227,15 @@ def test_render_provider_lines_with_no_providers_still_renders_fleet_lines() -> 
 
     assert "provider=" not in text
     assert "fleet_cost_per_forecast_micros=n/a" in text
+
+
+def test_what_is_not_known_yet_reads_as_not_available() -> None:
+    """A provider that voted and has nothing scored is still listed (issue #283)."""
+    from windbreak.reports.providers import render_provider_lines
+
+    text = render_provider_lines(
+        (_row(resolved=0, brier_skill_ppm=None, canary_status=None),), fleet=_fleet()
+    )
+
+    assert "resolved=0 brier_skill_ppm=n/a cost_per_forecast=n/a" in text
+    assert "canary=n/a" in text

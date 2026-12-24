@@ -21,6 +21,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+import pytest
+
 from tests.forecast.test_canary import RecordingAlertEmitter, _assert_json_safe_leaves
 from windbreak.alerts import AlertType
 from windbreak.forecast.canary import (
@@ -328,3 +330,34 @@ def test_drifting_providers_each_alert_once_naming_provider_and_kind() -> None:
         _assert_json_safe_leaves(event.payload)
         assert "provider" in event.payload
         assert "drift_kind" in event.payload
+
+
+@pytest.mark.parametrize("answers", [{}, {"q1": 500_000, "q2": 500_000}, {"q9": 1}])
+def test_answers_to_other_questions_stop_the_whole_battery(
+    answers: dict[str, int],
+) -> None:
+    """The question file and the answers are from different runs, so no verdict from
+    them would mean anything. The provider is named, and nothing is ledgered for it.
+    """
+    from windbreak.forecast.canary_providers import run_provider_canaries
+
+    ledger = InMemoryCanaryLedger()
+    mixed_up, fine = (
+        _make_spec(
+            provider=provider,
+            pinned_versions=("v1",),
+            observer=_FixedObserver(got, "v1"),
+        )
+        for provider, got in (("openai", answers), ("anthropic", {"q1": 500_000}))
+    )
+
+    with pytest.raises(ValueError, match=r"provider 'openai'.*must exactly match"):
+        run_provider_canaries(
+            (mixed_up, fine),
+            gate=CanaryGate(drift_tolerance_ppm=50_000),
+            alerts=RecordingAlertEmitter(),
+            ledger=ledger,
+            checked_at=_NOW,
+        )
+
+    assert ledger.events_by_type(CANARY_OK_EVENT) == ()

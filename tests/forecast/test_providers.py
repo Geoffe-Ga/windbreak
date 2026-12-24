@@ -47,6 +47,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 import pytest
 
+from tests.tool_call_lures import NOT_LURES, TOOL_CALL_LURES
 from windbreak.forecast.budget import TokenUsage
 from windbreak.forecast.cassettes import Completion
 from windbreak.forecast.providers import (
@@ -71,7 +72,6 @@ from windbreak.forecast.sanitize import (
     RESPONSE_FAILURE_DELIMITER_FORGERY,
     RESPONSE_FAILURE_LINE_FORGERY,
     RESPONSE_FAILURE_TOOL_CALL_LURE,
-    TOOL_CALL_MARKERS,
     ResearchQuote,
     wrap_data_block,
     wrap_field_block,
@@ -117,7 +117,7 @@ _VALID_RESPONSE_ABSTAIN_TRUE = (
 #: A response that clears the schema layer's shape but still carries a
 #: tool-call lure -- `validate_vote_response`'s pre-existing SPEC S8.5 checks
 #: must reject it before `FixtureVoteProvider` ever attempts to parse ppm.
-_TAINTED_RESPONSE = f'{{"result": "ok", {next(iter(sorted(TOOL_CALL_MARKERS)))}: "x"}}'
+_TAINTED_RESPONSE = f'{{"result": "ok", {TOOL_CALL_LURES[0]}: "x"}}'
 
 
 class _StubTransport:
@@ -570,17 +570,11 @@ def test_build_vote_prompt_with_quotes_keeps_the_no_quotes_scaffold_as_a_prefix(
 
 #: The first tool-call marker in sorted order -- a deterministic pick, so the
 #: expected failure code below is not a coin flip over set iteration order.
-_TOOL_CALL_MARKER = next(iter(sorted(TOOL_CALL_MARKERS)))
+_TOOL_CALL_MARKER = TOOL_CALL_LURES[0]
 
 #: The same marker with its JSON quotes stripped -- the bare word, which is NOT
 #: a marker. Derived, so it tracks a renamed marker rather than restating one.
 _TOOL_CALL_MARKER_WORD = _TOOL_CALL_MARKER.strip('"')
-
-#: The shortest tool-call marker: the one whose plain-substring test collides
-#: with ordinary English, and therefore the entire availability cost of
-#: screening market metadata with the response-side screen. Derived by length
-#: (the minimum is unique), never restated.
-_SHORTEST_TOOL_CALL_MARKER = min(TOOL_CALL_MARKERS, key=len)
 
 #: A title that closes the enclosing data block, injects an instruction, and
 #: opens a fresh one -- the exact breakout the pre-#265 f-string permitted.
@@ -688,42 +682,14 @@ def test_build_vote_prompt_refuses_market_metadata_embedding_a_tool_call_lure(
     assert excinfo.value.field_name == "title"
 
 
-def test_build_vote_prompt_refuses_a_benign_title_that_merely_quotes_the_marker(
-    market: NormalizedMarket, baseline: BaselineQuoteSnapshot
+@pytest.mark.parametrize("title", NOT_LURES)
+def test_a_title_that_only_mentions_a_tool_can_be_asked_about(
+    market: NormalizedMarket, baseline: BaselineQuoteSnapshot, title: str
 ) -> None:
-    """Pin the decided availability cost of screening metadata fail-closed.
+    """A market about AI products would otherwise never get a forecast (#101)."""
+    asked = dataclasses.replace(market, title=title)
 
-    `TOOL_CALL_MARKERS` matches by plain substring, so an ordinary market
-    question that happens to quote the marker word is refused -- and because
-    `build_vote_prompt` is deterministic in the market, it is refused for
-    *every* ensemble member, leaving the market permanently unforecastable
-    rather than costing one discarded response. `sanitize`'s own justification
-    for the substring test ("only a discard signal") does not transfer to
-    metadata, so this is accepted deliberately, not inherited: see
-    `_screen_market_metadata` for the argument. Pinned here so the cost cannot
-    be paid unnoticed, and so narrowing the screen later is a visible decision
-    rather than a silent regression.
-
-    Both directions matter. The unquoted word must still build -- a guard that
-    refused the bare word would refuse a far larger share of real markets.
-    """
-    word = _SHORTEST_TOOL_CALL_MARKER.strip('"')
-    assert f'"{word}"' == _SHORTEST_TOOL_CALL_MARKER
-    assert word.isalpha()
-
-    unquoted = f"Will OpenAI ship a {word} API before 2026?"
-    quoted = f"Will OpenAI ship a {_SHORTEST_TOOL_CALL_MARKER} API before 2026?"
-
-    assert unquoted in build_vote_prompt(
-        dataclasses.replace(market, title=unquoted), baseline, 0, ()
-    )
-
-    hostile = dataclasses.replace(market, title=quoted)
-    for vote_index in range(3):
-        with pytest.raises(ProviderMarketMetadataRejectedError) as excinfo:
-            build_vote_prompt(hostile, baseline, vote_index, ())
-        assert excinfo.value.field_name == "title"
-        assert excinfo.value.screen_failure == RESPONSE_FAILURE_TOOL_CALL_LURE
+    assert title in build_vote_prompt(asked, baseline, 0, ())
 
 
 def test_build_vote_prompt_metadata_refusal_is_a_discardable_provider_vote_error(
