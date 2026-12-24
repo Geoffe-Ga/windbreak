@@ -1,0 +1,38 @@
+[
+  {
+    "exchange": "paper-exchange",
+    "ticker": "MKT-FIRST",
+    "event_ticker": "MKT-FIRST-EVT",
+    "title": "The first bet's market",
+    "resolution_criteria": "Test fixture; the recorded account history says how it settles.",
+    "category": "test",
+    "close_time": "2025-01-31T00:00:00.000000Z",
+    "expected_resolution_time": null,
+    "market_type": "fully_collateralized_binary",
+    "price_tick_pips": 100,
+    "min_order_contract_centis": 100,
+    "fractional_trading_enabled": false,
+    "mutually_exclusive_group_id": null,
+    "jurisdiction_status": "eligible",
+    "raw_exchange_payload_hash": "sha256:savingsstorymkt-first",
+    "volume_24h_micros": 5000000000
+  },
+  {
+    "exchange": "paper-exchange",
+    "ticker": "MKT-NEXT",
+    "event_ticker": "MKT-NEXT-EVT",
+    "title": "The market the winnings are bet on",
+    "resolution_criteria": "Test fixture; the recorded account history says how it settles.",
+    "category": "test",
+    "close_time": "2025-01-31T00:00:00.000000Z",
+    "expected_resolution_time": null,
+    "market_type": "fully_collateralized_binary",
+    "price_tick_pips": 100,
+    "min_order_contract_centis": 100,
+    "fractional_trading_enabled": false,
+    "mutually_exclusive_group_id": null,
+    "jurisdiction_status": "eligible",
+    "raw_exchange_payload_hash": "sha256:savingsstorymkt-next",
+    "volume_24h_micros": 5000000000
+  }
+]

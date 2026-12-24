@@ -42,7 +42,7 @@ import cycle.
 from __future__ import annotations
 
 import enum
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Protocol, TypeGuard
 
 from windbreak.alerts.registry import AlertType
@@ -218,10 +218,20 @@ _FILL_CASH_DELTA_KEY = "cash_delta_micros"
 _FILL_POSITION_DELTA_KEY = "position_delta_centis"
 
 #: The ledger ``event_type`` booking one order's arrival on the venue's resting
-#: book (see :class:`~windbreak.ledger.events.RestingOrderAccounted`). Together
-#: with :data:`_FILL_ACCOUNTED_EVENT_TYPE` these are the only two types the
-#: fill-accounting seam may deliver; anything else is an unreconstructable entry.
+#: book (see :class:`~windbreak.ledger.events.RestingOrderAccounted`).
 _RESTING_ORDER_ACCOUNTED_EVENT_TYPE = "RestingOrderAccounted"
+
+#: The ledger ``event_type`` booking a payday or other money in (see
+#: :class:`~windbreak.ledger.events.CashMovementAccounted`).
+_CASH_MOVEMENT_ACCOUNTED_EVENT_TYPE = "CashMovementAccounted"
+
+#: The ledger ``event_type`` booking what a settled market paid (see
+#: :class:`~windbreak.ledger.events.SettlementAccounted`).
+_SETTLEMENT_ACCOUNTED_EVENT_TYPE = "SettlementAccounted"
+
+#: The entries that move cash and one holding together. A settlement carries the
+#: same two figures a fill does, under the same payload keys, and names no order.
+_TRADE_EVENT_TYPES = (_FILL_ACCOUNTED_EVENT_TYPE, _SETTLEMENT_ACCOUNTED_EVENT_TYPE)
 
 #: The payload key naming the venue order an entry is about. It appears on a
 #: ``RestingOrderAccounted`` (the order that came to rest) and, since issue #390,
@@ -715,6 +725,30 @@ def _advanced(
     )
 
 
+def _with_cash_movement(
+    expectations: LedgerExpectations, event: Event
+) -> LedgerExpectations | None:
+    """Return ``expectations`` advanced by one booked payday, or ``None``.
+
+    Args:
+        expectations: The expectation to advance.
+        event: The booked movement.
+
+    Returns:
+        The expectation with only its cash moved, or ``None`` when the entry
+        doesn't say by how much.
+    """
+    delta = event.payload.get(_FILL_CASH_DELTA_KEY)
+    if not _is_scaled_int(delta):
+        return None
+    return replace(
+        expectations,
+        expected_available_cash=MoneyMicros(
+            expectations.expected_available_cash.value + delta
+        ),
+    )
+
+
 def _with_arrival(
     expectations: LedgerExpectations,
     open_orders: Mapping[str, _RestingOrder],
@@ -813,7 +847,7 @@ class LedgerExpectationSource:
 
     The baseline is not frozen forever, though. When a ``fill_accounting`` feed
     is supplied it advances -- from *ledgered evidence only* (issues #365 and
-    #390). The feed delivers two kinds of durable, hash-chained entry, and
+    #390). The feed delivers four kinds of durable, hash-chained entry, and
     between them they cover all three dimensions:
 
     * a :class:`~windbreak.ledger.events.FillAccounted`, booked once at
@@ -822,7 +856,10 @@ class LedgerExpectationSource:
     * a :class:`~windbreak.ledger.events.RestingOrderAccounted`, booked from the
       venue's placement receipt, saying that an order came to rest, with what
       size, and how much collateral the venue withheld from ``available`` for
-      it.
+      it; and
+    * a :class:`~windbreak.ledger.events.CashMovementAccounted` for a payday and
+      a :class:`~windbreak.ledger.events.SettlementAccounted` for a market that
+      settled (issue #662), so neither one reads as money nobody can explain.
 
     Each :meth:`get_expectations` call folds whatever the feed has newly drained
     onto the running expectation. Without the fill entries the baseline stayed at
@@ -838,8 +875,8 @@ class LedgerExpectationSource:
     remain independent. The entry is frozen at execution and describes one
     discrete movement; the observation is the venue's live *aggregate* balance,
     position, and resting book. A venue that moved by something other than what
-    was booked -- an unbooked fill, a fee charged differently, a settlement, a
-    phantom position, an order that rested unbidden, a resting order that
+    was booked -- an unbooked fill, a fee charged differently, a deposit with no
+    entry, a phantom position, an order that rested unbidden, a resting order that
     vanished with no fill behind it -- still diverges and still halts. Only the
     *explained* part of the movement is absorbed.
 
@@ -996,10 +1033,10 @@ class LedgerExpectationSource:
     def _advance(self, event: Event) -> LedgerExpectations | None:
         """Return the expectation advanced by one booked entry, or ``None``.
 
-        The seam promises exactly two kinds of entry -- a booked fill and a
-        booked order arrival -- so an event of any other type means it is not
-        delivering what it promised, which is a gap in the books rather than a
-        row to skip.
+        The seam promises four kinds of entry -- a booked fill, a settlement, a
+        payday, and an order's arrival -- so an event of any other type means it
+        is not delivering what it promised, which is a gap in the books rather
+        than a row to skip.
 
         Args:
             event: The event drained from the fill-accounting seam.
@@ -1008,7 +1045,9 @@ class LedgerExpectationSource:
             The advanced :class:`LedgerExpectations`, or ``None`` when this
             entry cannot be accounted for.
         """
-        if event.event_type == _FILL_ACCOUNTED_EVENT_TYPE:
+        if event.event_type == _CASH_MOVEMENT_ACCOUNTED_EVENT_TYPE:
+            return _with_cash_movement(self._expectations, event)
+        if event.event_type in _TRADE_EVENT_TYPES:
             entry = _fill_entry(event)
             if entry is None:
                 return None

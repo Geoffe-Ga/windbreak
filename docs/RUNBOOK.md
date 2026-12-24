@@ -425,6 +425,33 @@ forecast:
   about: the cache's worst-case footprint on the shared volume is exactly
   `cache_max_bytes`.
 
+### Reading the savings plan's statement (issue #662)
+
+`windbreak statement` adds up the ledger and prints where the money that was
+paid in is now. It only reads.
+
+```bash
+windbreak statement --ledger-path /path/to/state/ledger.db
+```
+
+```text
+Savings plan statement (pretend money)
+Paid in: $100.00
+Spent on bets, fees included: $5.08
+Paid out by 1 bet that settled: $40.00
+Cash now: $134.92
+In 1 bet still open, at cost: $2.94
+Total: $137.86
+You can lose all of this money. This is not savings. Most AI traders tested in public have lost money.
+```
+
+- **Paydays and results come from the recording for now.** A books folder may
+  carry an `account_history.json` naming deposits and how each market settled.
+  `tests/fixtures/books/savings_story` is a complete example. A run on live
+  prices has no paydays and no payouts yet (issues #664 and #665).
+- **With no payday on the ledger** it says that nothing has been paid in.
+- It exits 1 when there's no ledger at that path.
+
 ### What one PAPER tick actually does
 
 Each beat runs one `windbreak.scheduler.loop.run_single_tick` pass over the

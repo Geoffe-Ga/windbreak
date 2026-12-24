@@ -519,8 +519,8 @@ class FillAccounted(Event):
     entry is frozen at execution; the reconciliation cycle compares it against
     the venue's live *aggregate* balance and position. The two are independent
     and can still disagree -- a fill the venue reports but nobody booked, a fee
-    charged differently than reported, a settlement, a phantom position -- which
-    is precisely the divergence verification exists to catch. Re-deriving the
+    charged differently than reported, a deposit with no entry, a phantom position
+    -- which is precisely the divergence verification exists to catch. Re-deriving the
     expectation from the connector each cycle instead would compare the venue
     against itself and could never fail (issue #352).
 
@@ -643,6 +643,77 @@ class RestingOrderAccounted(Event):
         }
         _derive_typed_event(
             self, payload, schema_version=_RESTING_ORDER_ACCOUNTED_SCHEMA_VERSION
+        )
+
+
+@dataclass(frozen=True)
+class CashMovementAccounted(Event):
+    """Books money that reached the account without a trade (issue #662).
+
+    Written once, when the venue first reports the movement. Like
+    :class:`FillAccounted`, it is what lets the expected balance follow a payday
+    while money nothing explains still shows up as a mismatch.
+
+    Attributes:
+        movement_id: The venue's identifier for the movement; one entry each.
+        kind: What it was, such as ``"deposit"``.
+        cash_delta_micros: The signed change in available cash, in micros.
+    """
+
+    movement_id: str
+    kind: str
+    cash_delta_micros: int
+    event_type: str = field(init=False)
+    payload_schema_version: int = field(init=False)
+    payload: dict[str, object] = field(init=False)
+
+    def __post_init__(self) -> None:
+        """Assemble the payload and derive the base ``Event`` fields."""
+        _derive_typed_event(
+            self,
+            {
+                "movement_id": self.movement_id,
+                "kind": self.kind,
+                "cash_delta_micros": self.cash_delta_micros,
+            },
+        )
+
+
+@dataclass(frozen=True)
+class SettlementAccounted(Event):
+    """Books what one market's settlement did to the account (issue #662).
+
+    Attributes:
+        settlement_id: The venue's identifier for the settlement; one entry
+            each.
+        ticker: The market that settled.
+        result: The side that won.
+        cash_delta_micros: The payout, in micros; zero for a losing bet.
+        position_delta_centis: The signed change in the holding, in
+            contract-centis and the YES frame. It is the opposite of what was
+            held, so the position ends at zero.
+    """
+
+    settlement_id: str
+    ticker: str
+    result: str
+    cash_delta_micros: int
+    position_delta_centis: int
+    event_type: str = field(init=False)
+    payload_schema_version: int = field(init=False)
+    payload: dict[str, object] = field(init=False)
+
+    def __post_init__(self) -> None:
+        """Assemble the payload and derive the base ``Event`` fields."""
+        _derive_typed_event(
+            self,
+            {
+                "settlement_id": self.settlement_id,
+                "ticker": self.ticker,
+                "result": self.result,
+                "cash_delta_micros": self.cash_delta_micros,
+                "position_delta_centis": self.position_delta_centis,
+            },
         )
 
 
@@ -1711,6 +1782,8 @@ EVENT_TYPES: dict[str, type[Event]] = {
     "OrderTransitionLedgered": OrderTransitionLedgered,
     "FillAccounted": FillAccounted,
     "RestingOrderAccounted": RestingOrderAccounted,
+    "CashMovementAccounted": CashMovementAccounted,
+    "SettlementAccounted": SettlementAccounted,
     "SubmissionRefused": SubmissionRefused,
     "ReduceOnlyRefused": ReduceOnlyRefused,
     "ReduceOnlyViolation": ReduceOnlyViolation,

@@ -117,6 +117,7 @@ from windbreak.ledger.events import (
     AlertEmitted,
     CanaryVerdictRecorded,
     CancelAllDirective,
+    CashMovementAccounted,
     ConfigLoaded,
     DemotionTriggerFired,
     DrillCompleted,
@@ -150,6 +151,7 @@ from windbreak.ledger.events import (
     ReturnToScreener,
     ScreenDecisionRecorded,
     SelectorDecisionRecorded,
+    SettlementAccounted,
     SignificanceOverrideApplied,
     SubmissionRefused,
     canonical_json,
@@ -493,6 +495,46 @@ def test_resting_order_accounted_round_trips_through_its_envelope() -> None:
     assert rebuilt == event
 
 
+def test_cash_movement_accounted_round_trips_through_the_registry() -> None:
+    """A booked payday reads back as the entry that was written (issue #662)."""
+    event = CashMovementAccounted(
+        component="scheduler",
+        movement_id="payday-1",
+        kind="deposit",
+        cash_delta_micros=100_000_000,
+    )
+
+    assert event.payload == {
+        "movement_id": "payday-1",
+        "kind": "deposit",
+        "cash_delta_micros": 100_000_000,
+    }
+    rebuilt = EVENT_TYPES[event.event_type](component=event.component, **event.payload)
+    assert rebuilt == event
+
+
+def test_settlement_accounted_round_trips_through_the_registry() -> None:
+    """A booked settlement reads back as the entry that was written (issue #662)."""
+    event = SettlementAccounted(
+        component="scheduler",
+        settlement_id="paper-settlement-MKT-FIRST",
+        ticker="MKT-FIRST",
+        result="yes",
+        cash_delta_micros=40_000_000,
+        position_delta_centis=-4_000,
+    )
+
+    assert event.payload == {
+        "settlement_id": "paper-settlement-MKT-FIRST",
+        "ticker": "MKT-FIRST",
+        "result": "yes",
+        "cash_delta_micros": 40_000_000,
+        "position_delta_centis": -4_000,
+    }
+    rebuilt = EVENT_TYPES[event.event_type](component=event.component, **event.payload)
+    assert rebuilt == event
+
+
 def test_event_types_registry_maps_type_name_to_class() -> None:
     """EVENT_TYPES lets a persisted event_type string recover its class."""
     assert {
@@ -508,6 +550,8 @@ def test_event_types_registry_maps_type_name_to_class() -> None:
         "OrderTransitionLedgered": OrderTransitionLedgered,
         "FillAccounted": FillAccounted,
         "RestingOrderAccounted": RestingOrderAccounted,
+        "CashMovementAccounted": CashMovementAccounted,
+        "SettlementAccounted": SettlementAccounted,
         "SubmissionRefused": SubmissionRefused,
         "ReduceOnlyRefused": ReduceOnlyRefused,
         "ReduceOnlyViolation": ReduceOnlyViolation,
