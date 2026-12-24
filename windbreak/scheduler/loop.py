@@ -229,6 +229,7 @@ from windbreak.scheduler.provider_wiring import (
     replay_corpus_source,
 )
 from windbreak.scheduler.research_budget import build_research_budget
+from windbreak.scheduler.rivals import compare_rivals
 from windbreak.scheduler.savings_plan import SavingsPlan, money_outside_the_pocket
 from windbreak.scheduler.screening import (
     ScreenLedgerWriter,
@@ -3299,7 +3300,7 @@ class TickOutcome:
             ticker order the walk would take them in. This is the *screened-in
             set*, not a record of what ran: a budget halt stops the walk, so
             markets after the halting one appear here having never reached
-            :func:`_run_candidate` at all. Empty when the whole universe
+            :func:`_forecast_batch` at all. Empty when the whole universe
             screened out, which is a tick that correctly forecast nothing.
         forecast_ids: One forecast id per market this tick actually forecast, in
             processing order. Shorter than ``candidate_tickers`` exactly when
@@ -4567,42 +4568,109 @@ class _UniverseOutcome:
     research_halted: bool
 
 
-def _run_candidate(
-    deps: PaperTickDeps,
-    candidate: MarketCandidate,
-    created_at: datetime,
-    heartbeat_epoch_s: int,
-) -> tuple[str, int, int] | None:
-    """Run one screened market through snapshot, forecast, label, select, approve.
+@dataclass(frozen=True, slots=True)
+class _ForecastBatch:
+    """The forecasts made for markets of which only one can happen.
 
-    Narrows the optional forecast in one place so the select and approve stages
-    keep their non-optional contracts. That narrowing is why a market with no
-    forecast needs no fail-closed forecast stamp of its own (issue #380): it
-    never reaches an approval at all, which is strictly stronger than vetoing
-    one.
+    Attributes:
+        made: Each market forecast, with its forecast.
+        halted: Whether a budget ceiling stopped the batch early.
+    """
+
+    made: tuple[tuple[MarketCandidate, ForecastRecord], ...]
+    halted: bool
+
+
+def _rival_batches(
+    candidates: tuple[MarketCandidate, ...],
+) -> tuple[tuple[MarketCandidate, ...], ...]:
+    """Put markets of which only one can happen into one batch (issue #654).
+
+    Args:
+        candidates: The screened markets, in processing order.
+
+    Returns:
+        The batches, in the order of their first market. A market the exchange
+        puts in no set is a batch of its own.
+    """
+    batches: dict[str, list[MarketCandidate]] = {}
+    for candidate in candidates:
+        group_id = candidate.market.mutually_exclusive_group_id
+        key = f"market:{candidate.ticker}" if group_id is None else f"set:{group_id}"
+        batches.setdefault(key, []).append(candidate)
+    return tuple(tuple(batch) for batch in batches.values())
+
+
+def _forecast_batch(
+    deps: PaperTickDeps, batch: tuple[MarketCandidate, ...], created_at: datetime
+) -> _ForecastBatch:
+    """Snapshot and forecast every market in a batch, then compare the forecasts.
+
+    A market no forecast came of never reaches a decision at all, which is why it
+    needs no fail-closed stamp of its own (issue #380).
 
     Args:
         deps: The tick's dependency bundle.
-        candidate: The screened market to run.
+        batch: The markets.
+        created_at: The injected creation instant, for determinism.
+
+    Returns:
+        The forecasts, each saying whether the set adds up (SPEC S8.7).
+    """
+    forecast_markets: list[MarketCandidate] = []
+    forecasts: list[ForecastRecord] = []
+    halted = False
+    for candidate in batch:
+        _snapshot_stage(deps, candidate)
+        try:
+            forecast = _forecast_stage(deps, candidate, created_at)
+        except ProviderMarketMetadataRejectedError:
+            continue
+        except _BUDGET_HALTS:
+            halted = True
+            break
+        if forecast is not None:
+            forecast_markets.append(candidate)
+            forecasts.append(forecast)
+    group_id = batch[0].market.mutually_exclusive_group_id
+    if forecasts and group_id is not None:
+        forecasts = compare_rivals(
+            deps.store,
+            forecasts,
+            group_id=group_id,
+            listed=deps.exchange.list_markets(),
+            at=created_at,
+        )
+    return _ForecastBatch(tuple(zip(forecast_markets, forecasts, strict=True)), halted)
+
+
+def _decide_candidate(
+    deps: PaperTickDeps,
+    candidate: MarketCandidate,
+    forecast: ForecastRecord,
+    created_at: datetime,
+    heartbeat_epoch_s: int,
+) -> tuple[int, int]:
+    """Run one forecast market through label, select and approve.
+
+    Args:
+        deps: The tick's dependency bundle.
+        candidate: The market.
+        forecast: Its forecast.
         created_at: The injected creation instant, for determinism.
         heartbeat_epoch_s: The instant an earlier stage observed the pipeline
             alive, threaded through to the approval context.
 
     Returns:
-        A ``(forecast_id, intent_count, filled_centis)`` triple, or ``None``
-        when the first look made no case for forecasting this market.
+        An ``(intent_count, filled_centis)`` pair.
     """
-    _snapshot_stage(deps, candidate)
-    forecast = _forecast_stage(deps, candidate, created_at)
-    if forecast is None:
-        return None
     _label_stage(deps, candidate, forecast, created_at)
     exposure = read_candidate_exposure(deps, candidate)
     decision = _select_stage(deps, candidate, forecast, created_at, exposure)
     filled = _approve_stage(
         deps, candidate, decision, heartbeat_epoch_s, forecast, exposure
     )
-    return forecast.forecast_id, len(decision.intents), filled
+    return len(decision.intents), filled
 
 
 def _run_universe(
@@ -4635,6 +4703,9 @@ def _run_universe(
     A market the cheap first look **skipped**, or got no answer on, is likewise
     about that one market, so the walk continues past it too (issue #655).
 
+    Markets of which only one can happen are all forecast before any of them is
+    bet on, so a set that adds up to 140% is caught first (issue #654).
+
     Args:
         deps: The tick's dependency bundle.
         candidates: The screened markets, in processing order.
@@ -4649,20 +4720,18 @@ def _run_universe(
     intent_count = 0
     filled_centis = 0
     halted = False
-    for candidate in candidates:
-        try:
-            result = _run_candidate(deps, candidate, created_at, heartbeat_epoch_s)
-        except ProviderMarketMetadataRejectedError:
-            continue
-        except _BUDGET_HALTS:
+    for batch in _rival_batches(candidates):
+        forecast = _forecast_batch(deps, batch, created_at)
+        for candidate, record in forecast.made:
+            intents, filled = _decide_candidate(
+                deps, candidate, record, created_at, heartbeat_epoch_s
+            )
+            forecast_ids.append(record.forecast_id)
+            intent_count += intents
+            filled_centis += filled
+        if forecast.halted:
             halted = True
             break
-        if result is None:
-            continue
-        forecast_id, intents, filled = result
-        forecast_ids.append(forecast_id)
-        intent_count += intents
-        filled_centis += filled
     return _UniverseOutcome(
         forecast_ids=tuple(forecast_ids),
         intent_count=intent_count,
@@ -4842,7 +4911,7 @@ def run_single_tick(deps: PaperTickDeps, *, beat: int) -> TickOutcome:
     auditing a halt reads this paragraph to know which rows to expect:
 
     * **The halting market** keeps its ``MarketSnapshotRecorded``.
-      :func:`_run_candidate` ledgers the snapshot before :func:`_forecast_stage`
+      :func:`_forecast_batch` ledgers the snapshot before :func:`_forecast_stage`
       can return ``None``, so the book it was about to research is on record.
       What it loses is ``ForecastCreated``, ``SelectorDecisionRecorded``, and
       the ``ExchangeStatusObserved`` the approval stage would have appended.
@@ -4905,7 +4974,7 @@ def run_single_tick(deps: PaperTickDeps, *, beat: int) -> TickOutcome:
     # Every research charge is levied inside `run_pipeline`, which the walk
     # reaches through `_forecast_stage`; `ResearchBudget.ensure_day_open` and
     # `charge_stage` are both downstream of this line. Moving the gate any
-    # later -- into `_run_universe`'s loop body, or into `_run_candidate` after
+    # later -- into `_run_universe`'s loop body, or into `_forecast_batch` after
     # the forecast -- would charge the day first and refuse afterwards, which
     # is the defect, not the fix. Gating *before* the screen would be wrong in
     # the other direction: the screen is free and its rows are the honest

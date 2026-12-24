@@ -51,10 +51,7 @@ from windbreak.forecast.pipeline import (
     DEFAULT_PRICE_WEIGHT_PPM,
     FORECAST_OUTPUT_DISCARDED_EVENT,
     InMemoryForecastLedger,
-    aggregate_median,
     apply_calibration_map,
-    blend_estimate,
-    build_forecast_record,
     collect_model_votes,
     run_pipeline,
     shrink_toward_baseline,
@@ -252,38 +249,6 @@ def test_run_pipeline_with_empty_cassette_raises_cassette_miss_error(
             transport=empty_cassette,
             created_at=created_at,
             research_tools=research_tools,
-        )
-
-
-def test_build_forecast_record_incoherent_and_eligible_raises_value_error(
-    market: NormalizedMarket,
-    baseline: BaselineQuoteSnapshot,
-    created_at: datetime,
-    make_fake_vote_transport: FakeVoteTransportFactory,
-) -> None:
-    """A non-None `coherence_sum` sets `coherence_flag=True` while
-    `build_forecast_record` still passes `eligible_for_live=True` -- an
-    invalid combination `ForecastRecord` must reject (#25).
-    """
-    votes = collect_model_votes(market, baseline, transport=make_fake_vote_transport())
-    aggregate = aggregate_median(votes)
-
-    with pytest.raises(ValueError):
-        build_forecast_record(
-            market=market,
-            baseline=baseline,
-            created_at=created_at,
-            question_hash="sha256:question-hash",
-            estimate=blend_estimate(
-                aggregate.probability_ppm, aggregate, baseline, DEFAULT_PRICE_WEIGHT_PPM
-            ),
-            aggregate=aggregate,
-            votes=votes,
-            citations=(),
-            source_notes=(),
-            rationale="## Rationale\n\nStub rationale for issue #25 RED test.\n",
-            coherence_sum=1_500_000,
-            research_cost_micros=0,
         )
 
 

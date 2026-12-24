@@ -1357,6 +1357,22 @@ It defaults to `1000000` -- 100% of worst-case equity -- which preserves the
 previous ceiling rather than choosing a tighter appetite on your behalf. It is a
 live cap either way now that total exposure is fed real figures.
 
+## Outcomes that rule each other out
+
+Kalshi often lists one question as several markets, such as "a cut of 25", "a cut
+of 50" and "no change", and says only one can happen. Their forecasts should add
+up to about 100%. The loop checks that before it bets on any of them
+([SPEC §8.7](../plans/SPEC_v3.md)), and says what it found twice: in an
+`OutcomesCompared` row, and in front of `market_coherent` in the reasons of the
+`SelectorDecisionRecorded` row.
+
+| `check` | Reason | What it means | Bet? |
+| --- | --- | --- | --- |
+| `adds_up` | `pass:` | Every outcome has a forecast, and they add up to between 90% and 110% | Yes, if everything else passes |
+| `does_not_add_up` | `fail:` | They're outside that, so at least one is wrong | No, on none of them |
+| `not_compared` | `not_compared:` | An outcome has no forecast from the last seven days. The row lists it with `null` | Yes, if everything else passes |
+| no row | `not_applicable:` | The exchange lists nothing that this market rules out | Yes, if everything else passes |
+
 ## Demonstrating the whole stack offline (the replay corpus)
 
 **What this is for.** Bringing up the shipped stack produces heartbeats and

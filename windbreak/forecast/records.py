@@ -24,7 +24,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass, fields
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 from windbreak.forecast.sanitize import screen_single_line_text
 from windbreak.timekeeping import iso_z, require_aware
@@ -285,6 +285,17 @@ class Citation:
     source_type: str
 
 
+#: What came of comparing a forecast with those for the outcomes it rules out.
+#: Nothing else can happen instead, as far as the exchange says.
+COHERENCE_NOT_APPLICABLE: Final = "not_applicable"
+#: Some outcome has no forecast yet, so the set can't be added up.
+COHERENCE_NOT_COMPARED: Final = "not_compared"
+#: The whole set adds up to about 100%.
+COHERENCE_ADDS_UP: Final = "adds_up"
+#: It doesn't, or is already past it with some outcomes still missing.
+COHERENCE_OFF: Final = "does_not_add_up"
+
+
 @dataclass(frozen=True, slots=True)
 class BaselineQuoteSnapshot:
     """The executable-price baseline a forecast is struck against (SPEC S8.1).
@@ -345,6 +356,8 @@ class ForecastRecord:
         ai_probability_ppm: What the AI said by itself, in ppm, before any
             blending with the price. None when no AI answered. ``probability_ppm``
             is the blend, and ``market_price_baseline_pips`` the price alone.
+        coherence_check: What came of comparing the forecast with those for the
+            outcomes it rules out: one of the ``COHERENCE_*`` codes.
     """
 
     forecast_id: str
@@ -369,6 +382,7 @@ class ForecastRecord:
     abstention_reason: str | None
     eligible_for_live: bool
     ai_probability_ppm: int | None = None
+    coherence_check: str = COHERENCE_NOT_APPLICABLE
 
     def __post_init__(self) -> None:
         """Validate the ppm ranges, identifiers, and triage invariants.
@@ -414,6 +428,13 @@ class ForecastRecord:
             raise ValueError(
                 "eligible_for_live must be False when abstention_reason is set"
             )
+
+    @property
+    def coherence_not_checked(self) -> str | None:
+        """Say why nothing was compared, or return ``None`` when it was."""
+        if self.coherence_check in {COHERENCE_NOT_APPLICABLE, COHERENCE_NOT_COMPARED}:
+            return self.coherence_check
+        return None
 
 
 def _jsonable(value: object) -> object:

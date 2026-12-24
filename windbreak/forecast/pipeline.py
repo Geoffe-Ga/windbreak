@@ -47,6 +47,8 @@ from windbreak.forecast.providers.base import (
 from windbreak.forecast.providers.retry import is_retryable_status
 from windbreak.forecast.pubdate import extract_publication_date
 from windbreak.forecast.records import (
+    COHERENCE_NOT_APPLICABLE,
+    COHERENCE_NOT_COMPARED,
     Citation,
     ForecastRecord,
     ModelVote,
@@ -1246,21 +1248,24 @@ def aggregate_median(votes: tuple[ModelVote, ...]) -> VoteAggregate:
     return aggregate_votes(votes)
 
 
-def normalize_coherence(market: NormalizedMarket) -> int | None:
-    """Stage 10: normalize probability coherence within a group (S8.7 stub).
+def coherence_before_comparing(market: NormalizedMarket) -> str:
+    """Stage 10: say whether other outcomes have to be compared (SPEC S8.7).
 
-    A single-market v1 forecast has no mutually-exclusive peer group, so there
-    is no cross-outcome probability sum to normalize; the group sum is
-    therefore undefined. Structural group-coherence is post-v1 (SPEC S8.7).
+    One forecast can't be compared with itself. The caller that holds the others
+    does it, with :func:`~windbreak.forecast.coherence.compare_outcomes`, and until
+    then the record says it wasn't done.
 
     Args:
-        market: The market under forecast (its group membership determines
-            whether coherence applies; v1 markets always stand alone).
+        market: The market under forecast.
 
     Returns:
-        Always ``None`` in v1: there is no group sum to report.
+        :data:`~windbreak.forecast.records.COHERENCE_NOT_APPLICABLE` when the
+        exchange names no outcome that this one rules out, else
+        :data:`~windbreak.forecast.records.COHERENCE_NOT_COMPARED`.
     """
-    return None
+    if market.mutually_exclusive_group_id is None:
+        return COHERENCE_NOT_APPLICABLE
+    return COHERENCE_NOT_COMPARED
 
 
 def apply_calibration_map(
@@ -1441,7 +1446,6 @@ def build_forecast_record(
     citations: tuple[Citation, ...],
     source_notes: tuple[str, ...],
     rationale: str,
-    coherence_sum: int | None,
     research_cost_micros: int,
     eligible_for_live: bool = True,
 ) -> ForecastRecord:
@@ -1458,7 +1462,6 @@ def build_forecast_record(
         citations: The verified supporting citations.
         source_notes: The source-quality notes.
         rationale: The rationale markdown.
-        coherence_sum: The coherence group sum, or None.
         research_cost_micros: What the run actually cost, in micros.
         eligible_for_live: Whether the record may back a live order; defaults to
             ``True`` and is overridden by the caller's live-eligibility gate.
@@ -1484,8 +1487,9 @@ def build_forecast_record(
         forecast_horizon_hours=_forecast_horizon_hours(market, created_at),
         market_price_baseline_pips=baseline.price_pips,
         baseline_quote_snapshot_id=baseline.snapshot_id,
-        coherence_group_sum_ppm=coherence_sum,
-        coherence_flag=coherence_sum is not None,
+        coherence_group_sum_ppm=None,
+        coherence_flag=False,
+        coherence_check=coherence_before_comparing(market),
         abstention_reason=None,
         eligible_for_live=eligible_for_live,
         ai_probability_ppm=estimate.ai_ppm,
@@ -1552,6 +1556,7 @@ def _build_abstention_record(
         baseline_quote_snapshot_id=baseline.snapshot_id,
         coherence_group_sum_ppm=None,
         coherence_flag=False,
+        coherence_check=coherence_before_comparing(market),
         abstention_reason=abstention_reason,
         eligible_for_live=False,
     )
@@ -1752,13 +1757,14 @@ def _full_run_eligible_for_live(
     created_at: datetime,
     verified_count: int,
     min_verified_citations: int,
-    coherence_sum: int | None,
 ) -> bool:
     """Combine every live-eligibility gate for a full (non-abstaining) run.
 
     A full run is live-eligible only when the canary drift gate is open, the
     per-provider track-record gate is open (``provider_gate_ok``), *and* the
-    citation/stage/coherence invariants of :func:`is_live_eligible` all hold.
+    citation/stage invariants of :func:`is_live_eligible` all hold. Whether the
+    number fits with those for other outcomes is checked later, by the caller that
+    holds them (:func:`coherence_before_comparing`).
     Extracted from :func:`run_pipeline` so the wiring function stays a flat,
     low-complexity chain; the ``provider_gate_ok`` argument is pre-computed by
     the caller (never short-circuited) so a held provider gate is always
@@ -1771,8 +1777,6 @@ def _full_run_eligible_for_live(
         created_at: The record's creation instant.
         verified_count: How many citations independently verified.
         min_verified_citations: The minimum verified citations required.
-        coherence_sum: The coherence group sum, or ``None`` when the market
-            stands alone.
 
     Returns:
         ``True`` if the full run may back a live order, else ``False``.
@@ -1784,7 +1788,7 @@ def _full_run_eligible_for_live(
             verified_citation_count=verified_count,
             min_verified_citations=min_verified_citations,
             triage_stage="full",
-            coherence_flag=coherence_sum is not None,
+            coherence_flag=False,
             abstention_reason=None,
         )
     )
@@ -2077,7 +2081,6 @@ def _aggregate_into_record(
             ``created_at`` (a future-dated map fails the whole run closed).
     """
     aggregate = aggregate_median(bundle.votes)
-    coherence_sum = normalize_coherence(market)
     calibrated_ppm = _apply_and_record_calibration(
         aggregate.probability_ppm, calibration_map, ledger, created_at
     )
@@ -2099,7 +2102,6 @@ def _aggregate_into_record(
         citations=citations + _reported_citations(bundle.forecasts),
         source_notes=source_notes,
         rationale=rationale,
-        coherence_sum=coherence_sum,
         research_cost_micros=bundle.cost_micros,
         eligible_for_live=_full_run_eligible_for_live(
             canary_gate=canary_gate,
@@ -2107,7 +2109,6 @@ def _aggregate_into_record(
             created_at=created_at,
             verified_count=verified_count,
             min_verified_citations=min_verified_citations,
-            coherence_sum=coherence_sum,
         ),
     )
 

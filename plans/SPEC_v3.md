@@ -130,7 +130,7 @@ Winnings stay in the pocket and are bet again. They don't count against the limi
 | T14 | Training-data leakage & model drift | Backtests contaminated; provider silently swaps model | Temporal-integrity rule (§1.1-6); model version pinning; response fingerprints; weekly canary question set with drift alerts |
 | T15 | Metric shopping / Goodhart | Operator or coding agent tunes gates until they pass | Pre-registered gate plan hashed into ledger at PAPER entry; changes reset the PAPER clock (§13.6) |
 | T16 | Resolution reversal / dispute | Exchange corrects a settlement | `SETTLEMENT_REVERSED` events; position/equity recompute; Kernel uncertainty buffer; DISPUTED order state |
-| T17 | Structural incoherence | Ensemble probabilities across mutually exclusive outcomes sum ≫ or ≪ 1 | Coherence normalization per event group; incoherent forecasts flagged, live-ineligible (§8.7) |
+| T17 | Structural incoherence | Ensemble probabilities across mutually exclusive outcomes sum ≫ or ≪ 1 | Forecasts for a set of outcomes added up; a set that is off is flagged, live-ineligible (§8.7) |
 | T18 | Settlement-lag mis-accounting | Unsettled proceeds counted as deployable | Deployable cash = exchange-verified *available* cash per balance-semantics contract; unsettled proceeds excluded until credited |
 
 ---
@@ -359,7 +359,7 @@ question normalization → resolution-criteria extraction
 → bounded web research → source-reliability pass
 → adversarial counterargument pass
 → independent structured model votes (no tools) → median aggregation
-→ coherence normalization within mutually exclusive groups
+→ comparison with the other outcomes of a set (§8.7)
 → versioned calibration map → shrinkage toward market baseline (λ)
 → schema-validated ForecastRecord
 ```
@@ -398,7 +398,9 @@ Ensemble members are pinned to explicit model versions; each vote records provid
 
 ### 8.7 Coherence across mutually exclusive outcomes (T17)
 
-For markets sharing a `mutually_exclusive_group_id`, ensemble probabilities are jointly normalized (respecting any residual "other" bucket). If the raw pre-normalization sum deviates from 1 beyond tolerance, all forecasts in the group are flagged (`coherence_flag=true`) and are live-ineligible pending refresh — incoherence is treated as evidence of confusion, not as an arbitrage prompt (structural dutch-book detection is deliberately post-v1, §19).
+When only one of several markets can resolve YES (they share a `mutually_exclusive_group_id`), the AI's own numbers for all of them are added up. A sum more than 10 points from 100% flags every forecast in the set (`coherence_flag=true`), and a flagged forecast can't back a bet: at least one number is wrong, and nothing says which. Incoherence is treated as evidence of confusion, not as an arbitrage prompt (structural dutch-book detection is deliberately post-v1, §19).
+
+**How the set is compared (v3.1).** Every picked market in a set is forecast before any of them is bet on. An outcome that wasn't picked counts with its newest forecast, if that is at most seven days old. With an outcome missing, a sum over 110% is still flagged, and anything less is recorded as `not_compared`, which doesn't stop a bet. A market with no related outcomes is recorded as `not_applicable`, never as passed. Each comparison is ledgered as `OutcomesCompared`. The numbers themselves aren't adjusted, so the AI's can be scored as it gave it (§8.2).
 
 ### 8.8 Citation verification & abstention
 
