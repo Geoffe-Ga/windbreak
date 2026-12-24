@@ -180,9 +180,9 @@ def test_the_report_says_who_decides() -> None:
     assert text is not None
     assert "over 100 settled markets" in text
     assert text.endswith(
-        "Proposed weight on the price: 67%, the best fit to these 100 results. "
-        "Nothing changes until the owner sets "
-        "forecast.shrink_to_market_lambda_ppm to 670000."
+        "Proposed weight on the price: 67%, the best fit to these 100 results, so "
+        "it looks a little better here than it will on new ones. Nothing changes "
+        "until the owner sets forecast.shrink_to_market_lambda_ppm to 670000."
     )
 
 

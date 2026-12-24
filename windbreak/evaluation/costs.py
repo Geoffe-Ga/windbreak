@@ -72,7 +72,7 @@ class CostMeter:
 
     Attributes:
         total_research_cost_micros: Sum of ``research_cost_micros`` over every
-            record, both ``triage_only`` and ``full``, in micros.
+            record plus every first look, in micros.
         resolved_forecast_count: Number of records whose market resolved.
         profitable_trade_count: Number of trades with strictly positive PnL.
         trade_count: Number of trades taken.
@@ -191,6 +191,7 @@ def aggregate_research_costs(
     *,
     resolutions: Mapping[str, ResolutionOutcome],
     trade_pnls_micros: Mapping[str, int],
+    first_look_costs_micros: Sequence[int] = (),
 ) -> CostMeter:
     """Aggregate per-forecast research spend into a :class:`CostMeter`.
 
@@ -201,11 +202,14 @@ def aggregate_research_costs(
 
     Args:
         records: The forecast records to aggregate; every ``research_cost_micros``
-            counts, ``triage_only`` and ``full`` alike.
+            counts, scored or not.
         resolutions: Ground-truth outcomes keyed by ``market_ticker``; a record
             is resolved iff its ticker is present.
         trade_pnls_micros: Realized trade PnLs, in micros, keyed by
             ``market_ticker``.
+        first_look_costs_micros: What each cheap first look cost, in micros.
+            Money spent deciding which markets to research counts toward what
+            the forecasts cost, though a skipped market is no forecast.
 
     Returns:
         The assembled :class:`CostMeter`; each per-unit field is ``None`` exactly
@@ -217,6 +221,7 @@ def aggregate_research_costs(
         ValueError: If any ``research_cost_micros`` is negative.
     """
     total_cost = sum(_validated_cost(record) for record in records)
+    total_cost += sum(first_look_costs_micros)
     resolved_count = sum(1 for record in records if record.market_ticker in resolutions)
     pnls = [_validated_pnl(pnl) for pnl in trade_pnls_micros.values()]
     trade_count = len(pnls)

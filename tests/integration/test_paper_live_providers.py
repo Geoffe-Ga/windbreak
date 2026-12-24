@@ -63,6 +63,7 @@ from windbreak.forecast.providers import (
     ProviderHTTPError,
     RetryingProvider,
 )
+from windbreak.forecast.sanitize import RESPONSE_FAILURE_HTTP_STATUS
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -80,6 +81,10 @@ _OPENAI = "openai"
 
 #: The ledger event a recorded per-provider vote appends.
 _VOTE_EVENT = "ProviderVoteRecorded"
+
+#: The ledger event a cheap first look appends, and the model that takes it.
+_FIRST_LOOK_EVENT = "FirstLookRecorded"
+_FIRST_LOOK_MODEL = "gpt-6-luna"
 
 #: The ledger event a produced forecast appends.
 _FORECAST_EVENT = "ForecastCreated"
@@ -99,15 +104,18 @@ def _fixed_clock() -> int:
     return FIXED_NOW_EPOCH_S
 
 
-def _vote_json() -> str:
+def _vote_json(probability_ppm: int = _LIVE_VOTE_PPM) -> str:
     """Build a schema-valid #184 vote response body.
+
+    Args:
+        probability_ppm: The probability it votes.
 
     Returns:
         The vote JSON a provider would return.
     """
     return json.dumps(
         {
-            "probability_ppm": _LIVE_VOTE_PPM,
+            "probability_ppm": probability_ppm,
             "rationale_summary": "canned live-path response for wiring proof",
             "abstain": False,
         }
@@ -724,6 +732,204 @@ def test_a_live_tick_ledgers_a_forecast_built_from_provider_responses(
     assert [f["probability_ppm"] for f in forecasts] == [_LIVE_VOTE_PPM]
 
 
+# --- The cheap first look (issue #655) -------------------------------------------
+
+
+class _FirstLookHttpTransport:
+    """An OpenAI endpoint whose small model answers unlike its large ones."""
+
+    def __init__(self, first_look: HttpResponse) -> None:
+        """Store what the small model answers.
+
+        Args:
+            first_look: The small model's response.
+        """
+        self._first_look = first_look
+        self.models: list[str] = []
+
+    def send(self, request: HttpRequest) -> HttpResponse:
+        """Answer by the model the request names.
+
+        Args:
+            request: The HTTP request.
+
+        Returns:
+            The small model's response, or a full vote for any other model.
+        """
+        model = json.loads(request.body)["model"]
+        self.models.append(model)
+        if model == _FIRST_LOOK_MODEL:
+            return self._first_look
+        return HttpResponse(200, _openai_envelope())
+
+
+def _tick_with_first_look(
+    first_look: HttpResponse,
+    *,
+    books_dir: Path,
+    cassette_path: Path,
+    report_dir: Path,
+    tmp_path: Path,
+) -> tuple[_FirstLookHttpTransport, list[tuple[str, dict[str, object]]]]:
+    """Run one live tick whose first look answers ``first_look``.
+
+    Args:
+        first_look: The small model's response.
+        books_dir: The books-fixture directory (keyword-only).
+        cassette_path: The recorded-cassette path (keyword-only).
+        report_dir: Where weekly reports are written (keyword-only).
+        tmp_path: The pytest scratch directory (keyword-only).
+
+    Returns:
+        The OpenAI endpoint, and every ledgered (event type, payload) pair.
+    """
+    from windbreak.scheduler.loop import run_single_tick
+
+    openai = _FirstLookHttpTransport(first_look)
+    deps = _build_deps(
+        books_dir=books_dir,
+        cassette_path=cassette_path,
+        report_dir=report_dir,
+        tmp_path=tmp_path,
+        config=_config(mode=PROVIDER_TRANSPORT_LIVE, backoff_base_ms=1),
+        research_tools=_citation_producing_research_tools(tmp_path),
+        provider_http=_live_http(openai=openai),
+    )
+    outcome = run_single_tick(deps, beat=1)
+    assert outcome.research_halted is False
+    return openai, read_event_type_payload_pairs(deps.store.read_all())
+
+
+def _payloads(
+    pairs: list[tuple[str, dict[str, object]]], event_type: str
+) -> list[dict[str, object]]:
+    """Return one event type's payloads, in ledger order.
+
+    Args:
+        pairs: Every ledgered (event type, payload) pair.
+        event_type: The type to keep.
+
+    Returns:
+        The matching payloads.
+    """
+    return [payload for kind, payload in pairs if kind == event_type]
+
+
+def test_a_market_the_first_look_agrees_with_is_skipped_on_the_record(
+    books_dir: Path, cassette_path: Path, report_dir: Path, tmp_path: Path
+) -> None:
+    """One cheap call, no votes, no forecast, and the number kept for later."""
+    (tmp_path / "probe").mkdir()
+    probe = _tick_with_first_look(
+        HttpResponse(200, _openai_envelope()),
+        books_dir=books_dir,
+        cassette_path=cassette_path,
+        report_dir=report_dir,
+        tmp_path=tmp_path / "probe",
+    )
+    [seen] = _payloads(probe[1], _FIRST_LOOK_EVENT)
+    price_ppm = seen["price_ppm"]
+    assert isinstance(price_ppm, int)
+    near = json.dumps(
+        {
+            "choices": [{"message": {"content": _vote_json(price_ppm + 49_999)}}],
+            "usage": {"prompt_tokens": 3_000, "completion_tokens": 1_000},
+        }
+    )
+
+    openai, pairs = _tick_with_first_look(
+        HttpResponse(200, near),
+        books_dir=books_dir,
+        cassette_path=cassette_path,
+        report_dir=report_dir,
+        tmp_path=tmp_path,
+    )
+
+    assert openai.models == [_FIRST_LOOK_MODEL]
+    assert _payloads(pairs, _FIRST_LOOK_EVENT) == [
+        {
+            "market_ticker": _TICKER,
+            "outcome": "skipped",
+            "first_look_ppm": price_ppm + 49_999,
+            "price_ppm": price_ppm,
+            "threshold_ppm": 50_000,
+            "forced": False,
+            "provider": _OPENAI,
+            "model_version": _FIRST_LOOK_MODEL,
+            "cost_micros": 800,
+            "failure_code": "",
+        }
+    ]
+    assert _payloads(pairs, _FORECAST_EVENT) == []
+    assert _payloads(pairs, _VOTE_EVENT) == []
+    assert _payloads(pairs, "SelectorDecisionRecorded") == []
+
+
+def test_a_market_the_first_look_disputes_gets_the_full_forecast(
+    books_dir: Path, cassette_path: Path, report_dir: Path, tmp_path: Path
+) -> None:
+    """The first look comes first, and the votes that follow make the forecast."""
+    openai, pairs = _tick_with_first_look(
+        HttpResponse(200, _openai_envelope()),
+        books_dir=books_dir,
+        cassette_path=cassette_path,
+        report_dir=report_dir,
+        tmp_path=tmp_path,
+    )
+
+    assert openai.models == [_FIRST_LOOK_MODEL, "gpt-6.2-sol", "gpt-6.1-terra"]
+    [look] = _payloads(pairs, _FIRST_LOOK_EVENT)
+    assert (look["outcome"], look["first_look_ppm"]) == ("researched", _LIVE_VOTE_PPM)
+    assert len(_payloads(pairs, _VOTE_EVENT)) == 3
+    [forecast] = _payloads(pairs, _FORECAST_EVENT)
+    assert forecast["probability_ppm"] == _LIVE_VOTE_PPM
+
+
+def test_a_first_look_that_fails_makes_no_forecast_and_says_so(
+    books_dir: Path,
+    cassette_path: Path,
+    report_dir: Path,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Nothing stands in for the missing answer, and the operator can see it."""
+    openai, pairs = _tick_with_first_look(
+        HttpResponse(401, "bad key"),
+        books_dir=books_dir,
+        cassette_path=cassette_path,
+        report_dir=report_dir,
+        tmp_path=tmp_path,
+    )
+
+    assert openai.models == [_FIRST_LOOK_MODEL]
+    [look] = _payloads(pairs, _FIRST_LOOK_EVENT)
+    assert (look["outcome"], look["first_look_ppm"]) == ("failed", None)
+    assert look["failure_code"] == RESPONSE_FAILURE_HTTP_STATUS
+    assert look["cost_micros"] == 20_000
+    assert _payloads(pairs, _FORECAST_EVENT) == []
+    assert f"no first look at {_TICKER}, so no forecast" in caplog.text
+
+
+def test_a_replayed_run_takes_no_first_look(
+    books_dir: Path,
+    cassette_path: Path,
+    report_dir: Path,
+    tmp_path: Path,
+    research_tools_factory,
+) -> None:
+    """A replay costs nothing, so there is nothing for a first look to save."""
+    deps = _build_deps(
+        books_dir=books_dir,
+        cassette_path=cassette_path,
+        report_dir=report_dir,
+        tmp_path=tmp_path,
+        config=_config(),
+        research_tools=research_tools_factory(),
+    )
+
+    assert deps.first_look is None
+
+
 @pytest.mark.parametrize(
     ("mode", "live_http", "booked"),
     [(PROVIDER_TRANSPORT_LIVE, True, 7_000), (PROVIDER_TRANSPORT_CASSETTE, False, 0)],
@@ -788,7 +994,10 @@ def test_an_unroutable_provider_abstains_rather_than_crashing_the_tick(
         research_tools=_citation_producing_research_tools(tmp_path),
         provider_http=_live_http(),
     )
-    unrouted = dataclasses.replace(deps, transport=RoutingLlmTransport({}))
+    # No first look, or it would fail first and the votes would never be tried.
+    unrouted = dataclasses.replace(
+        deps, transport=RoutingLlmTransport({}), first_look=None
+    )
 
     run_single_tick(unrouted, beat=1)
 
@@ -859,6 +1068,8 @@ def test_a_total_provider_outage_abstains_rather_than_inventing_a_value(
         research_tools=_citation_producing_research_tools(tmp_path),
         provider_http=_live_http(anthropic=down, openai=down),
     )
+    # No first look, or it would fail first and the votes would never be tried.
+    deps = dataclasses.replace(deps, first_look=None)
 
     run_single_tick(deps, beat=1)
 

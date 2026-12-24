@@ -122,6 +122,7 @@ from windbreak.forecast.sanitize import (
 )
 from windbreak.forecast.triage import (
     TRIAGE_THRESHOLD_PPM,
+    FirstLook,
     InMemoryTriageLedger,
     TriageEvent,
     TriageLedgerWriter,
@@ -182,6 +183,7 @@ __all__ = [
     "DailyBudgetExhaustedError",
     "EgressDeniedError",
     "FetchTransport",
+    "FirstLook",
     "ForbiddenLiveTransport",
     "ForecastEvent",
     "ForecastLedgerWriter",

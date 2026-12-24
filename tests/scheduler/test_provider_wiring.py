@@ -23,6 +23,7 @@ from windbreak.config.schema import (
     PROVIDER_TRANSPORT_LIVE,
     EnsembleMemberConfig,
     ForecastConfig,
+    ModelRef,
     ModelTokenPrice,
     ProviderPrice,
     ProviderRetryConfig,
@@ -31,17 +32,24 @@ from windbreak.config.schema import (
     WindbreakConfig,
 )
 from windbreak.connector.models import NormalizedMarket
-from windbreak.forecast.budget import TokenUsage
+from windbreak.forecast.budget import STAGE0_PRIOR_COST_MICROS, TokenUsage
 from windbreak.forecast.cassettes import Completion
-from windbreak.forecast.providers import FixtureVoteProvider, RetryingProvider
+from windbreak.forecast.providers import (
+    FixtureVoteProvider,
+    ProviderCostOverrunError,
+    ProviderTimeoutError,
+    RetryingProvider,
+)
 from windbreak.forecast.records import BaselineQuoteSnapshot
 from windbreak.scheduler.provider_wiring import (
     LiveProviderHttp,
     OfflineResearchTransport,
+    build_first_look,
     build_live_llm_transport,
     build_live_research_tools,
     build_provider_factory,
     is_live_mode,
+    live_model_providers,
     offline_research_tools,
     price_table_from_config,
     rate_table_from_config,
@@ -121,6 +129,27 @@ class _StubLlmTransport:
         """
         del request
         return Completion(text=self._response, usage=self._usage)
+
+
+class _TimingOutTransport:
+    """An `LlmTransport` double whose every call times out."""
+
+    def __init__(self) -> None:
+        """Start with no calls made."""
+        self.calls = 0
+
+    def complete(self, request: object) -> Completion:
+        """Count the call and time out.
+
+        Args:
+            request: The (unused) completion request.
+
+        Raises:
+            ProviderTimeoutError: Always.
+        """
+        del request
+        self.calls += 1
+        raise ProviderTimeoutError
 
 
 def _market() -> NormalizedMarket:
@@ -435,6 +464,76 @@ def test_the_factory_takes_the_transport_per_call() -> None:
     )
 
 
+# --- The cheap first look -----------------------------------------------------------
+
+
+def _first_look_config(**transport: object) -> WindbreakConfig:
+    """Build a live config whose first look is taken by a small Anthropic model.
+
+    Args:
+        **transport: `ProviderTransportConfig` field overrides.
+
+    Returns:
+        The configuration under test.
+    """
+    config = _config(mode=PROVIDER_TRANSPORT_LIVE, **transport)
+    return dataclasses.replace(
+        config,
+        forecast=dataclasses.replace(
+            config.forecast, triage_model=ModelRef("anthropic", "small-and-cheap")
+        ),
+    )
+
+
+def test_the_first_look_asks_the_configured_model_at_its_own_rates() -> None:
+    """The operator's choice of model reaches the call and the bill."""
+    config = _first_look_config(
+        token_prices=(ModelTokenPrice("small-and-cheap", 100_000, 500_000),)
+    )
+    transport = _StubLlmTransport(
+        response=_VOTE_JSON, usage=TokenUsage(input_tokens=3_000, output_tokens=1_000)
+    )
+
+    look = build_first_look(config)(transport)
+    answer = look.provider.forecast(_market(), _baseline(), 0, ())
+
+    assert look.model == ("anthropic", "small-and-cheap")
+    assert (answer.provider, answer.model_version) == look.model
+    assert answer.cost_micros == 800
+
+
+def test_a_first_look_of_unknown_cost_is_booked_small() -> None:
+    """Not at a vote's fail-closed dollar, which would buy a thousand looks."""
+    look = build_first_look(_first_look_config())(
+        _StubLlmTransport(response=_VOTE_JSON)
+    )
+
+    answer = look.provider.forecast(_market(), _baseline(), 0, ())
+
+    assert answer.cost_micros == 20_000
+
+
+def test_a_first_look_that_keeps_failing_stays_inside_its_limit() -> None:
+    """Three tries at most, all together no more than one look may cost."""
+    transport = _TimingOutTransport()
+    config = _first_look_config(
+        retry=ProviderRetryConfig(max_attempts=9, backoff_base_ms=1)
+    )
+
+    look = build_first_look(config)(transport)
+    with pytest.raises(ProviderCostOverrunError) as stopped:
+        look.provider.forecast(_market(), _baseline(), 0, ())
+
+    assert transport.calls == 3
+    assert stopped.value.cost_micros == STAGE0_PRIOR_COST_MICROS == 60_000
+
+
+def test_the_first_looks_provider_is_one_a_live_run_must_reach() -> None:
+    """Named last, once, and only added when no vote already names it."""
+    assert live_model_providers(_ensemble_config("openai")) == ("openai", "anthropic")
+    assert live_model_providers(_ensemble_config("anthropic")) == ("anthropic",)
+
+
 # --- Live LLM routing ---------------------------------------------------------------
 
 
@@ -455,6 +554,7 @@ def _ensemble_config(*providers: str) -> WindbreakConfig:
             EnsembleMemberConfig(provider, f"{provider}-pinned", "2025-01-01")
             for provider in providers
         ),
+        triage_model=ModelRef("anthropic", "small-and-cheap"),
     )
     return dataclasses.replace(base, forecast=forecast)
 
