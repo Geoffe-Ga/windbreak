@@ -4,7 +4,7 @@ Pins `OpenAiChatTransport`: an `LlmTransport` (SPEC S8.9) over the OpenAI
 chat-completions HTTP API, mirroring `AnthropicMessagesTransport`'s contract
 exactly except for the response envelope's shape. Its request body is a
 deterministic, canonical (sorted-key, no-space-separator) JSON object naming
-exactly `max_tokens`, `messages` (a single `user` turn carrying the prompt
+exactly `max_completion_tokens`, `messages` (a single `user` turn carrying the prompt
 verbatim), `model` (the request's pinned `model_version`), and an *integer*
 `temperature` of `0` -- never a float `0.0`.
 
@@ -61,7 +61,7 @@ _MAX_TOKENS = 1024
 
 #: The pinned OpenAI model version exercised by these tests, matching the new
 #: #191 default vote-ensemble member's `model_version`.
-_MODEL_VERSION = "gpt-5-2025-08-07"
+_MODEL_VERSION = "gpt-6.2-sol"
 
 #: An arbitrary, fixed prompt text: `OpenAiChatTransport` only ever relays
 #: `LlmRequest.prompt` verbatim, so its own tests never need a real
@@ -156,13 +156,13 @@ def test_complete_happy_path_returns_the_exact_embedded_completion_text() -> Non
     assert result.text == "the exact completion text"
 
 
-# --- Request body: canonical, deterministic, integer temperature -----------------
+# --- Request body: canonical, deterministic, no sampling parameters --------------
 
 
-def test_request_body_is_canonical_json_with_integer_temperature() -> None:
-    """The request body is exactly the sorted-key, compact-separator canonical
-    JSON of `{max_tokens, messages, model, temperature}`, with `temperature`
-    an *integer* `0` -- never a float `0.0`.
+def test_request_body_is_canonical_json_without_a_temperature() -> None:
+    """The body is exactly the sorted-key, compact JSON of the cap, the message
+    and the model. Current models refuse a request that sets a temperature, so
+    none is sent (issue #648).
     """
     http_transport = _StubHttpTransport(_envelope_body())
     transport = OpenAiChatTransport(
@@ -173,10 +173,9 @@ def test_request_body_is_canonical_json_with_integer_temperature() -> None:
 
     expected_body = json.dumps(
         {
-            "max_tokens": _MAX_TOKENS,
+            "max_completion_tokens": _MAX_TOKENS,
             "messages": [{"content": _PROMPT_TEXT, "role": "user"}],
             "model": _MODEL_VERSION,
-            "temperature": 0,
         },
         sort_keys=True,
         separators=(",", ":"),
@@ -184,8 +183,7 @@ def test_request_body_is_canonical_json_with_integer_temperature() -> None:
     assert http_transport.calls[0].method == "POST"
     assert http_transport.calls[0].url == _ENDPOINT_URL
     assert http_transport.calls[0].body == expected_body
-    assert '"temperature":0' in http_transport.calls[0].body
-    assert '"temperature":0.0' not in http_transport.calls[0].body
+    assert "temperature" not in http_transport.calls[0].body
 
 
 def test_two_calls_with_equal_requests_build_byte_identical_bodies() -> None:

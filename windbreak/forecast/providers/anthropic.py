@@ -6,14 +6,15 @@ S8.9), so a :class:`~windbreak.forecast.providers.fixture.FixtureVoteProvider`
 can drive a live Anthropic model through the same path a fake, recording, or
 replay transport uses. Its request body is a deterministic, canonical
 (sorted-key, no-space-separator) JSON object naming exactly ``max_tokens``,
-``messages`` (a single ``user`` turn carrying the prompt verbatim), ``model``,
-and an *integer* ``temperature`` of ``0`` -- shared with the OpenAI adapter
-through :mod:`windbreak.forecast.providers._llm_http`.
+``messages`` (a single ``user`` turn carrying the prompt verbatim) and
+``model`` -- shared with the OpenAI adapter through
+:mod:`windbreak.forecast.providers._llm_http`.
 
 The response is fetched, HTTP-status-screened, and JSON-parsed by that shared
 plumbing (float-free, fail-closed on any non-finite constant); this module adds
-only the Anthropic-specific extraction of ``content[0]["text"]`` (the first
-``type == "text"`` content block). Any other envelope shape is rejected as
+only the Anthropic-specific extraction of the first ``type == "text"`` content
+block, which current models send after a ``thinking`` block. Any other envelope
+shape is rejected as
 :data:`~windbreak.forecast.sanitize.RESPONSE_FAILURE_MALFORMED_VOTE_JSON`,
 carrying only a fingerprint of the untrusted text, never the raw bytes.
 
@@ -29,11 +30,11 @@ from typing import TYPE_CHECKING
 
 from windbreak.forecast.cassettes import Completion
 from windbreak.forecast.providers._llm_http import (
+    DEFAULT_MAX_TOKENS,
     build_chat_request_body,
     extract_usage,
     fetch_envelope,
     reject_malformed,
-    require_first_element,
     require_object,
     require_text,
 )
@@ -45,8 +46,8 @@ if TYPE_CHECKING:
 #: The Anthropic Messages endpoint every request is POSTed to by default.
 ANTHROPIC_MESSAGES_ENDPOINT = "https://api.anthropic.com/v1/messages"
 
-#: The default response token cap requested from the model.
-_MAX_TOKENS = 1024
+#: Anthropic's name for the response token cap.
+_MAX_TOKENS_KEY = "max_tokens"
 
 #: Response content-block keys, and the sole block ``type`` this adapter reads.
 _CONTENT_KEY = "content"
@@ -60,7 +61,10 @@ _OUTPUT_TOKENS_KEY = "output_tokens"
 
 
 def _extract_completion_text(payload: dict[str, object], fingerprint: str) -> str:
-    """Extract ``content[0]["text"]`` from an Anthropic Messages envelope.
+    """Extract the first text block's text from an Anthropic Messages envelope.
+
+    A model that thinks sends a ``thinking`` block ahead of its answer, so the
+    answer is the first *text* block rather than the first block.
 
     Args:
         payload: The parsed response object.
@@ -70,16 +74,18 @@ def _extract_completion_text(payload: dict[str, object], fingerprint: str) -> st
         The first text content block's text, verbatim.
 
     Raises:
-        ProviderMalformedResponseError: If ``content`` is missing/empty/not an
-            array, its first element is not an object, that object's ``type`` is
-            not ``"text"``, or its ``text`` is missing or not a string.
+        ProviderMalformedResponseError: If ``content`` is missing or not an
+            array, an element is not an object, no element is a text block, or
+            the first text block's ``text`` is missing or not a string.
     """
-    block = require_object(
-        require_first_element(payload, _CONTENT_KEY, fingerprint), fingerprint
-    )
-    if block.get(_TYPE_KEY) != _TEXT_TYPE:
+    content = payload.get(_CONTENT_KEY)
+    if not isinstance(content, list):
         reject_malformed(fingerprint)
-    return require_text(block.get(_TEXT_KEY), fingerprint)
+    for element in content:
+        block = require_object(element, fingerprint)
+        if block.get(_TYPE_KEY) == _TEXT_TYPE:
+            return require_text(block.get(_TEXT_KEY), fingerprint)
+    reject_malformed(fingerprint)
 
 
 class AnthropicMessagesTransport:
@@ -90,7 +96,7 @@ class AnthropicMessagesTransport:
         http_transport: HttpTransport,
         *,
         endpoint_url: str = ANTHROPIC_MESSAGES_ENDPOINT,
-        max_tokens: int = _MAX_TOKENS,
+        max_tokens: int = DEFAULT_MAX_TOKENS,
     ) -> None:
         """Bind the HTTP transport, endpoint, and response token cap.
 
@@ -111,7 +117,7 @@ class AnthropicMessagesTransport:
             request: The completion request whose prompt/model drive the call.
 
         Returns:
-            The extracted ``content[0]["text"]`` completion text, verbatim,
+            The reply's first text block, verbatim,
             paired with the envelope's reported ``usage`` token counts -- or
             ``None`` usage when the envelope reported none readably, which
             costs the fail-closed unmetered figure rather than nothing
@@ -123,7 +129,9 @@ class AnthropicMessagesTransport:
                 body, a non-finite JSON constant, or an unexpected envelope
                 shape; the error carries the failure code and fingerprint only.
         """
-        body = build_chat_request_body(request, max_tokens=self._max_tokens)
+        body = build_chat_request_body(
+            request, max_tokens=self._max_tokens, max_tokens_key=_MAX_TOKENS_KEY
+        )
         envelope = fetch_envelope(
             self._http, endpoint_url=self._endpoint_url, body=body
         )

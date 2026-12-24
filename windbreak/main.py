@@ -90,6 +90,7 @@ if TYPE_CHECKING:
     from windbreak.connector.live import MarketDataSource
     from windbreak.dashboard.app import DashboardStatus
     from windbreak.evaluation.ingest import IngestedResolution, ResolutionFold
+    from windbreak.forecast.providers.base import ForecastProvider
     from windbreak.forecast.providers.track_record import ProviderTrackRecord
     from windbreak.ledger import Event, LedgerStore
     from windbreak.net.live_http import LiveHttpTransport
@@ -142,15 +143,15 @@ _CEILING_SOURCE_LEDGER = "set-research-budget"
 
 #: ``source=`` token logged when this ledger's research rows cannot be folded at
 #: all. The loop does not refuse to start over it -- see
-#: :func:`windbreak.scheduler.loop._research_ledger_state` -- it opens a zero
-#: ceiling and halts every market on the budget, so this is what the startup log
+#: :func:`windbreak.scheduler.research_budget._research_ledger_state` -- it opens
+#: a zero ceiling and halts every market on the budget, so this is what the startup log
 #: must report if it is to match what the loop will actually do.
 _CEILING_SOURCE_UNREADABLE = "unreadable-ledger"
 
 #: The ceiling reported (and enforced) when this ledger's research rows cannot
 #: be folded. Mirrors
-#: :data:`windbreak.scheduler.loop._UNREADABLE_LEDGER_CEILING_MICROS`, which is
-#: private to that module; a test pins the two equal.
+#: ``windbreak.scheduler.research_budget._UNREADABLE_LEDGER_CEILING_MICROS``,
+#: which is private to that module; a test pins the two equal.
 _UNREADABLE_LEDGER_CEILING_MICROS = 0
 
 #: Mode reported where there is no evidence of any mode -- the dashboard's
@@ -649,6 +650,44 @@ def _add_set_research_budget_arguments(
     )
 
 
+def _add_forecast_arguments(forecast_parser: argparse.ArgumentParser) -> None:
+    """Register the ``forecast`` subcommand's options (issue #648).
+
+    The three paths and names are required because there is no safe guess: the
+    ticker decides what is asked, and the ledger decides whose daily spending
+    ceiling it counts against.
+
+    Args:
+        forecast_parser: The ``forecast`` subparser to populate.
+    """
+    forecast_parser.add_argument(
+        "--ticker",
+        required=True,
+        help="The Kalshi market to look at, for example KXFED-27MAR.",
+    )
+    forecast_parser.add_argument(
+        "--ledger-path",
+        type=Path,
+        required=True,
+        help="Path to the SQLite ledger the forecast and its cost are stored in.",
+    )
+    forecast_parser.add_argument(
+        "--report-dir",
+        type=Path,
+        required=True,
+        help="Directory holding notebook.md, which the note is added to.",
+    )
+    forecast_parser.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help="Path to a SPEC §16 YAML config (default: built-in defaults).",
+    )
+    # The process label stamped on this command's ``ConfigLoaded`` row: it is
+    # the pipeline's work, done once.
+    forecast_parser.set_defaults(process="pipeline")
+
+
 def _add_evaluate_providers_arguments(
     evaluate_parser: argparse.ArgumentParser,
 ) -> None:
@@ -852,6 +891,9 @@ def build_parser() -> argparse.ArgumentParser:
         ``set-research-budget`` subcommand exposing
         ``--ledger-path``, ``--per-day-micros`` and ``--note`` (change the
         per-UTC-day research spend ceiling on a running loop, issues #442/#483);
+        a ``forecast`` subcommand exposing ``--ticker``, ``--ledger-path``,
+        ``--report-dir`` and ``--config`` (ask one AI model about one live
+        market and write a one-line note, issue #648);
         ``kill`` and ``rearm`` subcommands exposing
         ``--state-dir``; an ``ack`` subcommand exposing ``--approval-id`` and
         ``--state-dir``; and a developer-only ``alert-test`` subcommand hidden
@@ -921,6 +963,12 @@ def build_parser() -> argparse.ArgumentParser:
         subparsers.add_parser(
             "evaluate-providers",
             help="Score each provider's resolved forecasts into the gate's artifact.",
+        )
+    )
+    _add_forecast_arguments(
+        subparsers.add_parser(
+            "forecast",
+            help="Ask one AI model about one live market. Costs money if a key is set.",
         )
     )
     _add_kill_arguments(
@@ -2314,6 +2362,127 @@ def _run_set_research_budget(args: argparse.Namespace) -> int:
     return 0
 
 
+def _notebook_market_data(config: WindbreakConfig) -> MarketDataSource:
+    """Build the public market reads ``windbreak forecast`` compares against.
+
+    Always the real exchange, whatever ``exchange.environment`` says. That
+    setting decides where orders would go, and this command has none to send;
+    Kalshi's test site trades at pretend prices, and a note comparing an AI with
+    a pretend price would be worthless. The reads are public and hold no
+    credential, exactly as in :func:`_resolve_paper_market_data`.
+
+    Args:
+        config: The loaded configuration.
+
+    Returns:
+        The live, read-only market data.
+    """
+    from windbreak.connector.live import build_kalshi_market_data
+    from windbreak.connector.snapshot import LoggingEventLedgerWriter
+    from windbreak.net.allowlist import allowlist_from_config
+
+    real = dataclasses.replace(
+        config, exchange=dataclasses.replace(config.exchange, environment="production")
+    )
+    return build_kalshi_market_data(
+        environment=real.exchange.environment,
+        allowlist=allowlist_from_config(real),
+        ledger_writer=LoggingEventLedgerWriter(),
+    )
+
+
+def _notebook_provider(config: WindbreakConfig) -> ForecastProvider | None:
+    """Pick the one AI model ``windbreak forecast`` asks.
+
+    The first ``forecast.vote_ensemble`` member whose key is exported, so either
+    vendor's key is enough. It always answers live: the recorded cassette is a
+    test fixture, and replaying it into a note would pass a recording off as a
+    forecast.
+
+    Args:
+        config: The loaded configuration.
+
+    Returns:
+        The model, priced and retried as configured, or ``None`` when no member
+        has a key.
+
+    Raises:
+        ValueError: If a member names a provider that can't be reached live.
+    """
+    from windbreak.scheduler.provider_wiring import (
+        LiveProviderHttp,
+        build_live_llm_transport,
+        build_provider_factory,
+    )
+
+    for member in config.forecast.vote_ensemble:
+        try:
+            http = _live_llm_http(member.provider, config)
+        except MissingProviderKeyError:
+            continue
+        only = dataclasses.replace(
+            config,
+            forecast=dataclasses.replace(config.forecast, vote_ensemble=(member,)),
+        )
+        transport = build_live_llm_transport(
+            only, LiveProviderHttp(llm={member.provider: http}, search=None, fetch=None)
+        )
+        return build_provider_factory(only, live=True)(transport, member)
+    return None
+
+
+def _run_forecast(args: argparse.Namespace) -> int:
+    """Look at one live market, ask one AI model, and write a one-line note.
+
+    Everything that could waste a paid answer is checked before the AI is asked:
+    the configuration, the notebook file and the market itself. A run that ends
+    in "No forecast" is still a success, because saying so is the job.
+
+    Args:
+        args: Parsed ``forecast`` arguments.
+
+    Returns:
+        The process exit code: 0 once a note is written, 1 when there is no
+        market to write one about or the command is misconfigured (with the
+        reason logged as a ``FATAL`` critical).
+    """
+    from datetime import UTC, datetime
+
+    from windbreak.reports.notebook import append_note, open_notebook, render_note
+    from windbreak.scheduler.notebook import (
+        MarketUnreadableError,
+        NotebookDeps,
+        forecast_market,
+    )
+    from windbreak.scheduler.research_budget import build_research_budget
+
+    config = _load_and_ledger_config(args)
+    if config is None:
+        return 1
+    store = SqliteLedgerStore(args.ledger_path)
+    try:
+        notebook = open_notebook(args.report_dir)
+        entry = forecast_market(
+            NotebookDeps(
+                market_data=_notebook_market_data(config),
+                store=store,
+                budget=build_research_budget(store, config),
+                provider=_notebook_provider(config),
+                clock=lambda: datetime.now(UTC),
+            ),
+            args.ticker,
+        )
+        note = render_note(entry)
+        append_note(notebook, note, on=datetime.now(UTC).date())
+    except (MarketUnreadableError, OSError, ValueError) as exc:
+        _LOGGER.critical("FATAL: %s", exc)
+        return 1
+    finally:
+        store.close()
+    print(note)
+    return 0
+
+
 def research_capped_config(
     config: WindbreakConfig, *, per_day_micros: int | None
 ) -> WindbreakConfig:
@@ -2381,8 +2550,8 @@ def _effective_research_ceiling(
 
     Both folds run, not just the cap one: a malformed ``ResearchSpendRecorded``
     row leaves the ceiling readable but makes
-    :func:`windbreak.scheduler.loop._build_research_budget` open a zero one, and
-    reporting the configured ceiling in that case would be the same lie in the
+    :func:`windbreak.scheduler.research_budget.build_research_budget` open a zero
+    one, and reporting the configured ceiling in that case would be the same lie in the
     same direction.
 
     Without ``--ledger-path`` there is no ledger to fold and no loop that could
@@ -2671,6 +2840,15 @@ _LIVE_LLM_PROVIDERS: dict[str, tuple[str, str, Callable[[str], dict[str, str]]]]
 }
 
 
+class MissingProviderKeyError(ValueError):
+    """Raised when a live provider's key variable is not exported.
+
+    A type of its own because it is the one provider fault that isn't a mistake:
+    ``windbreak forecast`` writes "AI unavailable" for it, while every other
+    ``ValueError`` on this path still refuses to start.
+    """
+
+
 def _read_provider_key(env_var: str) -> str:
     """Read one provider API key from the environment, or refuse to start.
 
@@ -2682,8 +2860,8 @@ def _read_provider_key(env_var: str) -> str:
         The key value, which is never logged, echoed, or placed on an exception.
 
     Raises:
-        ValueError: If the variable is unset. The message names the variable
-            only; a key that was never exported cannot be leaked, and a
+        MissingProviderKeyError: If the variable is unset. The message names the
+            variable only; a key that was never exported cannot be leaked, and a
             neighbouring provider's exported key must not be either.
     """
     import os
@@ -2694,7 +2872,7 @@ def _read_provider_key(env_var: str) -> str:
             f"live forecast providers are selected but environment variable "
             f"{env_var} is unset; export it or select the 'cassette' transport"
         )
-        raise ValueError(msg)
+        raise MissingProviderKeyError(msg)
     return key
 
 
@@ -2757,6 +2935,42 @@ def _live_http_for(
     )
 
 
+def _live_llm_http(provider: str, config: WindbreakConfig) -> LiveHttpTransport:
+    """Build one AI provider's credentialed transport.
+
+    Args:
+        provider: The provider a vote-ensemble member names.
+        config: The configuration naming its key variable and the dial timeout.
+
+    Returns:
+        The transport, holding that provider's key and reaching only its host.
+
+    Raises:
+        MissingProviderKeyError: If the provider's key variable is unset.
+        ValueError: If the provider has no live transport, or its host is not
+            on this deployment's outbound allowlist.
+    """
+    routing = _LIVE_LLM_PROVIDERS.get(provider)
+    if routing is None:
+        from windbreak.scheduler.provider_wiring import routable_live_providers
+
+        msg = (
+            f"forecast.vote_ensemble names provider {provider!r}, which has "
+            f"no live transport; live-routable providers are "
+            f"{sorted(routable_live_providers())}. "
+            f"Remove it from the ensemble or select the 'cassette' transport"
+        )
+        raise ValueError(msg)
+    endpoint_url, key_env_field, build_headers = routing
+    settings = config.forecast.provider_transport
+    return _live_http_for(
+        endpoint_url,
+        build_headers(_read_provider_key(getattr(settings, key_env_field))),
+        config,
+        timeout_seconds=settings.request_timeout_seconds,
+    )
+
+
 def _resolve_provider_http(config: WindbreakConfig) -> LiveProviderHttp | None:
     """Build the live forecast-provider HTTP seams, or ``None`` for the cassette.
 
@@ -2798,31 +3012,15 @@ def _resolve_provider_http(config: WindbreakConfig) -> LiveProviderHttp | None:
         LiveProviderHttp,
         is_live_mode,
         live_vote_providers,
-        routable_live_providers,
     )
 
     if not is_live_mode(config):
         return None
-    settings = config.forecast.provider_transport
-    timeout_seconds = settings.request_timeout_seconds
-    llm = {}
-    for provider in live_vote_providers(config):
-        routing = _LIVE_LLM_PROVIDERS.get(provider)
-        if routing is None:
-            routable = sorted(routable_live_providers())
-            msg = (
-                f"forecast.vote_ensemble names provider {provider!r}, which has "
-                f"no live transport; live-routable providers are {routable}. "
-                f"Remove it from the ensemble or select the 'cassette' transport"
-            )
-            raise ValueError(msg)
-        endpoint_url, key_env_field, build_headers = routing
-        llm[provider] = _live_http_for(
-            endpoint_url,
-            build_headers(_read_provider_key(getattr(settings, key_env_field))),
-            config,
-            timeout_seconds=timeout_seconds,
-        )
+    llm = {
+        provider: _live_llm_http(provider, config)
+        for provider in live_vote_providers(config)
+    }
+    timeout_seconds = config.forecast.provider_transport.request_timeout_seconds
     search, fetch = _live_research_http(config, timeout_seconds)
     return LiveProviderHttp(llm=llm, search=search, fetch=fetch)
 
@@ -3776,6 +3974,7 @@ _COMMAND_HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
     "correct-resolution": _run_correct_resolution,
     "evaluate-providers": _run_evaluate_providers,
     "set-research-budget": _run_set_research_budget,
+    "forecast": _run_forecast,
     "kill": _run_kill,
     "ack": _run_ack,
     "rearm": _run_rearm,

@@ -22,7 +22,7 @@ RED state for issue #184.
 Issue #191 repins `_DEFAULT_VOTE_ENSEMBLE` (and the production
 `_default_vote_ensemble()`/`DEFAULT_VOTE_ENSEMBLE` it mirrors) from the
 pre-#191 placeholder triple to the real, pinned three-provider triple
-(`gpt-5-2025-08-07` / `claude-sonnet-4-5-20250929` / `gpt-5-mini-2025-08-07`).
+(`gpt-6.2-sol` / `claude-sonnet-5-6` / `gpt-6.1-terra`).
 Until #191 lands, `ForecastConfig()`'s actual `vote_ensemble` default is
 still the old triple, so the tests below asserting equality with the new
 `_DEFAULT_VOTE_ENSEMBLE` fail with an `AssertionError` naming the mismatched
@@ -49,9 +49,9 @@ if TYPE_CHECKING:
 #: `windbreak.forecast.providers.DEFAULT_VOTE_ENSEMBLE`), which
 #: `ForecastConfig.vote_ensemble` must default to.
 _DEFAULT_VOTE_ENSEMBLE = (
-    EnsembleMemberConfig("openai", "gpt-5-2025-08-07", "2024-09-30"),
-    EnsembleMemberConfig("anthropic", "claude-sonnet-4-5-20250929", "2025-07-31"),
-    EnsembleMemberConfig("openai", "gpt-5-mini-2025-08-07", "2024-05-31"),
+    EnsembleMemberConfig("openai", "gpt-6.2-sol", "2026-06-01"),
+    EnsembleMemberConfig("anthropic", "claude-sonnet-5-6", "2026-10-31"),
+    EnsembleMemberConfig("openai", "gpt-6.1-terra", "2026-06-01"),
 )
 
 

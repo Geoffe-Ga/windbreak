@@ -126,6 +126,19 @@ methods beyond `get_fee_model` (`series_KXFED.json` / `series_KXBAD.json`).
 Kalshi-raw-shape sibling used only as semantics evidence, not loaded by
 `FakeExchange`.
 
+## `current/`: the payloads Kalshi serves today (issue #648)
+
+Kalshi stopped sending whole-cent prices and whole-contract counts in March
+2026, so `markets.json`, `events.json` and `orderbook_KXFED-24DEC.json` above
+show a shape the live API no longer uses. `current/` holds the same public reads
+in today's shape: decimal strings, `orderbook_fp`, `price_ranges` in place of
+`tick_size`, and the category on the event.
+
+These are **written from Kalshi's published API reference**, not captured from
+the live API, because this environment can't reach it. The market and its numbers
+are made up. The first live run is what confirms them: a field the reference
+didn't list halts the read by name.
+
 ## `faults/`: schema-drift fixtures (issue #20)
 
 Two hand-authored variants of the recorded `orderbook_KXFED-24DEC.json`

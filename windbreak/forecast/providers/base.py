@@ -156,9 +156,9 @@ class EnsembleMember:
 #: mirror of ``ForecastConfig.vote_ensemble``'s default provenance so wiring
 #: either into the vote stage yields identical ensemble provenance and ordering.
 DEFAULT_VOTE_ENSEMBLE: Final[tuple[EnsembleMember, ...]] = (
-    EnsembleMember("openai", "gpt-5-2025-08-07", "2024-09-30"),
-    EnsembleMember("anthropic", "claude-sonnet-4-5-20250929", "2025-07-31"),
-    EnsembleMember("openai", "gpt-5-mini-2025-08-07", "2024-05-31"),
+    EnsembleMember("openai", "gpt-6.2-sol", "2026-06-01"),
+    EnsembleMember("anthropic", "claude-sonnet-5-6", "2026-10-31"),
+    EnsembleMember("openai", "gpt-6.1-terra", "2026-06-01"),
 )
 
 

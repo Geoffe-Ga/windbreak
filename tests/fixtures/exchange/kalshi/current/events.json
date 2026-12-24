@@ -1,0 +1,23 @@
+{
+  "events": [
+    {
+      "event_ticker": "KXFEDCUT-27",
+      "series_ticker": "KXFEDCUT",
+      "sub_title": "In 2027",
+      "title": "Fed rate cuts",
+      "collateral_return_type": "MECNET",
+      "mutually_exclusive": true,
+      "category": "Economics",
+      "strike_date": null,
+      "strike_period": null,
+      "product_metadata": null,
+      "settlement_sources": [{"name": "Federal Reserve", "url": "https://www.federalreserve.gov"}],
+      "last_updated_ts": "2026-12-20T14:00:00Z",
+      "fee_type_override": null,
+      "fee_multiplier_override": null,
+      "exchange_index": 0
+    }
+  ],
+  "milestones": [],
+  "cursor": ""
+}

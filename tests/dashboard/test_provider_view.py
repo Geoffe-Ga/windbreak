@@ -695,7 +695,7 @@ def _seed_provider_vote_costs(
             forecast_id=forecast_id,
             market_ticker="MKT-DEEP",
             provider=provider,
-            model_version="gpt-5-2025-08-07",
+            model_version="gpt-6.2-sol",
             vote_index=0,
             cost_micros=cost_micros,
             outcome="voted",

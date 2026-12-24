@@ -2,7 +2,7 @@
 
 Issue #442's reproduction, as a test, plus everything it takes to believe the
 fix. ``ResearchBudget`` kept its per-UTC-day counter in an instance ``dict``
-that ``_build_research_budget`` rebuilt empty on every process start, and only
+that ``build_research_budget`` rebuilt empty on every process start, and only
 *breaches* were ledgered, so nothing on disk said what the day had spent. With
 ``restart: on-failure`` in ``deploy/docker-compose.yml`` and ``Restart=on-
 failure`` in every ``deploy/systemd/*.service``, the per-day ceiling was a
@@ -844,7 +844,7 @@ def test_an_unreadable_spend_row_opens_a_zero_ceiling_instead_of_refusing_to_com
     """A malformed row fails closed on the *budget*, never on the process.
 
     The blast radius this bounds: ``spend_by_day_from_records`` is called from
-    ``_build_research_budget``, which ``build_paper_deps`` calls, so letting the
+    ``build_research_budget``, which ``build_paper_deps`` calls, so letting the
     refusal escape stopped the loop from *composing at all* -- no heartbeat, no
     equity sample, no positions snapshot, no verification cycle, and no kill
     handling -- under a ``restart: on-failure`` supervisor that retries forever,

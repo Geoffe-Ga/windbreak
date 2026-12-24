@@ -187,9 +187,9 @@ def test_each_ensemble_member_gets_its_own_recorded_vote() -> None:
             LlmRequest(provider=provider, model_version=model, prompt="one prompt")
         )
         for provider, model in (
-            ("openai", "gpt-5-2025-08-07"),
-            ("anthropic", "claude-sonnet-4-5-20250929"),
-            ("openai", "gpt-5-mini-2025-08-07"),
+            ("openai", "gpt-6.2-sol"),
+            ("anthropic", "claude-sonnet-5-6"),
+            ("openai", "gpt-6.1-terra"),
         )
     }
 
@@ -198,12 +198,9 @@ def test_each_ensemble_member_gets_its_own_recorded_vote() -> None:
         key: entry["response"] for key, entry in recorded.items()
     }
     assert len({completion.text for completion in served.values()}) == 3
-    usage = served["openai:gpt-5-2025-08-07"].usage
+    usage = served["openai:gpt-6.2-sol"].usage
     assert usage is not None
-    assert (
-        usage.input_tokens
-        == recorded["openai:gpt-5-2025-08-07"]["usage"]["input_tokens"]
-    )
+    assert usage.input_tokens == recorded["openai:gpt-6.2-sol"]["usage"]["input_tokens"]
 
 
 def test_an_unrecorded_member_is_discarded_rather_than_crashing_the_run() -> None:
@@ -431,14 +428,14 @@ def test_a_vote_entry_with_no_response_text_refuses_to_load(tmp_path: Path) -> N
     corpus = _corpus_copy(tmp_path)
     votes = corpus / CORPUS_VOTES_FILENAME
     recorded = json.loads(votes.read_text(encoding="utf-8"))
-    recorded["openai:gpt-5-2025-08-07"]["response"] = {"probability_ppm": 990000}
+    recorded["openai:gpt-6.2-sol"]["response"] = {"probability_ppm": 990000}
     votes.write_text(json.dumps(recorded, indent=2), encoding="utf-8")
 
     with pytest.raises(ValueError) as caught:
         load_replay_corpus(corpus)
 
     assert str(caught.value) == (
-        "recorded entry 'openai:gpt-5-2025-08-07' has no string 'response' leaf"
+        "recorded entry 'openai:gpt-6.2-sol' has no string 'response' leaf"
     )
 
 
@@ -645,7 +642,7 @@ def test_the_resolved_corpus_backs_both_transports(tmp_path: Path) -> None:
     assert tools.search(RECORDED_QUERY) != ()
     assert (
         votes.complete(
-            LlmRequest(provider="openai", model_version="gpt-5-2025-08-07", prompt="p")
+            LlmRequest(provider="openai", model_version="gpt-6.2-sol", prompt="p")
         ).text
         != ""
     )

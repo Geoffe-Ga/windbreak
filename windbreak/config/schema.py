@@ -446,9 +446,9 @@ def _default_vote_ensemble() -> tuple[EnsembleMemberConfig, ...]:
     default drive the vote stage with identical ensemble provenance and ordering.
     """
     return (
-        EnsembleMemberConfig("openai", "gpt-5-2025-08-07", "2024-09-30"),
-        EnsembleMemberConfig("anthropic", "claude-sonnet-4-5-20250929", "2025-07-31"),
-        EnsembleMemberConfig("openai", "gpt-5-mini-2025-08-07", "2024-05-31"),
+        EnsembleMemberConfig("openai", "gpt-6.2-sol", "2026-06-01"),
+        EnsembleMemberConfig("anthropic", "claude-sonnet-5-6", "2026-10-31"),
+        EnsembleMemberConfig("openai", "gpt-6.1-terra", "2026-06-01"),
     )
 
 
@@ -650,7 +650,7 @@ class ProviderRetryConfig:
     """
 
     max_attempts: int = 3
-    total_deadline_ms: int = 30_000
+    total_deadline_ms: int = 120_000
     backoff_base_ms: int = 1_000
     max_cost_micros: int = 1_000_000
 
@@ -744,9 +744,9 @@ def _default_model_token_prices() -> tuple[ModelTokenPrice, ...]:
         The default per-model token rates.
     """
     return (
-        ModelTokenPrice("gpt-5-2025-08-07", 1_250_000, 10_000_000),
-        ModelTokenPrice("gpt-5-mini-2025-08-07", 250_000, 2_000_000),
-        ModelTokenPrice("claude-sonnet-4-5-20250929", 3_000_000, 15_000_000),
+        ModelTokenPrice("gpt-6.2-sol", 2_000_000, 10_000_000),
+        ModelTokenPrice("gpt-6.1-terra", 1_000_000, 5_000_000),
+        ModelTokenPrice("claude-sonnet-5-6", 2_000_000, 10_000_000),
     )
 
 
@@ -774,6 +774,8 @@ class ProviderTransportConfig:
         mode: :data:`PROVIDER_TRANSPORT_CASSETTE` (the default) or
             :data:`PROVIDER_TRANSPORT_LIVE`.
         request_timeout_seconds: The per-request dial timeout, in whole seconds.
+            Two minutes, because a model that thinks before answering can take
+            most of one, and a request abandoned midway is still billed.
         anthropic_api_key_env: The environment variable the Anthropic key is
             read from -- the variable's *name*, never the key.
         openai_api_key_env: The environment variable the OpenAI key is read
@@ -799,7 +801,7 @@ class ProviderTransportConfig:
     """
 
     mode: str = PROVIDER_TRANSPORT_CASSETTE
-    request_timeout_seconds: int = 30
+    request_timeout_seconds: int = 120
     anthropic_api_key_env: str = "ANTHROPIC_API_KEY"
     openai_api_key_env: str = "OPENAI_API_KEY"
     retry: ProviderRetryConfig = field(default_factory=ProviderRetryConfig)

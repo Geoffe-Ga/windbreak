@@ -81,7 +81,7 @@ _UNUSABLE_DIR_ERRNOS = frozenset({errno.EEXIST, errno.ENOTDIR})
 
 
 @contextmanager
-def _one_diagnosis_for(output_dir: Path) -> Iterator[None]:
+def report_directory_guard(output_dir: Path) -> Iterator[None]:
     """Re-raise an unusable-directory failure as one message naming ``output_dir``.
 
     Wraps a *single* syscall rather than the whole write, and both of
@@ -180,7 +180,7 @@ def write_weekly_stub(
             file -- and the operator-facing message is one string naming that
             directory, not two strings naming two different paths (#551).
     """
-    with _one_diagnosis_for(output_dir):
+    with report_directory_guard(output_dir):
         output_dir.mkdir(parents=True, exist_ok=True)
     stamp = today.strftime(_DATE_FORMAT)
     path = output_dir.joinpath(f"weekly-{stamp}.md")
@@ -190,7 +190,7 @@ def write_weekly_stub(
     # reads the *ledger* volume, so an `OSError` out of it is not evidence
     # about the report directory and is never re-diagnosed as one.
     content = _resolve_body(body, stamp)
-    with _one_diagnosis_for(output_dir):
+    with report_directory_guard(output_dir):
         path.write_text(content, encoding="utf-8")
     return path
 

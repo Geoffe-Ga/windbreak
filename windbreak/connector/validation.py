@@ -350,8 +350,10 @@ class SchemaValidator:
 def kalshi_default_schema_registry() -> SchemaRegistry:
     """Build the default schema registry covering Kalshi's five read endpoints.
 
-    Every field set below matches the recorded fixtures byte-for-byte and the
-    fields :mod:`windbreak.connector.kalshi.normalize` consumes. The order book's
+    Each field set below covers two generations of the same endpoint: the fields
+    Kalshi's published API reference documents today, and the whole-cent fields
+    it stopped sending in March 2026, which the older recorded fixtures still
+    carry (issue #648). A field in neither generation halts. The order book's
     cosmetic allowlist admits ``display_label`` but never ``fee``: a money/risk
     field appearing on a book must halt, while a purely presentational label
     only warns.
@@ -372,10 +374,30 @@ def kalshi_default_schema_registry() -> SchemaRegistry:
     )
 
 
+def _leaves(*names: str) -> dict[str, ResponseSchema | None]:
+    """Return a recognized-field map marking every name as a plain leaf.
+
+    Args:
+        *names: The field names to recognize.
+
+    Returns:
+        Each name mapped to None, the "any-shaped leaf" marker.
+    """
+    return dict.fromkeys(names)
+
+
+#: One entry of a market's ``price_ranges``: the step valid between two prices.
+_PRICE_RANGE_SCHEMA: Final = ResponseSchema(
+    key="kalshi.market.price_range",
+    version=1,
+    recognized=_leaves("start", "end", "step"),
+    cosmetic=frozenset(),
+)
+
 #: One raw ``/markets`` list entry (a normalized-binary source record).
 _MARKET_ITEM_SCHEMA: Final = ResponseSchema(
     key="kalshi.market",
-    version=1,
+    version=2,
     recognized={
         "ticker": None,
         "event_ticker": None,
@@ -387,6 +409,55 @@ _MARKET_ITEM_SCHEMA: Final = ResponseSchema(
         "expected_expiration_time": None,
         "tick_size": None,
         "volume_24h": None,
+        **_leaves(
+            "subtitle",
+            "yes_sub_title",
+            "no_sub_title",
+            "created_time",
+            "updated_time",
+            "open_time",
+            "expiration_time",
+            "latest_expiration_time",
+            "settlement_timer_seconds",
+            "status",
+            "yes_bid_dollars",
+            "yes_bid_size_fp",
+            "yes_ask_dollars",
+            "yes_ask_size_fp",
+            "no_bid_dollars",
+            "no_ask_dollars",
+            "last_price_dollars",
+            "volume_fp",
+            "volume_24h_fp",
+            "open_interest_fp",
+            "result",
+            "can_close_early",
+            "notional_value_dollars",
+            "previous_yes_bid_dollars",
+            "previous_yes_ask_dollars",
+            "previous_price_dollars",
+            "settlement_value_dollars",
+            "settlement_ts",
+            "settlement_bounds_type",
+            "settlement_floor_dollars",
+            "expiration_value",
+            "occurrence_datetime",
+            "fee_waiver_expiration_time",
+            "early_close_condition",
+            "strike_type",
+            "floor_strike",
+            "cap_strike",
+            "functional_strike",
+            "custom_strike",
+            "rules_secondary",
+            "mve_collection_ticker",
+            "mve_selected_legs",
+            "primary_participant_key",
+            "price_level_structure",
+            "is_provisional",
+            "exchange_index",
+        ),
+        "price_ranges": _PRICE_RANGE_SCHEMA,
     },
     cosmetic=frozenset(),
 )
@@ -402,11 +473,25 @@ _MARKETS_SCHEMA: Final = ResponseSchema(
 #: One raw ``/events`` list entry (drives mutually-exclusive grouping).
 _EVENT_ITEM_SCHEMA: Final = ResponseSchema(
     key="kalshi.event",
-    version=1,
+    version=2,
     recognized={
         "event_ticker": None,
         "title": None,
         "mutually_exclusive": None,
+        **_leaves(
+            "series_ticker",
+            "sub_title",
+            "collateral_return_type",
+            "category",
+            "strike_date",
+            "strike_period",
+            "product_metadata",
+            "settlement_sources",
+            "last_updated_ts",
+            "fee_type_override",
+            "fee_multiplier_override",
+            "exchange_index",
+        ),
     },
     cosmetic=frozenset(),
 )
@@ -415,7 +500,7 @@ _EVENT_ITEM_SCHEMA: Final = ResponseSchema(
 _EVENTS_SCHEMA: Final = ResponseSchema(
     key="kalshi.events",
     version=1,
-    recognized={"events": _EVENT_ITEM_SCHEMA, "cursor": None},
+    recognized={"events": _EVENT_ITEM_SCHEMA, **_leaves("cursor", "milestones")},
     cosmetic=frozenset(),
 )
 
@@ -428,20 +513,53 @@ _ORDERBOOK_BOOK_SCHEMA: Final = ResponseSchema(
     cosmetic=frozenset(),
 )
 
+#: The same book as Kalshi sends it today: two ladders of decimal strings.
+_ORDERBOOK_FP_SCHEMA: Final = ResponseSchema(
+    key="kalshi.orderbook.book_fp",
+    version=1,
+    recognized=_leaves("yes_dollars", "no_dollars"),
+    cosmetic=frozenset(),
+)
+
 #: The ``/markets/{ticker}/orderbook`` endpoint. A presentational
 #: ``display_label`` at the top level only warns; anything else halts.
 _ORDERBOOK_SCHEMA: Final = ResponseSchema(
     key="kalshi.orderbook",
     version=1,
-    recognized={"orderbook": _ORDERBOOK_BOOK_SCHEMA},
+    recognized={
+        "orderbook": _ORDERBOOK_BOOK_SCHEMA,
+        "orderbook_fp": _ORDERBOOK_FP_SCHEMA,
+    },
     cosmetic=frozenset({"display_label"}),
 )
 
-#: The ``/exchange/status`` endpoint (the two active flags).
+#: One exchange shard's own status, nested in the status reply.
+_EXCHANGE_INDEX_STATUS_SCHEMA: Final = ResponseSchema(
+    key="kalshi.exchange_status.index",
+    version=1,
+    recognized=_leaves(
+        "exchange_index",
+        "description",
+        "exchange_active",
+        "trading_active",
+        "intra_exchange_transfers_active",
+    ),
+    cosmetic=frozenset(),
+)
+
+#: The ``/exchange/status`` endpoint. Only the two active flags are read.
 _EXCHANGE_STATUS_SCHEMA: Final = ResponseSchema(
     key="kalshi.exchange_status",
-    version=1,
-    recognized={"exchange_active": None, "trading_active": None},
+    version=2,
+    recognized={
+        **_leaves(
+            "exchange_active",
+            "trading_active",
+            "intra_exchange_transfers_active",
+            "exchange_estimated_resume_time",
+        ),
+        "exchange_index_statuses": _EXCHANGE_INDEX_STATUS_SCHEMA,
+    },
     cosmetic=frozenset(),
 )
 
