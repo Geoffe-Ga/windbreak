@@ -1120,10 +1120,11 @@ class OrderGateway:
             The number of distinct acked orders rehydrated.
         """
         open_ids = frozenset(order.id for order in open_orders)
-        intents: dict[str, OrderIntent] = {}
-        for rec in wal_records:
-            if rec.kind == "intent" and rec.intent is not None:
-                intents[rec.client_order_id] = rec.intent
+        intents = {
+            rec.client_order_id: rec.intent
+            for rec in wal_records
+            if rec.intent is not None
+        }
         ledger_states = fold_ledger_states(records)
         reconciled = 0
         for rec in wal_records:

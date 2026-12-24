@@ -100,6 +100,7 @@ from __future__ import annotations
 import inspect
 import json
 import threading
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -119,6 +120,7 @@ from tests.order_gateway.test_reconciler import (
     _resting_full_consume_exchange,
 )
 from tests.order_gateway.test_reduce_only import _position, _StubPositionSource
+from windbreak.connector.interface import UnknownMarketError
 from windbreak.ledger.store import SqliteLedgerStore
 from windbreak.numeric.types import ContractCentis, PricePips
 from windbreak.order_gateway.gateway import OrderGateway, PaperSubmitter, SubmitOutcome
@@ -136,8 +138,10 @@ from windbreak.order_gateway.wal import WriteAheadLog
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from windbreak.connector.models import NormalizedMarket, OrderBookSnapshot
     from windbreak.connector.paper import PaperExchange
     from windbreak.ledger.store import LedgerRecord
+    from windbreak.order_gateway.sweeper import SweepPriceSource
 
 #: The `deep_walk` fixture's ask sits at 4600 pips; 4400 stays safely below
 #: it, so a resting order placed here always fills zero and rests in full --
@@ -280,6 +284,7 @@ def _build_sweeper(
     *,
     clock: Callable[[], int],
     policy: SweepPolicy | None = None,
+    prices: SweepPriceSource | None = None,
 ) -> Sweeper:
     """Build a `Sweeper` wired over `gateway`/`exchange`/`store`.
 
@@ -293,6 +298,7 @@ def _build_sweeper(
         clock: The Sweeper's own now-clock (independent of the Gateway's).
         policy: The sweep policy; defaults to `SweepPolicy()` (900s TTL, 2
             ticks).
+        prices: Where prices are read from; `exchange` unless given.
 
     Returns:
         A fully wired `Sweeper`, not yet run.
@@ -300,7 +306,7 @@ def _build_sweeper(
     return Sweeper(
         gateway,
         canceller=exchange,
-        price_source=exchange,
+        price_source=exchange if prices is None else prices,
         reconciliation_source=exchange,
         ledger_reader=store,
         ledger_writer=SqliteGatewayLedgerWriter(store),
@@ -596,6 +602,129 @@ def test_a_waiting_no_order_is_watched_in_no_prices(
     outcome = _build_sweeper(gateway, exchange, store, clock=clock).sweep_once()
 
     assert outcome.frozen_tickers == frozen
+    store.close()
+
+
+class _CountingPrices:
+    """The exchange's prices, counting each read."""
+
+    def __init__(self, exchange: PaperExchange) -> None:
+        """Wrap an exchange.
+
+        Args:
+            exchange: Where the prices come from.
+        """
+        self._exchange = exchange
+        self.reads: list[tuple[str, str]] = []
+
+    def get_market(self, ticker: str) -> NormalizedMarket:
+        """Return the exchange's market, counting the read."""
+        self.reads.append(("market", ticker))
+        return self._exchange.get_market(ticker)
+
+    def get_order_book(self, ticker: str) -> OrderBookSnapshot:
+        """Return the exchange's book, counting the read."""
+        self.reads.append(("book", ticker))
+        return self._exchange.get_order_book(ticker)
+
+
+def test_a_market_is_read_once_a_sweep_however_many_orders_it_has(
+    paper_exchange: PaperExchange, tmp_path: Path
+) -> None:
+    """Three orders on one market cost one market read and one book read (#575)."""
+    store = SqliteLedgerStore(tmp_path / "ledger.db")
+    gateway = _build_gateway_over(
+        paper_exchange, store, WriteAheadLog(tmp_path / "wal")
+    )
+    assert gateway.recover().halted is False
+    for key in ("one", "two", "three"):
+        _place_resting_order(
+            gateway,
+            market_ticker=DEFAULT_MARKET_TICKER,
+            price=_TTL_PRICE,
+            idempotency_key=key,
+        )
+    prices = _CountingPrices(paper_exchange)
+    clock = _MutableClock(DEFAULT_NOW_EPOCH_S)
+    sweeper = _build_sweeper(gateway, paper_exchange, store, clock=clock, prices=prices)
+
+    sweeper.sweep_once()
+
+    once = [("book", DEFAULT_MARKET_TICKER), ("market", DEFAULT_MARKET_TICKER)]
+    assert prices.reads == once
+    sweeper.sweep_once()
+    assert prices.reads == once * 2
+    store.close()
+
+
+class _NoPrices(_CountingPrices):
+    """An exchange that has stopped, so it stands by no price."""
+
+    def get_order_book(self, ticker: str) -> OrderBookSnapshot:
+        """Refuse every book."""
+        raise UnknownMarketError(ticker)
+
+
+class _EmptyBooks(_CountingPrices):
+    """An exchange with nobody on either side of a book."""
+
+    def get_order_book(self, ticker: str) -> OrderBookSnapshot:
+        """Return the book with both sides empty."""
+        return replace(super().get_order_book(ticker), yes_bids=(), yes_asks=())
+
+
+@pytest.mark.parametrize("prices", [_NoPrices, _EmptyBooks])
+@pytest.mark.parametrize(("age", "cancelled"), [(899, 0), (900, 1)])
+def test_without_a_price_an_order_waits_out_its_time(
+    tmp_path: Path, prices: type[_CountingPrices], age: int, cancelled: int
+) -> None:
+    """No price is no sign of a move, and the time limit still applies."""
+    exchange = _gap_move_exchange()
+    store = SqliteLedgerStore(tmp_path / "ledger.db")
+    gateway = _build_gateway_over(exchange, store, WriteAheadLog(tmp_path / "wal"))
+    assert gateway.recover().halted is False
+    _place_resting_order(
+        gateway,
+        market_ticker=_GAP_TICKER,
+        price=_GAP_ORDER1_PRICE,
+        idempotency_key="no-price",
+    )
+    exchange.advance()
+    sweeper = _build_sweeper(
+        gateway,
+        exchange,
+        store,
+        clock=_MutableClock(DEFAULT_NOW_EPOCH_S + age),
+        prices=prices(exchange),
+    )
+
+    outcome = sweeper.sweep_once()
+
+    assert outcome.frozen_tickers == ()
+    assert outcome.cancelled == cancelled
+    store.close()
+
+
+def test_a_frozen_market_leaves_other_markets_orders_alone(tmp_path: Path) -> None:
+    """Only the market that moved has its orders cancelled."""
+    exchange = _gap_move_exchange()
+    store = SqliteLedgerStore(tmp_path / "ledger.db")
+    gateway = _build_gateway_over(exchange, store, WriteAheadLog(tmp_path / "wal"))
+    assert gateway.recover().halted is False
+    for ticker, price in (
+        (_BOUNDARY_TICKER, _BOUNDARY_ORDER_PRICE),
+        (_GAP_TICKER, _GAP_ORDER1_PRICE),
+    ):
+        _place_resting_order(
+            gateway, market_ticker=ticker, price=price, idempotency_key=ticker
+        )
+    exchange.advance()
+    clock = _MutableClock(DEFAULT_NOW_EPOCH_S)
+
+    outcome = _build_sweeper(gateway, exchange, store, clock=clock).sweep_once()
+
+    assert outcome.frozen_tickers == (_GAP_TICKER,)
+    assert [order.ticker for order in gateway.tracked_orders()] == [_BOUNDARY_TICKER]
     store.close()
 
 

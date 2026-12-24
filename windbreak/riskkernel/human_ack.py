@@ -60,6 +60,10 @@ class AckLapsedError(Exception):
     """Raised when a lapsed (ttl-expired) acknowledgement is granted."""
 
 
+class AckAlreadyGrantedError(Exception):
+    """Raised when an acknowledgement that was already granted is granted again."""
+
+
 class UnknownApprovalError(Exception):
     """Raised when an approval id that was never issued is granted."""
 
@@ -208,12 +212,17 @@ class HumanAckQueue:
 
         Raises:
             UnknownApprovalError: If ``approval_id`` was never issued.
-            AckLapsedError: If the acknowledgement is no longer pending, or is
-                at/past its inclusive ``expires_at`` boundary.
+            AckAlreadyGrantedError: If the acknowledgement was already granted.
+            AckLapsedError: If the acknowledgement has lapsed, or is at/past its
+                inclusive ``expires_at`` boundary.
         """
         record = self._records.get(approval_id)
         if record is None:
             raise UnknownApprovalError(f"unknown approval id: {approval_id}")
+        if record.status is _AckStatus.GRANTED:
+            raise AckAlreadyGrantedError(
+                f"acknowledgement was already granted: {approval_id}"
+            )
         if record.status is not _AckStatus.PENDING or now >= record.pending.expires_at:
             raise AckLapsedError(f"acknowledgement has lapsed: {approval_id}")
         record.status = _AckStatus.GRANTED

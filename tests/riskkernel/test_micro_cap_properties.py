@@ -1,21 +1,10 @@
-"""Failing-first tests pinning that the LIVE_MICRO cap must include pending
-kernel reservations, not just settled exposure (issue #57, RED).
+"""The LIVE_MICRO cap counts money already set aside, not just settled exposure.
 
-The chief architect's plan for issue #57 flagged an exact, already-shippable
-gap: ``windbreak.riskkernel.checks._ModePermissionCeiling`` compares
-``context.account.total_exposure + cost`` against ``context.limits.micro_cap``,
-but never adds ``context.account.pending_kernel_reservations`` -- the capital
-the ``ApprovalPipeline`` has *already* reserved against other in-flight
-approvals (stamped onto the effective context by
-``ApprovalPipeline.effective_context`` on every call). Two intents, each
-individually well under the cap, can therefore both be approved through the
-*same* pipeline even though their combined reservation breaches it.
-
-Every symbol imported below already exists (``windbreak.riskkernel.checks``,
-``.context``, ``.reservations``, ``.tokens``, ``.signing``, ``.modes``), so
-this file collects cleanly; both tests are genuinely RED against *today's*
-``_ModePermissionCeiling`` logic via a real assertion failure (the second
-intent is wrongly approved), not an import error.
+The ``ApprovalPipeline`` reserves money for each approval still in flight and
+stamps it onto the context as ``pending_kernel_reservations``. Without that in
+``_ModePermissionCeiling``'s comparison, two intents each well under the cap
+could both be approved although together they breach it (issue #57). These tests
+keep it there.
 
 Both tests isolate ``mode_permission_ceiling`` from the other 23 SPEC S10.3
 checks -- 1 of which (``jurisdiction_product_eligibility``) is still an
@@ -103,10 +92,7 @@ def test_second_of_two_under_cap_intents_is_vetoed_once_jointly_over_the_cap(
     see that reservation via ``effective_context``'s
     ``pending_kernel_reservations`` stamp and be vetoed, since
     5,000,000 (already reserved) + 5,000,000 (new cost) == 10,000,000, which
-    exceeds the 6,000,000 cap. The current ``_ModePermissionCeiling`` omits
-    ``pending_kernel_reservations`` from its comparison, so it wrongly
-    approves the second intent too -- this assertion fails against today's
-    implementation.
+    exceeds the 6,000,000 cap (issue #57).
     """
     _isolate_checks(monkeypatch, "mode_permission_ceiling")
     ledger, pipeline = _build_pipeline()

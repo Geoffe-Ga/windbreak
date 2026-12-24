@@ -58,6 +58,7 @@ from windbreak.order_gateway.client_order_id import client_order_id
 from windbreak.order_gateway.gateway import (
     GatewayHaltedError,
     OrderGateway,
+    PaperSubmitter,
     SubmissionAck,
     SubmitOutcome,
 )
@@ -71,6 +72,7 @@ from windbreak.order_gateway.state_machine import OrderState
 from windbreak.order_gateway.tokens import VerifyResult
 
 if TYPE_CHECKING:
+    from windbreak.connector.paper import PaperExchange
     from windbreak.order_gateway.gateway import (
         GatewayPositionSource,
         GatewayStatusSource,
@@ -478,6 +480,35 @@ def test_partial_inflight_shrinks_closeable_remainder() -> None:
 
     assert retried.outcome is SubmitOutcome.ACKED
     assert retried.verify_result is VerifyResult.OK
+
+
+def test_retiring_one_close_gives_back_only_its_own_size(
+    paper_exchange: PaperExchange,
+) -> None:
+    """Of two closes waiting, one going leaves the other's size still counted."""
+    gateway = _build_gateway(
+        PaperSubmitter(paper_exchange),
+        position_source=_StubPositionSource((_position(500),)),
+    )
+
+    def close(size: int, key: str) -> SubmitOutcome:
+        """Offer a close below the ask, so that it waits."""
+        intent = make_intent(
+            action="sell_to_close",
+            price=PricePips(4400),
+            size=ContractCentis(size),
+            idempotency_key=key,
+        )
+        return gateway.process_intent(intent, issue_matching_token(intent)).outcome
+
+    assert close(300, "first") is SubmitOutcome.ACKED
+    assert close(200, "second") is SubmitOutcome.ACKED
+    (_, second) = gateway.tracked_orders()
+
+    gateway.retire_tracked_order(second)
+
+    assert close(201, "too-big") is SubmitOutcome.REFUSED_REDUCE_ONLY
+    assert close(200, "fits") is SubmitOutcome.ACKED
 
 
 # --- 6. Sequential closes exhaust the position, then refuse -------------------

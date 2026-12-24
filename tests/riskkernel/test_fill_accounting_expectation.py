@@ -817,6 +817,28 @@ def test_a_malformed_resting_order_entry_is_a_gap() -> None:
     assert source.get_expectations().expected_available_cash == MoneyMicros(100_000_000)
 
 
+@pytest.mark.parametrize("order_id", ["", 7, None])
+def test_a_waiting_order_with_no_usable_name_is_a_gap(order_id: object) -> None:
+    """An order nobody can name could never be retired, so it isn't booked."""
+    venue = _MutableVenue(available=MoneyMicros(100_000_000))
+    unnamed = Event(
+        event_type="RestingOrderAccounted",
+        component="scheduler",
+        payload_schema_version=1,
+        payload={
+            "venue_order_id": order_id,
+            "ticker": _TICKER,
+            "resting_quantity_centis": 300,
+        },
+    )
+    feed = _StubFeed(batches=[(unnamed,), (_booked_fill(),)])
+    source = LedgerExpectationSource([], venue, fill_accounting=feed)
+
+    source.get_expectations()
+
+    assert source.get_expectations().expected_available_cash == MoneyMicros(100_000_000)
+
+
 def test_a_non_positive_booked_resting_quantity_is_a_gap() -> None:
     """An order booked as resting nothing is malformed, not a retirement.
 

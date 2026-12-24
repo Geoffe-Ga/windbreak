@@ -21,7 +21,7 @@ keeps every function trivially auditable and well under the complexity ceiling.
       resting venue order with no durable ack as a ``foreign_open_order`` (no
       trace at all) or an ``ambiguous_match`` (a mid-submission crash whose
       completing WAL-ack was never written), never guessing.
-    * :func:`matched_fill_centis` -- the venue-fill quantity attributable to a
+    * :class:`FillTotals` -- the venue-fill quantity attributable to a
       tracked order's ticker/side/limit, used to tell a benign missed fill from
       an unexplained vanish.
 """
@@ -29,6 +29,7 @@ keeps every function trivially auditable and well under the complexity ceiling.
 from __future__ import annotations
 
 import json
+from collections import Counter
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, cast
 
@@ -298,10 +299,11 @@ def build_unaccounted_halt(
     return None
 
 
-def matched_fill_centis(
-    fills: Iterable[Fill], ticker: str, side: str, price_pips: int
-) -> int:
-    """Sum the fill quantity attributable to a tracked order's ticker/side/limit.
+class FillTotals:
+    """How much the venue has filled at each ticker, side and limit price.
+
+    Added up once from one read of the fills, so a cycle asking about many
+    orders goes through the fills once (issues #289 and #290).
 
     A resting fill is always emitted at the order's own limit price, so matching
     on ticker, side, and price attributes exactly the fills that touched this
@@ -314,20 +316,31 @@ def matched_fill_centis(
     already-counted ``filled_centis`` baseline out of this total, deferring to the
     "when in doubt, halt" path whenever the remaining attributable quantity is
     non-positive.
-
-    Args:
-        fills: The venue fills to total.
-        ticker: The tracked order's market ticker.
-        side: The tracked order's book side.
-        price_pips: The tracked order's limit price, in pips.
-
-    Returns:
-        The total matching fill quantity, in contract-centis.
     """
-    return sum(
-        fill.quantity.value
-        for fill in fills
-        if fill.ticker == ticker
-        and fill.side == side
-        and fill.price.value == price_pips
-    )
+
+    __slots__ = ("_centis",)
+
+    def __init__(self, fills: Iterable[Fill]) -> None:
+        """Add up the fills.
+
+        Args:
+            fills: Every fill the venue has reported.
+        """
+        self._centis: Counter[tuple[str, str, int]] = Counter()
+        for fill in fills:
+            self._centis[fill.ticker, fill.side, fill.price.value] += (
+                fill.quantity.value
+            )
+
+    def new_for(self, order: TrackedOrder) -> int:
+        """Return how much of an order filled since the Gateway last counted.
+
+        Args:
+            order: The tracked order.
+
+        Returns:
+            The contract-centis filled at its ticker, side and limit beyond the
+            ones already counted. Zero or less means nothing new.
+        """
+        filled = self._centis[order.ticker, order.side, order.price_pips]
+        return filled - order.filled_centis

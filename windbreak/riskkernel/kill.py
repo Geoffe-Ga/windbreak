@@ -302,6 +302,12 @@ def kill_state_in(events: Iterable[Event]) -> ReplayedKillState:
     Returns:
         The :class:`ReplayedKillState` the history folds to.
     """
+    # Which process wrote an entry isn't checked, on purpose (issue #327). Only
+    # the kernel writes these, and a kill from anywhere else would stop trading
+    # rather than allow it. The switch, the kernel and the expected open orders
+    # all ask this one function about one history. If it should ever look at the
+    # writer, change it here, so that the three still can't disagree.
+    #
     # The fold tracks the *last-in-iteration-order* kill, which equals the
     # highest kill_sequence only under the ledger's single-writer, append-only,
     # strictly-increasing invariant (KillSwitch.kill increments then records).

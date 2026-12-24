@@ -57,6 +57,7 @@ from windbreak.order_gateway.gateway import (
     OrderSubmitter,
     PaperSubmitter,
     SubmissionAck,
+    _UnwiredSubmitter,
     build_parser,
     main,
 )
@@ -516,3 +517,11 @@ def test_order_gateway_module_invocation_smoke_via_subprocess() -> None:
     )
 
     assert result.returncode == 0
+
+
+def test_the_heartbeat_program_can_never_place_an_order() -> None:
+    """The stand-in it is wired to refuses any order it is handed."""
+    intent = make_intent()
+
+    with pytest.raises(NotImplementedError):
+        _UnwiredSubmitter().submit(intent, issue_matching_token(intent))

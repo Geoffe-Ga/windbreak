@@ -21,30 +21,21 @@ if TYPE_CHECKING:
     from windbreak.riskkernel.checks import OrderIntent
 
 
-def client_order_id(intent: OrderIntent) -> str:
-    """Derive the deterministic client-order-id for ``intent``.
+def intent_fields(intent: OrderIntent) -> dict[str, object]:
+    """Return an intent's nine fields, as they are hashed and journalled.
 
-    Returns the lowercase-hex SHA-256 digest (64 characters) of the canonical
-    JSON encoding of all nine :class:`~windbreak.riskkernel.checks.OrderIntent`
-    fields. The scaled-integer money-path fields are serialized via their
-    underlying ``.value`` int (never a float, SPEC S6.1); the identity fields
-    are their plain strings. The function is pure and deterministic -- it reads
-    no clock and draws no randomness -- so two independently constructed but
-    field-equal intents always hash identically, and any single differing field
-    yields a different digest.
-
-    The exact nine-field set is load-bearing: the crash-recovery join in issue
-    #40 re-derives this id from a persisted intent to re-associate it with its
-    ledgered transitions, so adding, dropping, or reordering a field into the
-    hash is a breaking change to that recovery contract, not a refactor.
+    One projection for both, because a restart works out an order's id again
+    from the journal: the nine fields are the recovery contract, so adding,
+    dropping or renaming one breaks it for every order already journalled.
 
     Args:
-        intent: The order intent to derive an id for.
+        intent: The order intent.
 
     Returns:
-        The 64-character, lowercase-hex SHA-256 client-order-id.
+        The fields by name, with every scaled-integer one as its bare ``.value``
+        int, never a float (SPEC S6.1).
     """
-    fields: dict[str, object] = {
+    return {
         "intent_id": intent.intent_id,
         "market_ticker": intent.market_ticker,
         "outcome": intent.outcome,
@@ -55,4 +46,23 @@ def client_order_id(intent: OrderIntent) -> str:
         "implied_probability": intent.implied_probability.value,
         "idempotency_key": intent.idempotency_key,
     }
-    return hashlib.sha256(canonical_json(fields).encode("utf-8")).hexdigest()
+
+
+def client_order_id(intent: OrderIntent) -> str:
+    """Derive the deterministic client-order-id for ``intent``.
+
+    Returns the lowercase-hex SHA-256 digest (64 characters) of the canonical
+    JSON encoding of :func:`intent_fields`. The function is pure and
+    deterministic -- it reads no clock and draws no randomness -- so two
+    independently constructed but field-equal intents always hash identically,
+    and any single differing field yields a different digest.
+
+    Args:
+        intent: The order intent to derive an id for.
+
+    Returns:
+        The 64-character, lowercase-hex SHA-256 client-order-id.
+    """
+    return hashlib.sha256(
+        canonical_json(intent_fields(intent)).encode("utf-8")
+    ).hexdigest()

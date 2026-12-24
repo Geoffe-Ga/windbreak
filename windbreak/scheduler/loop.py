@@ -2883,7 +2883,9 @@ def _build_approval(
 ) -> tuple[KernelApproval, RiskKernel, ReservationLedger]:
     """Wire the real kernel + approval pipeline into a `KernelApproval` seam.
 
-    The kernel tracks PAPER mode (so its ledgered evaluation stamps PAPER) and
+    The kernel starts in PAPER whatever the ceiling, because paper is all this
+    loop trades: under a ``research`` ceiling the mode machine refuses to be
+    built (issue #541). Its ledgered evaluation stamps PAPER, and it
     shares the one ephemeral signing key with the gateway. The same hash-chained
     ``store`` is wired as the kernel's ``gate_plan_store`` (issue #185), so a
     PAPER -> LIVE_MICRO promotion reads its three thresholds from the
