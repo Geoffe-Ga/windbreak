@@ -161,6 +161,13 @@ _RELEASE_REASON = "kill_switch_engaged"
 #: The ``HALT_KILL`` alert body. Also hold-only wording (no action token).
 _HALT_KILL_MESSAGE = "kill switch engaged; trading halted, positions held"
 
+#: Appended when the pocket's own limit engaged the switch (issue #666), which
+#: is the one stop the owner neither asked for nor can see the reason for.
+_POCKET_STOP_NOTICE = (
+    "the pocket has lost as much of the money moved into it as you allow, "
+    "so there are no new bets until you re-arm and restart the bot"
+)
+
 #: Appended to the ``HALT_KILL`` body when a wired directive sink did *not*
 #: take the whole cancel-all (issue #480). The one page an operator is
 #: guaranteed to read is where a fail-safe announces what it could not do:
@@ -214,7 +221,7 @@ def _default_clock() -> int:
     return int(time.time())
 
 
-def _halt_kill_message(delivery: DirectiveDelivery | None) -> str:
+def _halt_kill_message(trigger: KillTrigger, delivery: DirectiveDelivery | None) -> str:
     """Return the ``HALT_KILL`` body, naming a cancel-all that did not land.
 
     A kill whose cancel-all was refused, partially taken, or errored has left
@@ -230,23 +237,25 @@ def _halt_kill_message(delivery: DirectiveDelivery | None) -> str:
     never claims a cancellation happened, so its silence asserts nothing false.
 
     Args:
+        trigger: What engaged the kill.
         delivery: What the wired sink reported, or ``None`` when none is wired.
 
     Returns:
-        The base body, plus the undelivered notice when a wired sink did not
-        take the whole instruction.
+        The base body, plus why the pocket stopped the bot when it did, plus the
+        undelivered notice when a wired sink did not take the whole instruction.
     """
-    if delivery is None or delivery.fully_delivered:
-        return _HALT_KILL_MESSAGE
-    return (
-        _HALT_KILL_MESSAGE
-        + "; "
-        + _CANCEL_ALL_UNDELIVERED_NOTICE.format(
-            outcome=delivery.outcome.value,
-            cancelled=delivery.cancelled,
-            failed=delivery.failed,
+    parts = [_HALT_KILL_MESSAGE]
+    if trigger is KillTrigger.POCKET_STOP:
+        parts.append(_POCKET_STOP_NOTICE)
+    if delivery is not None and not delivery.fully_delivered:
+        parts.append(
+            _CANCEL_ALL_UNDELIVERED_NOTICE.format(
+                outcome=delivery.outcome.value,
+                cancelled=delivery.cancelled,
+                failed=delivery.failed,
+            )
         )
-    )
+    return "; ".join(parts)
 
 
 @dataclass(frozen=True, slots=True)
@@ -305,7 +314,7 @@ def kill_state_in(events: Iterable[Event]) -> ReplayedKillState:
 
 
 class KillTrigger(enum.Enum):
-    """The four named sources that can engage the kill switch (issue #35).
+    """The five named sources that can engage the kill switch (issue #35).
 
     Each names *why* a kill fired; the resulting :class:`KillEngaged` event
     carries the trigger's ``name`` so the audit trail records the source.
@@ -315,6 +324,7 @@ class KillTrigger(enum.Enum):
     KILL_FILE = enum.auto()
     DASHBOARD = enum.auto()
     AUTO_RECONCILIATION = enum.auto()
+    POCKET_STOP = enum.auto()
 
 
 class AlertDispatcherProtocol(Protocol):
@@ -556,7 +566,7 @@ class KillSwitch:
         )
         delivery = self._emit_cancel_all()
         self._release_reservations()
-        message = _halt_kill_message(delivery)
+        message = _halt_kill_message(trigger, delivery)
         report = self._alert_dispatcher.dispatch(AlertType.HALT_KILL, message)
         self._write_kill_file()
         self._ledger_writer.record(

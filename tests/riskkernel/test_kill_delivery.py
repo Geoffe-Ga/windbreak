@@ -192,6 +192,24 @@ def _dispatcher_over(sink: WebhookSink | None) -> AlertDispatcher:
     )
 
 
+@pytest.mark.parametrize("trigger", list(KillTrigger))
+def test_only_the_pocket_stop_explains_itself(trigger: KillTrigger) -> None:
+    """The owner didn't ask for that one, so the alert says why (issue #666)."""
+    writer = InMemoryKernelLedgerWriter()
+    switch = KillSwitch(
+        ModeStateMachine(mode_ceiling=Mode.PAPER, mode=Mode.PAPER),
+        writer,
+        _dispatcher_over(None),
+        clock=lambda: _FIXED_EPOCH_S,
+    )
+
+    switch.kill(trigger)
+
+    message = _alert_payload(writer.events)["message"]
+    explained = "no new bets until you re-arm and restart the bot" in str(message)
+    assert explained is (trigger is KillTrigger.POCKET_STOP)
+
+
 def test_the_ledger_alone_shows_which_sink_accepted_the_kill_page() -> None:
     """A delivered page ledgers the accepting sink and its closed outcome.
 

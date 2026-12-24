@@ -138,6 +138,7 @@ from windbreak.ledger.events import (
     ModeHeartbeat,
     OrderTransitionLedgered,
     PipelineHeartbeatRecorded,
+    PocketRestarted,
     PositionsSnapshotRecorded,
     PromotionBlocked,
     PromotionEvaluated,
@@ -564,6 +565,24 @@ def test_war_chest_accounted_round_trips_through_the_registry() -> None:
     assert rebuilt == event
 
 
+def test_pocket_restarted_round_trips_through_the_registry() -> None:
+    """What was left at a restart reads back as it was written (issue #666)."""
+    event = PocketRestarted(
+        component="scheduler",
+        kill_sequence=1,
+        value_micros=90_000_000,
+        moved_in_micros=200_000_000,
+    )
+
+    assert event.payload == {
+        "kill_sequence": 1,
+        "value_micros": 90_000_000,
+        "moved_in_micros": 200_000_000,
+    }
+    rebuilt = EVENT_TYPES[event.event_type](component=event.component, **event.payload)
+    assert rebuilt == event
+
+
 def test_event_types_registry_maps_type_name_to_class() -> None:
     """EVENT_TYPES lets a persisted event_type string recover its class."""
     assert {
@@ -582,6 +601,7 @@ def test_event_types_registry_maps_type_name_to_class() -> None:
         "CashMovementAccounted": CashMovementAccounted,
         "SettlementAccounted": SettlementAccounted,
         "WarChestAccounted": WarChestAccounted,
+        "PocketRestarted": PocketRestarted,
         "SubmissionRefused": SubmissionRefused,
         "ReduceOnlyRefused": ReduceOnlyRefused,
         "ReduceOnlyViolation": ReduceOnlyViolation,

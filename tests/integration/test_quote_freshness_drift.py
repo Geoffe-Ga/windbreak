@@ -375,11 +375,10 @@ def _run_two_beats(deps: PaperTickDeps, clock: _DriftingClock, drift_s: int) -> 
     """Run beat 1 undrifted, then beat 2 with ``drift_s`` charged to its votes.
 
     Beat 1 is deliberately undrifted and deliberately present. It vetoes on
-    ``daily_loss_limit`` and ``trailing_drawdown_limit`` alike -- a fresh
-    ledger carries no ``EquitySampled`` row, so the day has no equity baseline
-    and the account has no high-water mark -- and it ledgers the sample beat 2
-    measures against. Without it, every beat-2 reason list below would carry
-    both transients too and the sweep would be reading three effects at once.
+    ``daily_loss_limit`` -- a fresh ledger carries no ``EquitySampled`` row, so
+    the day has no equity baseline -- and it ledgers the sample beat 2 measures
+    against. Without it, every beat-2 reason list below would carry that
+    transient too and the sweep would be reading two effects at once.
 
     Args:
         deps: The wired dependencies.

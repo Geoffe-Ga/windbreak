@@ -172,6 +172,24 @@ class SavingsPlan:
             self._moved_in -= delta
 
 
+def money_outside_the_pocket(moved_in_micros: int, settings: SavingsConfig) -> int:
+    """Return the part of the account's money the bot may not bet.
+
+    The pocket is what was moved in, up to its limit, and whatever betting made
+    of it since. Anything moved in past the limit is outside, so holding this
+    much back is what enforces the limit. It doesn't change with a win or a loss.
+
+    Args:
+        moved_in_micros: The money the account opened with and has been paid
+            since, less what was moved out. Interest and winnings don't count.
+        settings: The pocket's limit.
+
+    Returns:
+        The amount to hold back, in micros.
+    """
+    return max(0, moved_in_micros - settings.pretend_pocket_micros)
+
+
 def _checked(settings: SavingsConfig) -> date | None:
     """Return the first payday, refusing settings that make no sense.
 

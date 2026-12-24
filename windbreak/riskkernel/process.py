@@ -74,7 +74,7 @@ if TYPE_CHECKING:
     from windbreak.ledger.store import LedgerStore
     from windbreak.riskkernel.context import EvaluationContext
     from windbreak.riskkernel.demotion import DemotionTrigger
-    from windbreak.riskkernel.kill import KillIntegration
+    from windbreak.riskkernel.kill import KillIntegration, KillTrigger
     from windbreak.riskkernel.promotion import (
         CriterionResult,
         GateEvidence,
@@ -858,6 +858,24 @@ class RiskKernel:
         if integration is None or integration.watcher is None:
             return
         integration.watcher.poll_once(self._clock())
+
+    def engage_kill(self, trigger: KillTrigger) -> None:
+        """Engage the wired kill switch, for a stop the loop itself found.
+
+        The stop lasts through a restart and only the owner's typed phrase lifts
+        it, exactly as for a ``KILL`` file (issue #666). While already killed
+        this does nothing.
+
+        Args:
+            trigger: What stopped the bot.
+
+        Raises:
+            RuntimeError: If no kill switch is wired. A stop that can't be made
+                to stick must not look like one that was.
+        """
+        if self._kill_integration is None:
+            raise RuntimeError(f"no kill switch is wired to engage for {trigger.name}")
+        self._kill_integration.switch.kill(trigger)
 
     def evaluate_intent(
         self, intent: checks.OrderIntent, context: EvaluationContext
