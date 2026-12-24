@@ -1873,6 +1873,28 @@ To change the limit, edit `per_month_micros` in your configuration. Set a limit
 with each AI provider as well: this one only knows what windbreak spent.
 `windbreak forecast` logs `AI spending this month: X of Y micros` after each run.
 
+**When a market is forecast again (issue #658).** The loop beats every few
+seconds, but it asks the AI about a market only when it first picks it, then after
+a day, or sooner if the price moves five points. Every other beat decides again
+from the forecast it has, for up to an hour ([SPEC §8.4](../plans/SPEC_v3.md)).
+Change either under `forecast.refresh`:
+
+| Setting | Default | What it means |
+| --- | --- | --- |
+| `every_hours` | 24 | how long until a market is due again |
+| `price_move_pips` | 500 (five points) | how far its price must move to be due sooner |
+
+The month's money is spread too. Once a day has spent its share, or the month is
+ahead of an even pace, a market that is due waits, and a `ForecastPutOff` row says
+so once a day: `due_because` is `first`, `schedule` or `price_move`, and
+`share_micros` is what today could spend. If markets wait most days, the monthly
+limit buys fewer forecasts than the screen finds markets for: lower
+`screener.max_candidates_per_tick`, raise `every_hours`, or raise the limit.
+
+A restart buys nothing twice. The loop reads back when it last asked about each
+market, and the whole of any forecast that still stands from its
+`ForecastRecorded` row.
+
 Three events name the three ways a run can be halted:
 
 - `BUDGET_MONTH_EXHAUSTED` -- `ResearchBudget.ensure_day_open` halts a run

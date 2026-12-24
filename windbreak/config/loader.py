@@ -138,10 +138,31 @@ def share_ppm(value: object, path: str) -> int:
     return value
 
 
+def positive_int(value: object, path: str) -> int:
+    """Read a whole number that has to be at least one.
+
+    Args:
+        value: The raw YAML value.
+        path: The dotted config path, for error messages.
+
+    Returns:
+        The value, unchanged.
+
+    Raises:
+        ConfigError: If ``value`` is not an integer above zero.
+    """
+    if not isinstance(value, int) or isinstance(value, bool):
+        _type_error("an integer", value, path)
+    if value < 1:
+        raise ConfigError(f"{path}: must be at least 1, got {value}")
+    return value
+
+
 #: Registry mapping a schema field's ``convert`` tag to its converter.
 _CONVERTERS: dict[str, Callable[[object, str], object]] = {
     "confidence_to_ppm": confidence_to_ppm,
     "iso_date": iso_date,
+    "positive_int": positive_int,
     "share_ppm": share_ppm,
 }
 

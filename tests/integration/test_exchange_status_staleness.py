@@ -494,6 +494,7 @@ def test_the_status_veto_fires_only_past_the_ttl_under_a_latent_venue(
     deps.store.verify_chain()
 
 
+@pytest.mark.usefixtures("forecast_every_beat")
 def test_the_stale_status_veto_names_the_intent_this_tick_struck(
     tmp_path: Path,
 ) -> None:

@@ -24,12 +24,13 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass, fields
 from datetime import datetime
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from windbreak.forecast.sanitize import screen_single_line_text
 from windbreak.timekeeping import iso_z, require_aware
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from typing import Literal
 
 #: Lowest legal parts-per-million probability (0.0 probability).
@@ -481,3 +482,38 @@ def forecast_record_to_payload(record: ForecastRecord) -> dict[str, object]:
         field_def.name: _jsonable(getattr(record, field_def.name))
         for field_def in fields(record)
     }
+
+
+def forecast_record_from_payload(payload: Mapping[str, Any]) -> ForecastRecord:
+    """Read back what :func:`forecast_record_to_payload` wrote.
+
+    Args:
+        payload: The projected record.
+
+    Returns:
+        The record, validated again as it is rebuilt.
+    """
+    return ForecastRecord(
+        **{
+            **payload,
+            "model_votes": tuple(ModelVote(**vote) for vote in payload["model_votes"]),
+            "citations": tuple(
+                Citation(
+                    **{
+                        **citation,
+                        "publication_date": _optional_instant(
+                            citation["publication_date"]
+                        ),
+                    }
+                )
+                for citation in payload["citations"]
+            ),
+            "source_quality_notes": tuple(payload["source_quality_notes"]),
+            "created_at": datetime.fromisoformat(payload["created_at"]),
+        }
+    )
+
+
+def _optional_instant(text: str | None) -> datetime | None:
+    """Parse an ISO instant, or pass on that there isn't one."""
+    return None if text is None else datetime.fromisoformat(text)

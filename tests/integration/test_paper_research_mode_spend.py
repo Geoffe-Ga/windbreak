@@ -72,6 +72,8 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any
 
+import pytest
+
 from tests.integration.conftest import FIXED_NOW_EPOCH_S, ledger_path_for
 from tests.research_costs import RECORDED_RESEARCH_COST_MICROS
 from windbreak.ledger.rebuild import forecasts_read_model
@@ -194,6 +196,7 @@ def _ledger_forecast_count(deps: PaperTickDeps) -> int:
     return len(forecasts_read_model(list(deps.store.read_all())))
 
 
+@pytest.mark.usefixtures("forecast_every_beat")
 def test_a_demoted_research_loop_keeps_producing_the_evidence_that_promotes_it(
     books_dir: Path,
     cassette_path: Path,

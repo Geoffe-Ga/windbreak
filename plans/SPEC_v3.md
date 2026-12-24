@@ -386,6 +386,8 @@ Allowed: `search`, `fetch`, citation verification. Forbidden: ledger queries, co
 
 The full research pipeline runs only if `|first look − executable_price| ≥ triage_threshold` (default 5 points), the cheap model says it can't tell, the market is operator-flagged, or a refresh trigger fired (§'s screener policy). A first look that fails is not an answer: no research follows, no number stands in for it, and the failure is recorded.
 
+**When a market is asked about again (v3.1).** The loop beats every few seconds, and a forecast costs real money, so a market is forecast when it is first picked, then again only after `forecast.refresh.every_hours`, or once its price has moved `forecast.refresh.price_move_pips` since the last look. A look that came to nothing counts as a look. In between, the last forecast stands: each beat decides again against that beat's price, until the forecast is too old for the Risk Kernel or the price has moved that far. A forecast from before such a move backs no bet, even when there is no money for a new one. The timetable is read back off the ledger, so a restart neither buys a forecast twice nor loses one that stands. The month's AI money is paced: no forecast starts once a day has spent its share of what the month has left, or while the month is ahead of an even pace, and `ForecastPutOff` says which market is waiting.
+
 Every first look is ledgered as `FirstLookRecorded` before any full research, with its number beside the price, so skipped markets can be checked later against how they turned out. A skipped market is no forecast: it writes no `ForecastCreated` and is never scored or bet on. A replayed run takes no first look, because it costs nothing. Both stages' costs are ledgered; the evaluation system reports research cost per resolved forecast and per profitable trade.
 
 ### 8.5 Prompt-injection defense (T1)
@@ -753,6 +755,7 @@ forecast:
   triage_threshold_ppm: 50000            # full pipeline only if |prior − price| ≥ 5 pts
   shrink_to_market_lambda_ppm: 670000
   budget: {per_forecast_micros: 4660000, per_day_micros: 20000000, per_month_micros: 30000000, max_pages: 20}
+  refresh: {every_hours: 24, price_move_pips: 500}   # forecast again after a day, or a 5-point move
   min_verified_citations: 3
   canary: {enabled: true, cadence_days: 7}
 
