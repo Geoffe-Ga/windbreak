@@ -518,3 +518,10 @@ def test_a_refused_ticker_is_never_echoed_into_the_error_message() -> None:
     assert "MKT-EVIL-9F3" not in message
     assert DATA_BLOCK_BEGIN not in message
     assert hashlib.sha256(ticker.encode("utf-8")).hexdigest() in message
+
+
+@pytest.mark.parametrize("value", [-1, 1_000_001])
+def test_the_ai_number_must_be_a_chance(value: int) -> None:
+    """Issue #656: it is stored beside the blend and held to the same range."""
+    with pytest.raises(ValueError, match="ai_probability_ppm"):
+        _record(ai_probability_ppm=value)

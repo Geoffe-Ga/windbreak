@@ -34,6 +34,7 @@ def _entry(
     *,
     probability_ppm: int = 620_000,
     market_price_pips: int = 5_500,
+    blend_ppm: int = 573_100,
     question: str = "Will the Fed cut rates in March?",
 ) -> NotebookEntry:
     """Build an entry holding a real forecast.
@@ -41,6 +42,7 @@ def _entry(
     Args:
         probability_ppm: The AI's probability.
         market_price_pips: The price it is compared with.
+        blend_ppm: The two blended.
         question: The market's question.
 
     Returns:
@@ -50,7 +52,9 @@ def _entry(
         question=question,
         settles_at=_SETTLES,
         outcome=AiForecast(
-            probability_ppm=probability_ppm, market_price_pips=market_price_pips
+            probability_ppm=probability_ppm,
+            market_price_pips=market_price_pips,
+            blend_ppm=blend_ppm,
         ),
     )
 
@@ -74,7 +78,8 @@ def _missing(reason: NoForecastReason) -> NotebookEntry:
 def test_a_forecast_is_set_beside_the_market_price() -> None:
     """The issue's own example, with the year so an old note stays readable."""
     assert render_note(_entry()) == (
-        "Will the Fed cut rates in March? AI 62%, market 55%. Settles March 18, 2027."
+        "Will the Fed cut rates in March? AI 62%, market 55%, blend 57%. "
+        "Settles March 18, 2027."
     )
 
 
@@ -120,7 +125,12 @@ def test_the_ai_number_rounds_to_a_whole_percent_but_never_to_certainty(
 )
 def test_the_market_price_rounds_the_same_way(pips: int, shown: str) -> None:
     """Kalshi prices go down to a tenth of a cent, so the edges are real."""
-    assert f" market {shown}. " in render_note(_entry(market_price_pips=pips))
+    assert f" market {shown}, " in render_note(_entry(market_price_pips=pips))
+
+
+def test_the_blend_rounds_the_same_way() -> None:
+    """A blend is still a chance, so it never reads as certain."""
+    assert " blend over 99%. " in render_note(_entry(blend_ppm=1_000_000))
 
 
 def test_a_question_cannot_add_a_line_of_its_own() -> None:

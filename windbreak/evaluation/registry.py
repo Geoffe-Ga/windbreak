@@ -143,6 +143,8 @@ class FixtureForecast:
         live: Whether this forecast is on the LIVE track (vs the PAPER track).
             Defaults to ``False`` so every pre-#58 construction stays valid; the
             live-divergence metrics partition on this flag (#58).
+        ai_probability_ppm: What the AI said by itself, before blending with the
+            price, or ``None`` when no AI answered or the row predates #656.
     """
 
     forecast_id: str
@@ -155,6 +157,7 @@ class FixtureForecast:
     correlation_group_id: str | None = None
     created_sequence: int | None = None
     live: bool = False
+    ai_probability_ppm: ProbabilityPpm | None = None
 
     def __post_init__(self) -> None:
         """Validate the numeric invariants of the forecast row.

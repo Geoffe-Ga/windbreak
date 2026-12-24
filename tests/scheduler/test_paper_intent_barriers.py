@@ -319,7 +319,7 @@ ALL_ENTRY_CONDITIONS_PASSING = [
 #: test compares the *whole* rendered sequence rather than a leading slice --
 #: a slice would silently drop a thirteenth condition appended later.
 SIZING_REASON = (
-    "sizing: raw_centis=1762105 g_ppm=1000000 "
+    "sizing: raw_centis=568800 g_ppm=1000000 "
     "binding_cap=participation final_centis=25000"
 )
 
@@ -983,7 +983,12 @@ def test_one_intent_is_emitted_on_the_shipped_research_charge(
     assert outcome.intent_count == 1
     assert outcome.candidate_tickers == (TICKER,)
     assert forecast["abstention_reason"] is None
-    assert forecast["probability_ppm"] == NEAR_CERTAIN_PROBABILITY_PPM
+    assert forecast["ai_probability_ppm"] == NEAR_CERTAIN_PROBABILITY_PPM
+    assert (
+        forecast["probability_ppm"]
+        == (NEAR_CERTAIN_PROBABILITY_PPM * 330_000 + BEST_CASE_ASK_PIPS * 100 * 670_000)
+        // 1_000_000
+    )
     assert forecast["eligible_for_live"] is True
     assert forecast["research_cost_micros"] == FULL_PIPELINE_RESEARCH_COST_MICROS
     entered = [event for event, _ in rows]

@@ -106,6 +106,7 @@ def test_forecast_created_populates_event_type_and_payload() -> None:
         abstention_reason="no_verified_citations",
         research_cost_micros=3_000_000,
         market_price_baseline_pips=4600,
+        ai_probability_ppm=560_000,
     )
 
     assert event.event_type == "ForecastCreated"
@@ -117,12 +118,13 @@ def test_forecast_created_populates_event_type_and_payload() -> None:
         "abstention_reason": "no_verified_citations",
         "research_cost_micros": 3_000_000,
         "market_price_baseline_pips": 4600,
+        "ai_probability_ppm": 560_000,
     }
-    assert event.payload_schema_version == 2
+    assert event.payload_schema_version == 3
 
 
-def test_forecast_created_schema_version_two_sibling_stays_one() -> None:
-    """`ForecastCreated` alone is stamped `payload_schema_version == 2`; a
+def test_forecast_created_schema_version_three_sibling_stays_one() -> None:
+    """`ForecastCreated` alone is stamped `payload_schema_version == 3`; a
     sibling PAPER-loop event (`EquitySampled`) stays on the module-wide `1`
     (issue #188): `_derive_typed_event` gains an optional `schema_version`
     override that only `ForecastCreated` supplies, so every other concrete
@@ -144,7 +146,7 @@ def test_forecast_created_schema_version_two_sibling_stays_one() -> None:
         component="scheduler", equity_micros=0, floor_micros=0, epoch_s=1
     )
 
-    assert forecast_event.payload_schema_version == 2
+    assert forecast_event.payload_schema_version == 3
     assert sibling_event.payload_schema_version == 1
 
 
@@ -286,10 +288,11 @@ def test_event_types_registry_round_trips_forecast_created() -> None:
         abstention_reason=None,
         research_cost_micros=2_500_000,
         market_price_baseline_pips=4700,
+        ai_probability_ppm=580_000,
     )
     envelope = json.loads(original.envelope_json)
 
-    assert envelope["schema_version"] == 2
+    assert envelope["schema_version"] == 3
 
     rebuilt_cls = EVENT_TYPES[original.event_type]
     rebuilt = rebuilt_cls(component=envelope["component"], **envelope["data"])

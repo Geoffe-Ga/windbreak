@@ -2471,6 +2471,7 @@ def _run_forecast(args: argparse.Namespace) -> int:
             provider=_notebook_provider(config),
             clock=lambda: datetime.now(UTC),
             answer_may_cost_micros=config.forecast.provider_transport.retry.max_cost_micros,
+            price_weight_ppm=config.forecast.shrink_to_market_lambda_ppm,
         )
         if args.ticker is None:
             _note_picked_markets(deps, config, notebook)

@@ -239,7 +239,8 @@ def test_the_whole_path_ends_in_a_note(
     assert _run(tmp_path) == 0
 
     note = (
-        "Will the Fed cut rates in March? AI 62%, market 55%. Settles March 18, 2027."
+        "Will the Fed cut rates in March? AI 62%, market 55%, blend 57%. "
+        "Settles March 18, 2027."
     )
     assert capsys.readouterr().out == f"{note}\n"
     assert _notebook(tmp_path).endswith(f": {note}\n")
@@ -247,7 +248,8 @@ def test_the_whole_path_ends_in_a_note(
     assert (request["url"], request["body"]["model"]) == (url, model)
     assert key in json.dumps(request["headers"])
     [created] = _rows(tmp_path, "ForecastCreated")
-    assert created["probability_ppm"] == 620_000
+    assert created["ai_probability_ppm"] == 620_000
+    assert created["probability_ppm"] == 573_100
     assert created["market_price_baseline_pips"] == 5_500
     # 500 tokens in at $2 a million and 2,000 out at $10 a million.
     assert created["research_cost_micros"] == 21_000

@@ -265,9 +265,11 @@ def test_abstaining_member_excluded_from_median_fingerprint_and_citations(
     assert abstain_fingerprint not in {
         vote.response_fingerprint for vote in record.model_votes
     }
-    assert record.probability_ppm == 525_000
-    assert record.ci_low_ppm == 200_000
-    assert record.ci_high_ppm == 900_000
+    # Two votes, 20% and 90%, each blended two thirds of the way to the 45% price.
+    assert record.ai_probability_ppm == 550_000
+    assert record.probability_ppm == 483_000
+    assert record.ci_low_ppm == 367_500
+    assert record.ci_high_ppm == 598_500
     assert abstain_citation.url not in {citation.url for citation in record.citations}
 
 

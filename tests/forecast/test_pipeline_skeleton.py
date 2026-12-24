@@ -47,10 +47,12 @@ from windbreak.forecast.cassettes import (
     ReplayCassette,
 )
 from windbreak.forecast.pipeline import (
+    DEFAULT_PRICE_WEIGHT_PPM,
     FORECAST_OUTPUT_DISCARDED_EVENT,
     InMemoryForecastLedger,
     aggregate_median,
     apply_calibration_map,
+    blend_estimate,
     build_forecast_record,
     collect_model_votes,
     run_pipeline,
@@ -271,7 +273,9 @@ def test_build_forecast_record_incoherent_and_eligible_raises_value_error(
             baseline=baseline,
             created_at=created_at,
             question_hash="sha256:question-hash",
-            probability_ppm=aggregate.probability_ppm,
+            estimate=blend_estimate(
+                aggregate.probability_ppm, aggregate, baseline, DEFAULT_PRICE_WEIGHT_PPM
+            ),
             aggregate=aggregate,
             votes=votes,
             citations=(),
@@ -284,27 +288,66 @@ def test_build_forecast_record_incoherent_and_eligible_raises_value_error(
 
 # --- Stage-function arithmetic (stages 11-12) -------------------------------------
 #
-# In a full `run_pipeline` run the vote median is *derived from* the baseline, so
-# `shrink_toward_baseline` always receives an estimate equal to its baseline and
-# the terminal `_clamp_between` is a structural no-op -- no end-to-end fixture can
-# distinguish the shrink/clamp math. These direct unit tests exercise the public
-# stage functions with distinguishing inputs so the calibration/shrinkage
-# arithmetic and its ppm-domain clamp are behaviorally pinned (mutation robustness
-# for Gate 3), without changing the deferred real math (#25).
+# These call the public stage functions with inputs that tell the arithmetic and
+# its ppm-domain clamp apart.
 
 
 def test_shrink_toward_baseline_blends_estimate_toward_baseline() -> None:
     """Shrinkage moves an estimate a fixed integer fraction toward the baseline."""
-    # lambda = 250_000 ppm: (200_000*750_000 + 1_000_000*250_000) // 1_000_000.
+    # Two thirds price: (200_000*330_000 + 1_000_000*670_000) // 1_000_000.
     shrunk = shrink_toward_baseline(200_000, 1_000_000)
 
-    assert shrunk == 400_000
+    assert shrunk == 736_000
     assert 200_000 < shrunk < 1_000_000
 
 
 def test_shrink_toward_baseline_is_identity_when_estimate_equals_baseline() -> None:
     """Shrinking an estimate toward an equal baseline leaves it unchanged."""
     assert shrink_toward_baseline(600_000, 600_000) == 600_000
+
+
+@pytest.mark.parametrize(
+    ("weight_ppm", "blend_ppm"),
+    [(0, 200_000), (250_000, 400_000), (1_000_000, 1_000_000)],
+)
+def test_the_weight_on_the_price_is_a_setting(weight_ppm: int, blend_ppm: int) -> None:
+    """All AI, a quarter price, and all price."""
+    assert shrink_toward_baseline(200_000, 1_000_000, weight_ppm) == blend_ppm
+
+
+@pytest.mark.parametrize("weight_ppm", [-1, 1_000_001])
+def test_a_weight_outside_none_and_all_is_refused(weight_ppm: int) -> None:
+    """It would bet against the price or against the AI."""
+    with pytest.raises(ValueError, match="price_weight_ppm"):
+        shrink_toward_baseline(200_000, 1_000_000, weight_ppm)
+
+
+def test_the_record_holds_the_ai_the_price_and_the_blend(
+    market: NormalizedMarket,
+    baseline: BaselineQuoteSnapshot,
+    created_at: datetime,
+    research_tools: ResearchTools,
+    make_fake_vote_transport: FakeVoteTransportFactory,
+) -> None:
+    """Every vote says 90%, so holding the blend inside the votes would undo it."""
+    vote = json.dumps(
+        {"probability_ppm": 900_000, "rationale_summary": "clear", "abstain": False}
+    )
+
+    record = run_pipeline(
+        market,
+        baseline,
+        transport=make_fake_vote_transport(responses=(vote,) * 3),
+        created_at=created_at,
+        research_tools=research_tools,
+        price_weight_ppm=500_000,
+    )
+
+    price_ppm = baseline.price_pips * 100
+    assert record.ai_probability_ppm == 900_000
+    assert record.market_price_baseline_pips == baseline.price_pips
+    assert record.probability_ppm == (900_000 + price_ppm) // 2
+    assert record.ci_low_ppm == record.probability_ppm == record.ci_high_ppm
 
 
 def test_apply_calibration_map_is_identity_within_domain() -> None:

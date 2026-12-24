@@ -3563,6 +3563,7 @@ def _forecast_stage(
             created_at=created_at,
             research_tools=deps.research_tools,
             search_price_micros=deps.search_price_micros,
+            price_weight_ppm=deps.config.forecast.shrink_to_market_lambda_ppm,
             ledger=vote_ledger,
             budget=deps.budget,
             ensemble=deps.config.forecast.vote_ensemble,
@@ -3590,6 +3591,7 @@ def _forecast_stage(
             abstention_reason=forecast.abstention_reason,
             research_cost_micros=forecast.research_cost_micros,
             market_price_baseline_pips=forecast.market_price_baseline_pips,
+            ai_probability_ppm=forecast.ai_probability_ppm,
         )
     )
     _ledger_provider_votes(deps, forecast.forecast_id, vote_ledger)

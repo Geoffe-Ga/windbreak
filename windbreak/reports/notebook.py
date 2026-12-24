@@ -82,10 +82,12 @@ class AiForecast:
     Attributes:
         probability_ppm: The model's own chance of "yes", in ppm.
         market_price_pips: What a "yes" cost at that moment, in pips.
+        blend_ppm: The two blended, in ppm.
     """
 
     probability_ppm: int
     market_price_pips: int
+    blend_ppm: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,7 +154,8 @@ def render_note(entry: NotebookEntry) -> str:
     settles = entry.settles_at
     return (
         f"{question} AI {_percent(outcome.probability_ppm, _PPM_PER_PERCENT)}, "
-        f"market {_percent(outcome.market_price_pips, _PIPS_PER_PERCENT)}. "
+        f"market {_percent(outcome.market_price_pips, _PIPS_PER_PERCENT)}, "
+        f"blend {_percent(outcome.blend_ppm, _PPM_PER_PERCENT)}. "
         f"Settles {settles:%B} {settles.day}, {settles.year}."
     )
 
