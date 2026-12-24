@@ -112,6 +112,7 @@ def test_provider_gate_config_defaults_match_evaluation_thresholds() -> None:
     section = ProviderGateConfig()
     defaults = WindbreakConfig()
 
+    assert section.enabled is False
     assert section.min_resolved == 150
     assert section.min_brier_skill_ppm == 10000
     assert section.min_resolved == defaults.evaluation.min_resolved_for_calibration

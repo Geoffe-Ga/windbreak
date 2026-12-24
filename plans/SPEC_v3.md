@@ -499,6 +499,8 @@ any mode → PAUSED | HALT | KILLED
 
 Parked: settlement-fee bound, daily loss limit, velocity limits, forecast freshness, price bands, participation cap, human acknowledgement, clock skew, pipeline heartbeat. Price bands, participation and forecast age still shape which bets the selector proposes (§9). They're no longer checked a second time here.
 
+Also parked: holding each AI provider's forecasts back until it has a track record of its own (`forecast.provider_gate.enabled`).
+
 ```text
 instrument whitelist            jurisdiction/product eligibility
 mode permission + ceiling       floor invariant (§10.4)
@@ -688,6 +690,7 @@ exchange:
   product_allowlist: [predictions]
   product_blocklist: [perps, margin]
   require_jurisdiction_eligible: true
+  trading_permission: {categories: [], stated_by: "", stated_at: ""}  # what the owner says they may trade
 
 capital:
   floor_micros: 1000000000               # $1,000. Raise freely; lowering: 48h cool-off
@@ -864,7 +867,7 @@ The RUNBOOK covers: start/stop/pause/kill/re-arm; restore from backup; rotate ke
 
 1. Exact current exchange fee fields, maker/taker treatment, and fee-rounding behavior — pull from the live fee schedule at M1; never hardcode from blog posts. Golden tests against exchange-documented examples.
 2. Demo-environment fidelity (order semantics, fees, fractional support) — decides whether PAPER runs against demo or PaperExchange-over-production-read-only data.
-3. How jurisdiction/product eligibility is actually exposed by the exchange API, and the fallback when it isn't.
+3. How jurisdiction/product eligibility is actually exposed by the exchange API, and the fallback when it isn't. **Answered (issue #667):** Kalshi doesn't expose it. The owner states the categories they may trade, and everything else is refused.
 4. Actual exchange idle-cash interest terms → `idle_cash_apr_ppm`.
 5. Correlation-bucket taxonomy governance: seed list vs. LLM-derived tags, and the human-override workflow.
 6. Whether Risk Kernel and Order Gateway may share a host but never a process (recommended: same host acceptable for v1; document the upgrade path to separate hosts).
