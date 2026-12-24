@@ -75,6 +75,8 @@ from windbreak.config.schema import (
 )
 from windbreak.forecast.budget import (
     FIRST_LOOK_ATTEMPT_COST_MICROS,
+    FULL_PIPELINE_RESEARCH_COST_MICROS,
+    RESEARCH_ATTEMPT_COST_MICROS,
     STAGE0_PRIOR_COST_MICROS,
     ModelRateTable,
     ModelTokenRate,
@@ -93,12 +95,16 @@ from windbreak.forecast.providers import (
     FixtureVoteProvider,
     LiveFetchConfig,
     LiveFetchTransport,
-    LiveSearchConfig,
-    LiveSearchTransport,
     OpenAiChatTransport,
     RetryingProvider,
     RetryPolicy,
 )
+from windbreak.forecast.providers.research import (
+    AnthropicResearchModel,
+    OpenAiResearchModel,
+)
+from windbreak.forecast.providers.retry import RetrySchedule
+from windbreak.forecast.research import AiResearcher
 from windbreak.forecast.sandbox import ReadableSites, build_research_tools
 from windbreak.forecast.triage import FirstLook, TriageModel
 from windbreak.net.live_http import RoutingLlmTransport, monotonic_ms, sleep_ms
@@ -129,9 +135,6 @@ FirstLookFactory = Callable[["LlmTransport"], FirstLook]
 #: keys of ``windbreak.net.allowlist._FORECAST_PROVIDER_HOSTS``.
 ANTHROPIC_PROVIDER = "anthropic"
 OPENAI_PROVIDER = "openai"
-
-#: How many candidate URLs a live search requests per subquestion.
-_SEARCH_MAX_RESULTS = 10
 
 #: Sites research never reads: the exchange itself, whose pages show the price.
 #: The votes aren't told the price (SPEC S8.2), so research mustn't find it out.
@@ -164,6 +167,15 @@ _LLM_ADAPTER_BUILDERS: Mapping[str, Callable[[HttpTransport], LlmTransport]] = {
 }
 
 
+#: Builds the web-searching model for each supported provider.
+_RESEARCH_MODEL_BUILDERS: Mapping[
+    str, type[AnthropicResearchModel | OpenAiResearchModel]
+] = {
+    ANTHROPIC_PROVIDER: AnthropicResearchModel,
+    OPENAI_PROVIDER: OpenAiResearchModel,
+}
+
+
 @dataclass(frozen=True, slots=True)
 class LiveProviderHttp:
     """The live HTTP seams a live forecast stage dials through.
@@ -179,19 +191,16 @@ class LiveProviderHttp:
             mapping has no live route and fails closed at vote time rather than
             borrowing another provider's transport -- and therefore another
             provider's credential.
-        search: The HTTP transport live web search is issued over, or ``None``
-            when live research is not configured. ``None`` is not a degraded
-            live mode: research falls back to the offline transport that finds
-            nothing, so the pipeline abstains on zero verified citations before
-            any vote (SPEC S8.8). Live *providers* and live *research* are
-            independently configured, and a deployment that has pinned an LLM
-            but not a search endpoint must not be forced to invent one.
-        fetch: The HTTP transport live page fetches are issued over, or ``None``
-            alongside ``search``.
+        research: The HTTP transport the research model is asked over (issue
+            #651), holding its provider's key like the ones in ``llm`` but
+            waiting longer for an answer. ``None`` for a bundle that does no
+            research, whose forecasts then abstain before any vote (SPEC S8.8).
+        fetch: The HTTP transport pages are read over, holding no key, or
+            ``None`` alongside ``research``.
     """
 
     llm: Mapping[str, HttpTransport]
-    search: HttpTransport | None
+    research: HttpTransport | None
     fetch: HttpTransport | None
 
 
@@ -229,8 +238,7 @@ def offline_research_tools(cache_dir: Path) -> ResearchTools:
 
     Its transports find nothing, so the pipeline abstains on zero verified
     citations before any fetch or vote (SPEC S8.8) -- the offline PAPER
-    contract, without a live network. Shared by the cassette path and by a live
-    deployment that has not configured a research endpoint.
+    contract, without a live network.
 
     The cache bound is the shipped default rather than the operator's
     ``forecast.research.cache_max_bytes``, and that is inert by construction:
@@ -537,12 +545,14 @@ def readable_sites(config: WindbreakConfig) -> ReadableSites:
 
 
 def build_live_research_tools(
-    config: WindbreakConfig, provider_http: LiveProviderHttp, cache_dir: Path
+    config: WindbreakConfig, fetch: HttpTransport, cache_dir: Path
 ) -> ResearchTools:
-    """Build sandboxed research tools over the live search/fetch transports.
+    """Build the sandboxed tools a live run reads pages through.
 
     What may be read is :func:`readable_sites`: any public site, unless the
-    operator listed the only ones.
+    operator listed the only ones. Searching isn't one of these tools' jobs: the
+    research model does it at its vendor (issue #651), so their search finds
+    nothing.
 
     This is the *only* path that can grow the fetch cache, so it is the path
     that carries the operator's ``forecast.research.cache_max_bytes`` into it
@@ -550,13 +560,12 @@ def build_live_research_tools(
     ``test_the_configured_cap_reaches_the_live_cache`` exists to catch.
 
     Args:
-        config: The active configuration supplying endpoint, hosts, and budgets.
-        provider_http: The live HTTP seams search and fetch are issued over.
+        config: The active configuration supplying the hosts and budgets.
+        fetch: The transport pages are read over.
         cache_dir: The root the fetch cache is jailed to.
 
     Returns:
-        A capability-closed :class:`~windbreak.forecast.sandbox.ResearchTools`;
-        the offline no-network bundle when live research is unconfigured.
+        A capability-closed :class:`~windbreak.forecast.sandbox.ResearchTools`.
 
     Raises:
         ValueError: If ``forecast.research.cache_max_bytes`` is not a positive
@@ -564,28 +573,66 @@ def build_live_research_tools(
             :class:`~windbreak.forecast.sandbox.ResearchCache`.
     """
     research = config.forecast.research
-    if provider_http.search is None or provider_http.fetch is None:
-        return offline_research_tools(cache_dir)
     sites = readable_sites(config)
     return build_research_tools(
         allowed_hosts=sites.listed,
         refused_domains=sites.refused_domains,
         cache_dir=cache_dir,
-        search_transport=LiveSearchTransport(
-            provider_http.search,
-            LiveSearchConfig(
-                endpoint_url=research.search_endpoint_url,
-                max_results=_SEARCH_MAX_RESULTS,
-            ),
-        ),
+        search_transport=OfflineResearchTransport(),
         fetch_transport=LiveFetchTransport(
-            provider_http.fetch,
+            fetch,
             LiveFetchConfig(
                 max_body_bytes=research.fetch_max_bytes,
                 allowed_content_types=research.allowed_content_types,
             ),
         ),
         max_bytes=research.cache_max_bytes,
+    )
+
+
+def build_researcher(config: WindbreakConfig, http: HttpTransport) -> AiResearcher:
+    """Build the AI model that does a live run's web research (issue #651).
+
+    Retried as the votes are, within its own limit rather than theirs.
+
+    Args:
+        config: The active configuration naming the model, what it costs, and
+            the retry policy.
+        http: The transport holding that model's provider key.
+
+    Returns:
+        The researcher.
+
+    Raises:
+        ValueError: If ``forecast.research.model`` names a provider whose models
+            can't search the web here.
+    """
+    named = config.forecast.research.model
+    build_model = _RESEARCH_MODEL_BUILDERS.get(named.provider)
+    if build_model is None:
+        msg = (
+            f"forecast.research.model names provider {named.provider!r}, which has "
+            f"no web search here; use one of {sorted(_RESEARCH_MODEL_BUILDERS)}"
+        )
+        raise ValueError(msg)
+    policy = replace(
+        retry_policy_from_config(config),
+        max_cost_micros=FULL_PIPELINE_RESEARCH_COST_MICROS,
+    )
+    return AiResearcher(
+        build_model(
+            http,
+            model_version=named.model,
+            refused_domains=_REFUSED_RESEARCH_DOMAINS,
+        ),
+        schedule=RetrySchedule(
+            policy=policy,
+            price_micros=RESEARCH_ATTEMPT_COST_MICROS,
+            monotonic_ms=monotonic_ms,
+            sleep_ms=sleep_ms,
+        ),
+        rate_table=rate_table_from_config(config),
+        search_price_micros=config.forecast.research.search_price_micros,
     )
 
 

@@ -92,11 +92,13 @@ if TYPE_CHECKING:
     from windbreak.dashboard.app import DashboardStatus
     from windbreak.evaluation.ingest import MarketClaim, ResolutionFold
     from windbreak.forecast.providers.base import ForecastProvider
-    from windbreak.forecast.providers.http_cassettes import HttpTransport
     from windbreak.forecast.providers.track_record import ProviderTrackRecord
+    from windbreak.forecast.research import Researcher
+    from windbreak.forecast.sandbox import ResearchTools
     from windbreak.ledger import Event, LedgerStore
     from windbreak.net.allowlist import OutboundAllowlist
     from windbreak.net.live_http import LiveHttpTransport
+    from windbreak.net.public_web import PublicWebTransport
     from windbreak.riskkernel.kill import KillIntegration
     from windbreak.riskkernel.process import KernelLedgerWriter, RiskKernel
     from windbreak.riskkernel.verification import ReadOnlyVerifier
@@ -2532,8 +2534,13 @@ def _run_read_results(args: argparse.Namespace) -> int:
     return 0
 
 
-def _notebook_provider(config: WindbreakConfig) -> ForecastProvider | None:
-    """Pick the one AI model ``windbreak forecast`` asks.
+def _notebook_ai(
+    config: WindbreakConfig,
+) -> tuple[ForecastProvider, Researcher] | None:
+    """Pick the one AI model ``windbreak forecast`` uses, for both its jobs.
+
+    The same model searches the web and then answers, so
+    ``forecast.research.model`` isn't read here: one key does everything.
 
     The first ``forecast.vote_ensemble`` member whose key is exported, so either
     vendor's key is enough. It always answers live: the recorded cassette is a
@@ -2544,8 +2551,8 @@ def _notebook_provider(config: WindbreakConfig) -> ForecastProvider | None:
         config: The loaded configuration.
 
     Returns:
-        The model, priced and retried as configured, or ``None`` when no member
-        has a key.
+        The model as the one that answers and as the one that searches, both
+        priced and retried as configured, or ``None`` when no member has a key.
 
     Raises:
         ValueError: If a member names a provider that can't be reached live.
@@ -2554,13 +2561,20 @@ def _notebook_provider(config: WindbreakConfig) -> ForecastProvider | None:
         LiveProviderHttp,
         build_live_llm_transport,
         build_provider_factory,
+        build_researcher,
     )
 
     for member in config.forecast.vote_ensemble:
         try:
             http = _live_llm_http(member.provider, config)
+            research_http = _live_llm_http(
+                member.provider,
+                config,
+                timeout_seconds=config.forecast.research.model_timeout_seconds,
+            )
         except MissingProviderKeyError:
             continue
+        model = ModelRef(member.provider, member.model_version)
         only = dataclasses.replace(
             config,
             forecast=dataclasses.replace(
@@ -2568,14 +2582,38 @@ def _notebook_provider(config: WindbreakConfig) -> ForecastProvider | None:
                 vote_ensemble=(member,),
                 # Asking about a named market is a request for a full answer, so
                 # no first look is taken and only this one key is needed.
-                triage_model=ModelRef(member.provider, member.model_version),
+                triage_model=model,
+                research=dataclasses.replace(config.forecast.research, model=model),
             ),
         )
         transport = build_live_llm_transport(
-            only, LiveProviderHttp(llm={member.provider: http}, search=None, fetch=None)
+            only,
+            LiveProviderHttp(llm={member.provider: http}, research=None, fetch=None),
         )
-        return build_provider_factory(only, live=True)(transport, member)
+        return (
+            build_provider_factory(only, live=True)(transport, member),
+            build_researcher(only, research_http),
+        )
     return None
+
+
+def _notebook_research_tools(
+    config: WindbreakConfig, ledger_path: Path
+) -> ResearchTools:
+    """Build the tools ``windbreak forecast`` reads web pages through.
+
+    Args:
+        config: The loaded configuration.
+        ledger_path: The ledger, beside which pages are kept as evidence.
+
+    Returns:
+        The sandboxed tools.
+    """
+    from windbreak.scheduler.provider_wiring import build_live_research_tools
+
+    return build_live_research_tools(
+        config, _live_page_http(config), ledger_path.parent.joinpath("research-cache")
+    )
 
 
 def _run_forecast(args: argparse.Namespace) -> int:
@@ -2597,6 +2635,7 @@ def _run_forecast(args: argparse.Namespace) -> int:
     """
     from datetime import UTC, datetime
 
+    from windbreak.forecast.budget import FULL_PIPELINE_RESEARCH_COST_MICROS
     from windbreak.reports.notebook import open_notebook
     from windbreak.scheduler.notebook import MarketUnreadableError, NotebookDeps
     from windbreak.scheduler.research_budget import build_research_budget
@@ -2608,13 +2647,19 @@ def _run_forecast(args: argparse.Namespace) -> int:
     try:
         notebook = open_notebook(args.report_dir)
         _record_results_if_possible(config, store)
+        provider, researcher = _notebook_ai(config) or (None, None)
         deps = NotebookDeps(
             market_data=_notebook_market_data(config),
             store=store,
             budget=build_research_budget(store, config),
-            provider=_notebook_provider(config),
+            provider=provider,
+            researcher=researcher,
+            research_tools=_notebook_research_tools(config, args.ledger_path),
             clock=lambda: datetime.now(UTC),
-            answer_may_cost_micros=config.forecast.provider_transport.retry.max_cost_micros,
+            answer_may_cost_micros=(
+                FULL_PIPELINE_RESEARCH_COST_MICROS
+                + config.forecast.provider_transport.retry.max_cost_micros
+            ),
             price_weight_ppm=config.forecast.shrink_to_market_lambda_ppm,
         )
         if args.ticker is None:
@@ -3212,12 +3257,16 @@ def _live_http_for(
     )
 
 
-def _live_llm_http(provider: str, config: WindbreakConfig) -> LiveHttpTransport:
+def _live_llm_http(
+    provider: str, config: WindbreakConfig, *, timeout_seconds: int | None = None
+) -> LiveHttpTransport:
     """Build one AI provider's credentialed transport.
 
     Args:
         provider: The provider a vote-ensemble member names.
         config: The configuration naming its key variable and the dial timeout.
+        timeout_seconds: How long to wait for an answer, or ``None`` for the
+            configured dial timeout (keyword-only).
 
     Returns:
         The transport, holding that provider's key and reaching only its host.
@@ -3232,9 +3281,10 @@ def _live_llm_http(provider: str, config: WindbreakConfig) -> LiveHttpTransport:
         from windbreak.scheduler.provider_wiring import routable_live_providers
 
         msg = (
-            f"forecast.vote_ensemble or forecast.triage_model names provider "
-            f"{provider!r}, which has no live transport; live-routable providers "
-            f"are {sorted(routable_live_providers())}. Name another model or "
+            f"forecast.vote_ensemble, forecast.triage_model or "
+            f"forecast.research.model names provider {provider!r}, which has no "
+            f"live transport; live-routable providers are "
+            f"{sorted(routable_live_providers())}. Name another model or "
             f"select the 'cassette' transport"
         )
         raise ValueError(msg)
@@ -3244,7 +3294,11 @@ def _live_llm_http(provider: str, config: WindbreakConfig) -> LiveHttpTransport:
         endpoint_url,
         build_headers(_read_provider_key(getattr(settings, key_env_field))),
         config,
-        timeout_seconds=settings.request_timeout_seconds,
+        timeout_seconds=(
+            settings.request_timeout_seconds
+            if timeout_seconds is None
+            else timeout_seconds
+        ),
     )
 
 
@@ -3263,10 +3317,11 @@ def _resolve_provider_http(config: WindbreakConfig) -> LiveProviderHttp | None:
     single-host allowlist -- never one shared transport, which would send the
     first provider's key to the second provider's endpoint.
 
-    Transports are built for exactly the providers ``forecast.vote_ensemble``
-    and ``forecast.triage_model`` name, not for every provider this module knows
-    how to route. That keeps the demand for credentials honest -- a deployment
-    that names only Anthropic models needs no OpenAI key -- and it is what makes
+    Transports are built for exactly the providers ``forecast.vote_ensemble``,
+    ``forecast.triage_model`` and ``forecast.research.model`` name, not for every
+    provider this module knows how to route. That keeps the demand for
+    credentials honest -- a deployment that names only Anthropic models needs no
+    OpenAI key -- and it is what makes
     an unroutable model structurally impossible to build a bundle for: the
     provider that has no routing entry is refused here, by name, rather than
     discovered mid-tick.
@@ -3298,67 +3353,56 @@ def _resolve_provider_http(config: WindbreakConfig) -> LiveProviderHttp | None:
         provider: _live_llm_http(provider, config)
         for provider in live_model_providers(config)
     }
-    timeout_seconds = config.forecast.provider_transport.request_timeout_seconds
-    search, fetch = _live_research_http(config, timeout_seconds)
-    return LiveProviderHttp(llm=llm, search=search, fetch=fetch)
+    return LiveProviderHttp(
+        llm=llm,
+        research=_live_research_http(config),
+        fetch=_live_page_http(config),
+    )
 
 
-def _live_research_http(
-    config: WindbreakConfig, timeout_seconds: int
-) -> tuple[HttpTransport | None, HttpTransport | None]:
-    """Build the live search and fetch transports, or ``(None, None)`` (#344).
-
-    Live *providers* and live *research* are configured independently, so
-    selecting the live LLM transport must not force a deployment to invent a
-    search endpoint it has not pinned. An unconfigured ``search_endpoint_url``
-    (still the repo's operator placeholder) therefore resolves to no live
-    research at all, and the loop falls back to the offline transport that finds
-    nothing -- whereupon the pipeline abstains on zero verified citations before
-    any vote. That is the honest reading of "no research configured", and it
-    fails closed.
-
-    The search endpoint carries the configured search API key; page fetches
-    carry no credential at all, because a research fetch is an anonymous read of
-    a third-party page -- inventing a key leaf for it would put a secret in the
-    hash-chained ledger for nothing. It may read any public site the research
-    rule allows, and only public ones; see :mod:`windbreak.net.public_web`.
+def _live_research_http(config: WindbreakConfig) -> LiveHttpTransport:
+    """Build the transport the research model is asked over (issue #651).
 
     Args:
-        config: The configuration supplying endpoint, hosts, and key variable.
-        timeout_seconds: The whole-second dial timeout.
+        config: The configuration naming the model and its time limit.
 
     Returns:
-        The search transport paired with the fetch transport, or ``(None,
-        None)`` when live research is unconfigured.
+        The transport, holding that model's provider key and reaching only its
+        host.
 
     Raises:
-        ValueError: If a configured search endpoint's host is not on this
-            deployment's outbound allowlist, or its key variable is unset.
+        MissingProviderKeyError: If the provider's key variable is unset.
+        ValueError: If the provider has no live transport.
     """
-    from windbreak.config.schema import UNCONFIGURED_PLACEHOLDER
+    research = config.forecast.research
+    return _live_llm_http(
+        research.model.provider, config, timeout_seconds=research.model_timeout_seconds
+    )
+
+
+def _live_page_http(config: WindbreakConfig) -> PublicWebTransport:
+    """Build the transport web pages are read over (issue #651).
+
+    It holds no credential: a page read is an anonymous read of a third party's
+    page. It may read any public site the research rule allows, and only public
+    ones; see :mod:`windbreak.net.public_web`.
+
+    Args:
+        config: The configuration supplying the site rule and the limits.
+
+    Returns:
+        The transport.
+    """
     from windbreak.net.public_web import PublicWebTransport, public_web_session
     from windbreak.scheduler.provider_wiring import readable_sites
 
     research = config.forecast.research
-    if research.search_endpoint_url == UNCONFIGURED_PLACEHOLDER:
-        return None, None
-    search_key = _read_provider_key(research.search_api_key_env)
-    search = _live_http_for(
-        research.search_endpoint_url,
-        {
-            "authorization": f"Bearer {search_key}",
-            "content-type": "application/json",
-        },
-        config,
-        timeout_seconds=timeout_seconds,
-    )
-    fetch = PublicWebTransport(
+    return PublicWebTransport(
         session=public_web_session(),
         sites=readable_sites(config),
         timeout_seconds=research.fetch_timeout_seconds,
         max_body_bytes=research.fetch_max_bytes,
     )
-    return search, fetch
 
 
 def _build_paper_on_beat(

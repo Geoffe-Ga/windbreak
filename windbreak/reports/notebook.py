@@ -51,6 +51,10 @@ class NoForecastReason(Enum):
     AI_NO_ANSWER = "ai_no_answer"
     #: A model answered that it couldn't give a usable estimate.
     AI_DECLINED = "ai_declined"
+    #: No source was found that could be checked, so the AI wasn't asked.
+    NO_EVIDENCE = "no_evidence"
+    #: The research alone cost more than one forecast may, so no answer was bought.
+    RESEARCH_TOO_COSTLY = "research_too_costly"
     #: The day's AI spending ceiling was already reached.
     SPENDING_LIMIT = "spending_limit"
     #: The month's AI spending limit has no room left for another answer.
@@ -64,6 +68,10 @@ _REASON_WORDS: Final[dict[NoForecastReason, str]] = {
     NoForecastReason.AI_UNAVAILABLE: "AI unavailable",
     NoForecastReason.AI_NO_ANSWER: "the AI gave no usable answer",
     NoForecastReason.AI_DECLINED: "the AI declined to answer",
+    NoForecastReason.NO_EVIDENCE: "no source could be found and checked",
+    NoForecastReason.RESEARCH_TOO_COSTLY: (
+        "its research cost more than one forecast may"
+    ),
     NoForecastReason.SPENDING_LIMIT: "today's AI spending limit is reached",
     NoForecastReason.MONTHLY_SPENDING_LIMIT: (
         "this month's AI spending limit is reached"

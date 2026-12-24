@@ -2037,48 +2037,8 @@ def test_a_selected_corpus_is_reported_as_the_runs_evidence_source(
     assert tools.search("a recorded subquestion") == (_CORPUS_URL,)
 
 
-def test_live_seams_without_a_search_endpoint_report_no_evidence_source(
-    tmp_path: Path,
-) -> None:
-    """A live provider bundle with no research half is starved, and says so.
-
-    `_live_research_http` returns `(None, None)` when
-    `forecast.research.search_endpoint_url` is still the unconfigured
-    placeholder, and `build_live_research_tools` then hands back the offline
-    bundle that finds nothing. Reporting that run as `live-search` would be the
-    guard overclaiming in the one direction that costs an operator something:
-    it would say "you have evidence" to a deployment that has none.
-
-    Args:
-        tmp_path: The pytest scratch directory, standing in for the ledger's
-            parent.
-    """
-    from windbreak.config.schema import WindbreakConfig
-    from windbreak.scheduler.loop import (
-        RESEARCH_EVIDENCE_NONE,
-        _resolve_research_tools,
-    )
-    from windbreak.scheduler.provider_wiring import LiveProviderHttp
-
-    source, tools = _resolve_research_tools(
-        None,
-        tmp_path / "ledger.db",
-        WindbreakConfig(),
-        LiveProviderHttp(llm={}, search=None, fetch=None),
-    )
-
-    assert source == RESEARCH_EVIDENCE_NONE
-    assert tools.search("will this reach the network") == ()
-
-
-def test_live_seams_with_a_search_endpoint_report_the_live_source(
-    tmp_path: Path,
-) -> None:
-    """Both live research halves present is reported as the live source (#485).
-
-    The pair, not either half: `build_live_research_tools` degrades on *either*
-    being absent, so the token must key on the same conjunction or the two
-    disagree on the one run where it matters.
+def test_live_seams_have_an_ai_model_do_the_research(tmp_path: Path) -> None:
+    """A model to ask and pages to read is a live evidence source (#485, #651).
 
     Args:
         tmp_path: The pytest scratch directory, standing in for the ledger's
@@ -2091,34 +2051,63 @@ def test_live_seams_with_a_search_endpoint_report_the_live_source(
     from windbreak.scheduler.loop import (
         RESEARCH_EVIDENCE_LIVE,
         _resolve_research_tools,
+        _resolve_researcher,
     )
     from windbreak.scheduler.provider_wiring import LiveProviderHttp
 
     # A transport that raises on any `send`, so the token below can only come
     # from the seams being *present* -- nothing here is allowed to dial.
     seam = ForbiddenLiveHttpTransport()
+    http = LiveProviderHttp(llm={}, research=seam, fetch=seam)
 
     source, _tools = _resolve_research_tools(
-        None,
-        tmp_path / "ledger.db",
-        WindbreakConfig(),
-        LiveProviderHttp(llm={}, search=seam, fetch=seam),
+        None, tmp_path / "ledger.db", WindbreakConfig(), http
     )
 
     assert source == RESEARCH_EVIDENCE_LIVE
+    assert _resolve_researcher(source, WindbreakConfig(), http) is not None
 
 
+@pytest.mark.parametrize("missing", ["research", "fetch"])
 def test_half_a_live_research_bundle_reports_no_evidence_source(
-    tmp_path: Path,
+    tmp_path: Path, missing: str
 ) -> None:
-    """One live research seam without the other is starved, and reported so.
+    """A model with no pages to check, or pages with no model, is starved.
 
-    `build_live_research_tools` degrades to the offline bundle when *either*
-    half is absent, so the token has to key on the same disjunction or the two
-    disagree: the run would be told it has live research while holding
-    transports that find nothing. This pins the agreement rather than the
-    choice -- the tools returned are asserted to find nothing, so the token and
-    the bundle are checked against each other, not against a literal.
+    The token, the tools and the researcher all have to say so, or the run is
+    told it has live research while holding something that finds nothing.
+
+    Args:
+        tmp_path: The pytest scratch directory, standing in for the ledger's
+            parent.
+        missing: The half that isn't there.
+    """
+    from windbreak.config.schema import WindbreakConfig
+    from windbreak.forecast.providers.http_cassettes import (
+        ForbiddenLiveHttpTransport,
+    )
+    from windbreak.scheduler.loop import (
+        RESEARCH_EVIDENCE_NONE,
+        _resolve_research_tools,
+        _resolve_researcher,
+    )
+    from windbreak.scheduler.provider_wiring import LiveProviderHttp
+
+    seam = ForbiddenLiveHttpTransport()
+    seams = {"research": seam, "fetch": seam, missing: None}
+    http = LiveProviderHttp(llm={}, **seams)
+
+    source, tools = _resolve_research_tools(
+        None, tmp_path / "ledger.db", WindbreakConfig(), http
+    )
+
+    assert source == RESEARCH_EVIDENCE_NONE
+    assert tools.search("will this reach the network") == ()
+    assert _resolve_researcher(source, WindbreakConfig(), http) is None
+
+
+def test_evidence_handed_in_is_not_researched_again(tmp_path: Path) -> None:
+    """Tools a caller supplied are used as they are, live seams or not.
 
     Args:
         tmp_path: The pytest scratch directory, standing in for the ledger's
@@ -2128,21 +2117,22 @@ def test_half_a_live_research_bundle_reports_no_evidence_source(
     from windbreak.forecast.providers.http_cassettes import (
         ForbiddenLiveHttpTransport,
     )
-    from windbreak.scheduler.loop import (
-        RESEARCH_EVIDENCE_NONE,
-        _resolve_research_tools,
+    from windbreak.scheduler.loop import _resolve_research_tools, _resolve_researcher
+    from windbreak.scheduler.provider_wiring import (
+        LiveProviderHttp,
+        offline_research_tools,
     )
-    from windbreak.scheduler.provider_wiring import LiveProviderHttp
+
+    seam = ForbiddenLiveHttpTransport()
+    http = LiveProviderHttp(llm={}, research=seam, fetch=seam)
+    handed_in = offline_research_tools(tmp_path)
 
     source, tools = _resolve_research_tools(
-        None,
-        tmp_path / "ledger.db",
-        WindbreakConfig(),
-        LiveProviderHttp(llm={}, search=ForbiddenLiveHttpTransport(), fetch=None),
+        handed_in, tmp_path / "ledger.db", WindbreakConfig(), http
     )
 
-    assert source == RESEARCH_EVIDENCE_NONE
-    assert tools.search("will this reach the network") == ()
+    assert tools is handed_in
+    assert _resolve_researcher(source, WindbreakConfig(), http) is None
 
 
 def test_only_the_absent_evidence_source_is_warned_about(

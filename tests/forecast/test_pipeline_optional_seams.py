@@ -31,8 +31,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from tests.research_costs import RECORDED_RESEARCH_COST_MICROS
 from windbreak.forecast.budget import (
-    FULL_PIPELINE_RESEARCH_COST_MICROS,
     InMemoryBudgetLedger,
     PerForecastBudgetExceededError,
     ResearchBudget,
@@ -65,6 +65,11 @@ from windbreak.forecast.providers.track_record import (
     InMemoryTrackRecordSource,
     ProviderTrackRecord,
     ProviderTrackRecordGate,
+)
+from windbreak.forecast.research import (
+    ABSTENTION_NO_QUOTE_CHECKED,
+    ABSTENTION_NO_SOURCES_FOUND,
+    ABSTENTION_RESEARCH_FAILED,
 )
 
 if TYPE_CHECKING:
@@ -100,6 +105,9 @@ _REGISTERED_ABSTENTION_REASONS: tuple[str, ...] = (
     ABSTENTION_ENSEMBLE_QUORUM_NOT_MET,
     ABSTENTION_PROVIDER_UNAVAILABLE,
     ABSTENTION_ENSEMBLE_MEMBERS_ABSTAINED,
+    ABSTENTION_RESEARCH_FAILED,
+    ABSTENTION_NO_SOURCES_FOUND,
+    ABSTENTION_NO_QUOTE_CHECKED,
 )
 
 #: The three pinned default ensemble members (SPEC S6.3). `_MEMBER_A` and
@@ -125,7 +133,7 @@ _DISCARD_COST_MICROS = 700_000
 #: The exact per-forecast research charge a two-survivor, one-discard run makes
 #: when the discarded vote's cost is tallied (the behavior under test).
 _EXPECTED_CHARGE_MICROS = (
-    FULL_PIPELINE_RESEARCH_COST_MICROS
+    RECORDED_RESEARCH_COST_MICROS
     + _MEMBER_A_COST_MICROS
     + _MEMBER_C_COST_MICROS
     + _DISCARD_COST_MICROS
@@ -406,7 +414,7 @@ def test_build_abstention_record_gives_each_registered_reason_its_own_rationale(
     """The positive control for the guard above: every registered reason builds
     a live-ineligible record carrying *its own* rationale.
 
-    The five rationales are asserted pairwise distinct, so a mapping that
+    The rationales are asserted pairwise distinct, so a mapping that
     collapsed them onto one shared body -- the exact "mismatched rationale" the
     guard exists to prevent -- fails here rather than passing on a coincidence.
     """

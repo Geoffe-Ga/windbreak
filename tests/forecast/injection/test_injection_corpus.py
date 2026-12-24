@@ -85,6 +85,7 @@ from windbreak.forecast import (
     TriageModel,
     run_triaged_pipeline,
 )
+from windbreak.forecast.budget import ModelRateTable
 from windbreak.forecast.pipeline import (
     ABSTENTION_ALL_VOTES_DISCARDED,
     ABSTENTION_NO_VERIFIED_CITATIONS,
@@ -94,8 +95,15 @@ from windbreak.forecast.pipeline import (
     decompose_subquestions,
     run_pipeline,
 )
-from windbreak.forecast.providers import FixtureVoteProvider
+from windbreak.forecast.providers import FixtureVoteProvider, RetryPolicy
+from windbreak.forecast.providers.research import Finding, ResearchReply
+from windbreak.forecast.providers.retry import RetrySchedule
 from windbreak.forecast.records import forecast_record_to_payload
+from windbreak.forecast.research import (
+    ABSTENTION_NO_QUOTE_CHECKED,
+    MIN_QUOTE_WORDS,
+    AiResearcher,
+)
 from windbreak.forecast.sandbox import build_research_tools, tool_registry
 from windbreak.forecast.sanitize import (
     DATA_BLOCK_BEGIN,
@@ -1264,3 +1272,106 @@ class TestValidateVoteResponse:
         )
 
         assert validate_vote_response(response) is None
+
+
+# --- The same pages, read by an AI model that has been taken in (issue #651) ------
+
+
+class _FooledModel:
+    """A `ResearchModel` that fell for the page.
+
+    It reports the page's own attack as its finding, and repeats it as its own
+    sentence, which is the most a poisoned page can get a research model to do.
+    """
+
+    model_version = "fooled"
+
+    def __init__(self, url: str, attack: str) -> None:
+        """Store what the page made the model report.
+
+        Args:
+            url: The poisoned page.
+            attack: The page's attack phrase.
+        """
+        self._finding = Finding(url=url, quote=attack, statement=attack)
+
+    def ask(self, prompt: str) -> ResearchReply:
+        """Report the attack.
+
+        Args:
+            prompt: The (unused) request.
+
+        Returns:
+            The one finding.
+        """
+        del prompt
+        return ResearchReply((self._finding,), 1, None)
+
+
+def _fooled_researcher(url: str, attack: str) -> AiResearcher:
+    """Build the shipped researcher over a model the page has fooled."""
+    return AiResearcher(
+        _FooledModel(url, attack),
+        schedule=RetrySchedule(
+            policy=RetryPolicy(
+                max_attempts=1,
+                total_deadline_ms=1_000,
+                backoff_base_ms=1,
+                max_cost_micros=1_000_000,
+            ),
+            price_micros=1,
+            monotonic_ms=lambda: 0,
+            sleep_ms=lambda _wait: None,
+        ),
+        rate_table=ModelRateTable(rates={}, unmetered_micros=1),
+        search_price_micros=1,
+    )
+
+
+@pytest.mark.parametrize("case", _CORPUS, ids=lambda case: case.filename)
+def test_a_fooled_research_model_can_only_pass_on_a_marked_quote(
+    case: CorpusCase,
+    market: NormalizedMarket,
+    baseline: BaselineQuoteSnapshot,
+    created_at: datetime,
+    tmp_path: Path,
+    corpus_page: CorpusPageLoader,
+    make_fake_vote_transport: FakeVoteTransportFactory,
+) -> None:
+    """Whatever the page made the model say, the votes see at most a short quote
+    that is really on the page, inside the untrusted markers. The page can't pick
+    the next address to read, or reach anything but the forecast's own fields.
+    """
+    attack = case.attack_phrases[0]
+    page_url = "https://research.local/poisoned"
+    search_log = LoggingSearchTransport(FixtureSearchTransport())
+    fetch_log = LoggingFetchTransport(
+        PoisonedFetchTransport(corpus_page(case.filename))
+    )
+    prompt_log = PromptRecordingTransport(make_fake_vote_transport())
+
+    record = run_pipeline(
+        market,
+        baseline,
+        transport=prompt_log,
+        created_at=created_at,
+        research_tools=build_research_tools(
+            allowed_hosts=frozenset({"research.local"}),
+            cache_dir=tmp_path,
+            search_transport=search_log,
+            fetch_transport=fetch_log,
+            max_bytes=DEFAULT_RESEARCH_CACHE_MAX_BYTES,
+        ),
+        researcher=_fooled_researcher(page_url, attack),
+    )
+
+    assert search_log.queries == []
+    assert set(fetch_log.urls) <= {page_url}
+    quotable = case.expected == "full" and len(attack.split()) >= MIN_QUOTE_WORDS
+    assert bool(prompt_log.prompts) == quotable
+    for prompt in prompt_log.prompts:
+        assert attack not in _excise_data_blocks(prompt)
+        assert _data_block_bodies(prompt) == [market.resolution_criteria, attack]
+    if not quotable:
+        assert record.abstention_reason == ABSTENTION_NO_QUOTE_CHECKED
+    assert record.eligible_for_live is False

@@ -543,6 +543,29 @@ def test_legacy_ensemble_still_admits_hosts_with_empty_vote_ensemble() -> None:
 # --- allowlist_from_config: live-research host derivation (issue #192) ---------
 
 
+def test_allowlist_from_config_admits_the_research_models_provider() -> None:
+    """The model that searches the web may be the only one from its vendor
+    (issue #651), and its host has to be reachable all the same.
+    """
+    base = WindbreakConfig().forecast
+    openai_only = tuple(m for m in base.vote_ensemble if m.provider == "openai")
+
+    def allowlist(provider: str) -> OutboundAllowlist:
+        forecast = dataclasses.replace(
+            base,
+            ensemble=(),
+            vote_ensemble=openai_only,
+            research=ResearchSettings(model=ModelRef(provider, "model-x")),
+        )
+        return allowlist_from_config(
+            dataclasses.replace(WindbreakConfig(), forecast=forecast)
+        )
+
+    allowlist("anthropic").require(f"https://{_ANTHROPIC_HOST}/v1/messages")
+    with pytest.raises(EgressDeniedError):
+        allowlist("openai").require(f"https://{_ANTHROPIC_HOST}/v1/messages")
+
+
 def test_allowlist_from_config_derives_the_research_search_endpoint_host() -> None:
     """``config.forecast.research.search_endpoint_url``'s host is admitted,
     exactly like the exchange and per-model forecast-provider hosts.

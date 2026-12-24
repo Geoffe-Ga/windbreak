@@ -117,6 +117,7 @@ from windbreak.forecast.cassettes import ReplayCassette
 from windbreak.forecast.pipeline import (
     PROVIDER_GATE_HELD_EVENT,
     PROVIDER_VOTE_COSTED_EVENT,
+    RESEARCH_DONE_EVENT,
     InMemoryForecastLedger,
     ledger_safe_ticker,
     run_pipeline,
@@ -147,6 +148,7 @@ from windbreak.ledger.events import (
     ProviderGateHeld,
     ProviderVoteRecorded,
     SelectorDecisionRecorded,
+    research_recorded,
 )
 from windbreak.ledger.store import (
     LedgerStore,
@@ -216,6 +218,7 @@ from windbreak.scheduler.provider_wiring import (
     build_live_llm_transport,
     build_live_research_tools,
     build_provider_factory,
+    build_researcher,
     is_live_mode,
     load_corpus,
     offline_research_tools,
@@ -258,6 +261,7 @@ if TYPE_CHECKING:
     from windbreak.forecast.cassettes import LlmTransport
     from windbreak.forecast.corpus import ReplayCorpus
     from windbreak.forecast.records import ForecastRecord
+    from windbreak.forecast.research import Researcher
     from windbreak.forecast.sandbox import ResearchTools
     from windbreak.forecast.triage import TriageEvent
     from windbreak.ledger.events import Event
@@ -324,7 +328,7 @@ EVIDENCE_STARVED_MESSAGE: Final = (
     "REMEDY: either replay a committed corpus (set forecast.replay_corpus.mode "
     "to 'replay' and forecast.replay_corpus.corpus_dir to that directory), or "
     "configure live research (set forecast.provider_transport.mode to 'live' "
-    "and forecast.research.search_endpoint_url to your search endpoint). "
+    "and export the AI keys it names). "
     "WHAT THIS DOES NOT CLAIM: it reads the research wiring this process "
     "actually composed and nothing else. Its implication runs one way -- no "
     "evidence source means no intent, ever -- and it proves nothing about a "
@@ -2215,6 +2219,8 @@ class PaperTickDeps:
         research_tools: The sandboxed, offline research tools the forecast stage
             gathers citations through.
         search_price_micros: What each search those tools make costs, in micros.
+        researcher: The AI model that does a live run's web research (issue
+            #651), or ``None`` when the run's evidence is recorded or handed in.
         report_dir: Where the weekly report stub is written each tick.
         clock: The injected zero-arg epoch-second clock, for determinism.
         budget: The research spend guard every tick's forecast runs under. This
@@ -2267,6 +2273,7 @@ class PaperTickDeps:
     transport: LlmTransport
     research_tools: ResearchTools
     search_price_micros: int
+    researcher: Researcher | None
     report_dir: Path
     clock: Callable[[], int]
     budget: ResearchBudget
@@ -2428,8 +2435,8 @@ def _resolve_research_tools(
 
     An explicitly supplied bundle always wins, so a test can drive counted or
     doubled transports through either mode. Otherwise the default follows the
-    selected transport (issue #344): live mode gets the live search/fetch
-    transports behind the sandbox's own host allowlist, and cassette mode gets
+    selected transport (issue #344): live mode gets the live page reader behind
+    the sandbox's own site rule, and cassette mode gets
     the offline no-network default, which never actually searches (its
     transports find nothing) so the pipeline abstains on zero verified
     citations before any fetch.
@@ -2454,23 +2461,43 @@ def _resolve_research_tools(
         re-read configuration instead would keep reporting a corpus that the
         wiring no longer passed -- the composition trap, wearing a safety label.
 
-        The live branch's token keys on the same ``search``/``fetch`` pair
-        :func:`~windbreak.scheduler.provider_wiring.build_live_research_tools`
-        keys its own offline fallback on, so a live deployment that pinned an
-        LLM but never named a search endpoint is reported as having no evidence
-        source -- which is exactly what it has.
+        Live seams that do no research are reported as having no evidence source,
+        which is exactly what they have.
     """
     cache_dir = ledger_path.parent.joinpath("research-cache")
     if research_tools is not None:
         return RESEARCH_EVIDENCE_INJECTED, research_tools
     if corpus is not None:
         return RESEARCH_EVIDENCE_CORPUS, build_corpus_research_tools(corpus, cache_dir)
-    if provider_http is not None:
-        tools = build_live_research_tools(config, provider_http, cache_dir)
-        if provider_http.search is None or provider_http.fetch is None:
-            return RESEARCH_EVIDENCE_NONE, tools
-        return RESEARCH_EVIDENCE_LIVE, tools
+    if (
+        provider_http is not None
+        and provider_http.research is not None
+        and provider_http.fetch is not None
+    ):
+        return RESEARCH_EVIDENCE_LIVE, build_live_research_tools(
+            config, provider_http.fetch, cache_dir
+        )
     return RESEARCH_EVIDENCE_NONE, offline_research_tools(cache_dir)
+
+
+def _resolve_researcher(
+    source: str, config: WindbreakConfig, provider_http: LiveProviderHttp | None
+) -> Researcher | None:
+    """Return the AI model that does this run's research, if it does its own.
+
+    Args:
+        source: The token :func:`_resolve_research_tools` returned.
+        config: The active configuration naming the research model.
+        provider_http: The live HTTP seams, or ``None`` in cassette mode.
+
+    Returns:
+        The researcher, or ``None`` when the evidence comes from somewhere else.
+    """
+    if source != RESEARCH_EVIDENCE_LIVE or provider_http is None:
+        return None
+    if provider_http.research is None:
+        return None
+    return build_researcher(config, provider_http.research)
 
 
 def _search_price_micros(source: str, config: WindbreakConfig) -> int:
@@ -3232,6 +3259,7 @@ def build_paper_deps(
         transport=transport,
         research_tools=resolved_research_tools,
         search_price_micros=_search_price_micros(evidence_source, config),
+        researcher=_resolve_researcher(evidence_source, config, provider_http),
         report_dir=report_dir,
         clock=resolved_clock,
         budget=build_research_budget(store, config),
@@ -3447,6 +3475,7 @@ def _forecast_stage(
             created_at=created_at,
             research_tools=deps.research_tools,
             search_price_micros=deps.search_price_micros,
+            researcher=deps.researcher,
             price_weight_ppm=deps.config.forecast.shrink_to_market_lambda_ppm,
             ledger=vote_ledger,
             budget=budget,
@@ -3493,9 +3522,32 @@ def _forecast_stage(
             ai_probability_ppm=forecast.ai_probability_ppm,
         )
     )
+    _ledger_research(deps, forecast, vote_ledger)
     _ledger_provider_votes(deps, forecast.forecast_id, vote_ledger)
     _ledger_provider_gate_holds(deps, forecast, vote_ledger)
     return forecast
+
+
+def _ledger_research(
+    deps: PaperTickDeps, forecast: ForecastRecord, vote_ledger: InMemoryForecastLedger
+) -> None:
+    """Append what the forecast's web research found, and what was thrown out.
+
+    Args:
+        deps: The tick's dependency bundle.
+        forecast: The forecast the research was for, abstentions included.
+        vote_ledger: The buffer the pipeline recorded into. It holds no research
+            when the run's evidence was recorded or handed in.
+    """
+    for event in vote_ledger.events_by_type(RESEARCH_DONE_EVENT):
+        deps.store.append(
+            research_recorded(
+                event.payload,
+                component=_COMPONENT,
+                forecast_id=forecast.forecast_id,
+                market_ticker=forecast.market_ticker,
+            )
+        )
 
 
 def _ledger_provider_gate_holds(

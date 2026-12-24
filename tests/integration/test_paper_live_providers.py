@@ -40,6 +40,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from tests import research_replies
 from tests.integration.conftest import (
     FIXED_NOW_EPOCH_S,
     FIXTURE_SCREENER_CONFIG,
@@ -143,15 +144,19 @@ def _openai_envelope() -> str:
 class _CannedHttpTransport:
     """An `HttpTransport` returning one fixed response to every request."""
 
-    def __init__(self, body: str, *, status_code: int = 200) -> None:
+    def __init__(
+        self, body: str, *, status_code: int = 200, content_type: str = ""
+    ) -> None:
         """Store the fixed response.
 
         Args:
             body: The raw response body text.
             status_code: The HTTP status code to report.
+            content_type: The content type to report.
         """
         self._body = body
         self._status_code = status_code
+        self._content_type = content_type
         self.calls = 0
 
     def send(self, request: HttpRequest) -> HttpResponse:
@@ -165,7 +170,7 @@ class _CannedHttpTransport:
         """
         del request
         self.calls += 1
-        return HttpResponse(self._status_code, self._body)
+        return HttpResponse(self._status_code, self._body, self._content_type)
 
 
 class _FixtureSearchTransport:
@@ -247,13 +252,20 @@ class _NeverCalledHttpTransport:
 
 
 def _live_http(
-    *, anthropic: object | None = None, openai: object | None = None
+    *,
+    anthropic: object | None = None,
+    openai: object | None = None,
+    research: object | None = None,
+    fetch: object | None = None,
 ) -> object:
     """Build the live HTTP seam bundle the composition root wires from.
 
     Args:
         anthropic: The Anthropic HTTP transport, or `None` for a canned one.
         openai: The OpenAI HTTP transport, or `None` for a canned one.
+        research: The transport the research model is asked over, or `None` for
+            one that must not be dialed.
+        fetch: The transport pages are read over, or `None` likewise.
 
     Returns:
         A `LiveProviderHttp` bundle.
@@ -265,8 +277,8 @@ def _live_http(
             _ANTHROPIC: anthropic or _CannedHttpTransport(_anthropic_envelope()),
             _OPENAI: openai or _CannedHttpTransport(_openai_envelope()),
         },
-        search=_NeverCalledHttpTransport(),
-        fetch=_NeverCalledHttpTransport(),
+        research=research or _NeverCalledHttpTransport(),
+        fetch=fetch or _NeverCalledHttpTransport(),
     )
 
 
@@ -885,6 +897,63 @@ def test_a_market_the_first_look_disputes_gets_the_full_forecast(
     assert len(_payloads(pairs, _VOTE_EVENT)) == 3
     [forecast] = _payloads(pairs, _FORECAST_EVENT)
     assert forecast["probability_ppm"] == _LIVE_VOTE_PPM
+
+
+@pytest.mark.parametrize(
+    ("quote", "outcome", "abstained", "votes"),
+    [
+        (research_replies.NEWS_QUOTE, "checked", None, 3),
+        ("nobody on this page said that", "quote_not_found", "no_quote_checked", 0),
+    ],
+)
+def test_a_live_forecast_rests_on_what_the_research_model_can_show(
+    books_dir: Path,
+    cassette_path: Path,
+    report_dir: Path,
+    tmp_path: Path,
+    quote: str,
+    outcome: str,
+    abstained: str | None,
+    votes: int,
+) -> None:
+    """The issue's criteria through a whole tick: a checked quote with its link
+    feeds the votes, and without one the forecast abstains, says why, and buys
+    no vote. Either way the research is on the ledger at its real cost.
+    """
+    from windbreak.scheduler.loop import run_single_tick
+
+    research = _CannedHttpTransport(
+        json.dumps(
+            research_replies.anthropic_reply([research_replies.finding(quote=quote)])
+        )
+    )
+    deps = _build_deps(
+        books_dir=books_dir,
+        cassette_path=cassette_path,
+        report_dir=report_dir,
+        tmp_path=tmp_path,
+        config=_config(mode=PROVIDER_TRANSPORT_LIVE),
+        provider_http=_live_http(
+            research=research,
+            fetch=_CannedHttpTransport(
+                research_replies.NEWS_PAGE, content_type="text/html"
+            ),
+        ),
+    )
+
+    run_single_tick(deps, beat=1)
+
+    pairs = read_event_type_payload_pairs(deps.store.read_all())
+    assert research.calls == 1
+    [forecast] = _payloads(pairs, _FORECAST_EVENT)
+    assert forecast["abstention_reason"] == abstained
+    assert len(_payloads(pairs, _VOTE_EVENT)) == votes
+    [found] = _payloads(pairs, "ResearchRecorded")
+    assert found["forecast_id"] == forecast["forecast_id"]
+    # 20,000 tokens in at $2 a million, 1,000 out at $10, two searches.
+    assert (found["searches"], found["cost_micros"]) == (2, 70_000)
+    assert outcome in str(found["findings"])
+    assert research_replies.NEWS_URL in str(found["findings"])
 
 
 def test_a_first_look_that_fails_makes_no_forecast_and_says_so(
