@@ -651,6 +651,34 @@ In a recording, a voided market is
 `yes_pays` is in pips of the dollar. A second result for the same market is a
 correction.
 
+### The monthly statement (issue #674)
+
+One page for a phone, for the last month that has ended:
+
+```bash
+windbreak monthly-statement --ledger-path /path/to/state/ledger.db
+```
+
+`--month 2027-01` prints another month, and `--config` names the settings file the
+run uses. It opens with the warning from SPEC §1.3, then says how the month went
+after the AI bill, where the money is, and what was won and lost.
+
+- **A bet counts in the month it finished.** One that is still open is shown at
+  what it cost. A corrected result counts in the month the correction came.
+- **The savings account** is a comparison: the same money, paid in on the same
+  days, at the rate in `risk.idle_cash_apr_ppm`.
+- **What is still needed** lists the conditions in SPEC §1.3 that aren't met, as
+  things stand today. The 30 days with no help are always on it until the program
+  can count them (issue #675).
+- **When the account is well ahead** it suggests an amount to move to real savings:
+  `capital.floor_ratchet_ppm_of_new_profits` of the gain, once the gain reaches
+  `capital.profit_sweep_threshold_micros`. Only you can move it. Once you have, the
+  books see the transfer, the run carries on, and the suggestion goes away.
+- Each amount is rounded once, to the cent and against you, so adding up the
+  rounded ones by hand can come out a cent apart.
+
+`windbreak statement` still prints the sums for this moment, without a month.
+
 ### Records for tax time (issue #694)
 
 `windbreak tax-records` writes one year of bets, fees, payouts and interest to a
