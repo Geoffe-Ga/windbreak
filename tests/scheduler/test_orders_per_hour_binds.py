@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any
 
 from windbreak.config.schema import CapitalConfig, RiskConfig, WindbreakConfig
 from windbreak.connector.models import (
+    CashMovement,
     ExchangeStatus,
     OrderBookLevel,
     OrderBookSnapshot,
@@ -261,6 +262,14 @@ class _StubExchange:
             The tick's instant.
         """
         return datetime.fromtimestamp(_NOW_EPOCH_S, tz=UTC)
+
+    def get_cash_movements(self) -> tuple[CashMovement, ...]:
+        """Report no money moved in or out.
+
+        Returns:
+            An empty tuple.
+        """
+        return ()
 
     def get_positions(self) -> tuple[Position, ...]:
         """Report a flat account.

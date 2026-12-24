@@ -85,6 +85,12 @@ _RESTING_ORDER_ACCOUNTED_SCHEMA_VERSION = 2
 _CANCEL_ALL_DIRECTIVE_SCHEMA_VERSION = 2
 
 
+#: ``EquitySampled``'s payload version. Issue #663 added ``paid_in_micros``. A
+#: row written before that carries no such key and reads as zero, which is what
+#: it was: nothing could be paid in yet.
+_EQUITY_SAMPLED_SCHEMA_VERSION = 2
+
+
 def canonical_json(obj: dict[str, object]) -> str:
     """Serialize a mapping to deterministic, whitespace-free JSON.
 
@@ -162,15 +168,17 @@ def _derive_typed_event(
         payload: The type-specific payload assembled by the subclass.
         schema_version: The payload schema version to stamp; defaults to the
             module-wide :data:`_SCHEMA_VERSION`. Only an event whose payload
-            shape has diverged from its v1 form supplies an override. Five do:
+            shape has diverged from its v1 form supplies an override. Six do:
             ``ForecastCreated``
             (:data:`_FORECAST_CREATED_SCHEMA_VERSION`, #188), ``FillAccounted``
             (:data:`_FILL_ACCOUNTED_SCHEMA_VERSION`, #390), ``AlertEmitted``
             (:data:`_ALERT_EMITTED_SCHEMA_VERSION`, #413),
             ``RestingOrderAccounted``
-            (:data:`_RESTING_ORDER_ACCOUNTED_SCHEMA_VERSION`, #423) and
+            (:data:`_RESTING_ORDER_ACCOUNTED_SCHEMA_VERSION`, #423),
             ``CancelAllDirective``
-            (:data:`_CANCEL_ALL_DIRECTIVE_SCHEMA_VERSION`, #480). Each override
+            (:data:`_CANCEL_ALL_DIRECTIVE_SCHEMA_VERSION`, #480) and
+            ``EquitySampled``
+            (:data:`_EQUITY_SAMPLED_SCHEMA_VERSION`, #663). Each override
             constant carries the reason its shape diverged.
     """
     object.__setattr__(event, "event_type", type(event).__name__)
@@ -648,7 +656,7 @@ class RestingOrderAccounted(Event):
 
 @dataclass(frozen=True)
 class CashMovementAccounted(Event):
-    """Books money that reached the account without a trade (issue #662).
+    """Books money that came or went without a trade (issues #662, #663).
 
     Written once, when the venue first reports the movement. Like
     :class:`FillAccounted`, it is what lets the expected balance follow a payday
@@ -656,7 +664,7 @@ class CashMovementAccounted(Event):
 
     Attributes:
         movement_id: The venue's identifier for the movement; one entry each.
-        kind: What it was, such as ``"deposit"``.
+        kind: What it was: ``"deposit"``, ``"transfer"`` or ``"interest"``.
         cash_delta_micros: The signed change in available cash, in micros.
     """
 
@@ -1182,11 +1190,16 @@ class EquitySampled(Event):
         equity_micros: The sampled account equity, in money-micros.
         floor_micros: The configured equity floor, in money-micros.
         epoch_s: When the sample was taken, in whole epoch seconds.
+        paid_in_micros: What had been paid into the account by then, less what
+            was moved out, in money-micros. Taking it away from the equity
+            leaves what the account made or lost by itself, so a payday never
+            reads as a gain and a withdrawal never reads as a loss.
     """
 
     equity_micros: int
     floor_micros: int
     epoch_s: int
+    paid_in_micros: int = 0
     event_type: str = field(init=False)
     payload_schema_version: int = field(init=False)
     payload: dict[str, object] = field(init=False)
@@ -1197,8 +1210,11 @@ class EquitySampled(Event):
             "equity_micros": self.equity_micros,
             "floor_micros": self.floor_micros,
             "epoch_s": self.epoch_s,
+            "paid_in_micros": self.paid_in_micros,
         }
-        _derive_typed_event(self, payload)
+        _derive_typed_event(
+            self, payload, schema_version=_EQUITY_SAMPLED_SCHEMA_VERSION
+        )
 
 
 @dataclass(frozen=True)

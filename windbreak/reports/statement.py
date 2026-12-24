@@ -14,7 +14,12 @@ import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
-from windbreak.numeric import RoundingDirection, divide
+from windbreak.numeric import (
+    MICROS_PER_CENT,
+    RoundingDirection,
+    divide,
+    format_cents,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -24,9 +29,6 @@ if TYPE_CHECKING:
 #: The component whose entries describe this account. One ledger file can carry
 #: other processes' rows.
 _BOOKKEEPER: Final = "scheduler"
-
-#: Micros in one cent.
-_MICROS_PER_CENT: Final = 10_000
 
 #: What the owner is told on every statement (SPEC S1.3).
 WARNING: Final = (
@@ -43,7 +45,8 @@ class Statement:
     """Where the money that was paid in is now.
 
     Attributes:
-        paid_in_micros: Everything paid in.
+        paid_in_micros: Everything paid in, less what was moved out.
+        interest_micros: Interest on the cash.
         spent_micros: What every bet so far cost, fees included.
         paid_out_micros: What settled bets paid.
         open_cost_micros: What the bets still open cost, fees included.
@@ -52,6 +55,7 @@ class Statement:
     """
 
     paid_in_micros: int
+    interest_micros: int
     spent_micros: int
     paid_out_micros: int
     open_cost_micros: int
@@ -61,7 +65,12 @@ class Statement:
     @property
     def cash_micros(self) -> int:
         """Return the cash left, in micros."""
-        return self.paid_in_micros - self.spent_micros + self.paid_out_micros
+        return (
+            self.paid_in_micros
+            + self.interest_micros
+            - self.spent_micros
+            + self.paid_out_micros
+        )
 
     @property
     def total_micros(self) -> int:
@@ -100,18 +109,21 @@ def build_statement(records: Iterable[LedgerRecord]) -> Statement | None:
         records: The ledger's records, oldest first.
 
     Returns:
-        The statement, or ``None`` when nothing has been paid in.
+        The statement, or ``None`` when no money has come in.
     """
     rows = tuple(records)
-    paid_in = _booked(rows, "CashMovementAccounted")
-    if not paid_in:
+    movements = _booked(rows, "CashMovementAccounted")
+    if not movements:
         return None
+    interest = [entry for entry in movements if entry["kind"] == "interest"]
+    paid_in = [entry for entry in movements if entry["kind"] != "interest"]
     fills = _booked(rows, "FillAccounted")
     settlements = _booked(rows, "SettlementAccounted")
     settled = {entry["ticker"] for entry in settlements}
     open_fills = [fill for fill in fills if fill["ticker"] not in settled]
     return Statement(
         paid_in_micros=_total(paid_in),
+        interest_micros=_total(interest),
         spent_micros=-_total(fills),
         paid_out_micros=_total(settlements),
         open_cost_micros=-_total(open_fills),
@@ -122,28 +134,12 @@ def build_statement(records: Iterable[LedgerRecord]) -> Statement | None:
 
 def _cents_out(micros: int) -> int:
     """Return money that left, in whole cents, rounded up."""
-    return divide(micros, _MICROS_PER_CENT, rounding=RoundingDirection.OVERSTATE_COST)
+    return divide(micros, MICROS_PER_CENT, rounding=RoundingDirection.OVERSTATE_COST)
 
 
 def _cents_in(micros: int) -> int:
     """Return money that arrived, in whole cents, rounded down."""
-    return divide(
-        micros, _MICROS_PER_CENT, rounding=RoundingDirection.UNDERSTATE_EQUITY
-    )
-
-
-def _dollars(cents: int) -> str:
-    """Word an amount of cents as dollars.
-
-    Args:
-        cents: The amount.
-
-    Returns:
-        The amount with a dollar sign, thousands separators and two decimals.
-    """
-    whole, part = divmod(abs(cents), 100)
-    sign = "-" if cents < 0 else ""
-    return f"{sign}${whole:,}.{part:02d}"
+    return divide(micros, MICROS_PER_CENT, rounding=RoundingDirection.UNDERSTATE_EQUITY)
 
 
 def _bets(count: int) -> str:
@@ -163,21 +159,23 @@ def render_statement(statement: Statement | None) -> str:
     if statement is None:
         return NOTHING_PAID_IN
     paid_in = _cents_in(statement.paid_in_micros)
+    interest = _cents_in(statement.interest_micros)
     spent = _cents_out(statement.spent_micros)
     paid_out = _cents_in(statement.paid_out_micros)
     open_cost = _cents_out(statement.open_cost_micros)
-    cash = paid_in - spent + paid_out
+    cash = paid_in + interest - spent + paid_out
     return "\n".join(
         (
             "Savings plan statement (pretend money)",
-            f"Paid in: {_dollars(paid_in)}",
-            f"Spent on bets, fees included: {_dollars(spent)}",
+            f"Paid in: {format_cents(paid_in)}",
+            f"Interest: {format_cents(interest)}",
+            f"Spent on bets, fees included: {format_cents(spent)}",
             f"Paid out by {_bets(statement.bets_settled)} that settled: "
-            f"{_dollars(paid_out)}",
-            f"Cash now: {_dollars(cash)}",
+            f"{format_cents(paid_out)}",
+            f"Cash now: {format_cents(cash)}",
             f"In {_bets(statement.bets_open)} still open, at cost: "
-            f"{_dollars(open_cost)}",
-            f"Total: {_dollars(cash + open_cost)}",
+            f"{format_cents(open_cost)}",
+            f"Total: {format_cents(cash + open_cost)}",
             WARNING,
         )
     )
