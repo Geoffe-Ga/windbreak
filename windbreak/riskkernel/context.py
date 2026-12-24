@@ -269,6 +269,7 @@ class RiskLimits:
         pipeline_heartbeat_ttl_seconds: Max admissible age of the pipeline
             heartbeat, in seconds, before ``pipeline_heartbeat_ok`` treats it as
             stale and fails closed (issue #110).
+        extra_checks: The parked checks the owner has turned on (issue #672).
     """
 
     floor: MoneyMicros
@@ -293,6 +294,7 @@ class RiskLimits:
     require_human_ack_above_micros: MoneyMicros | None
     exchange_status_ttl_seconds: int
     pipeline_heartbeat_ttl_seconds: int
+    extra_checks: frozenset[str]
 
 
 @dataclass(frozen=True, slots=True)

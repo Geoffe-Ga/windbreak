@@ -10,6 +10,7 @@ range check, and the three ways a config file itself can be invalid
 from __future__ import annotations
 
 import copy
+import re
 from typing import TYPE_CHECKING
 
 import pytest
@@ -509,4 +510,35 @@ def test_a_first_payday_that_is_no_date_is_refused(
     path.write_text(f"savings:\n  first_payday: {written}\n", encoding="utf-8")
 
     with pytest.raises(ConfigError, match=r"savings\.first_payday: .*2027-01-08"):
+        load_config(path)
+
+
+def test_parked_checks_are_turned_back_on_by_name(
+    tmp_path: Path, write_config: Callable[[Path, dict[str, Any]], Path]
+) -> None:
+    """One setting, holding the names."""
+    path = write_config(tmp_path, {"risk": {"extra_checks": ["daily_loss_limit"]}})
+
+    assert load_config(path).risk.extra_checks == ("daily_loss_limit",)
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ("daily_loss_limit", "risk.extra_checks: expected a list"),
+        (["daily_los_limit"], "'daily_los_limit' isn't a parked check"),
+        (["floor_invariant"], "'floor_invariant' isn't a parked check"),
+        ([7], "7 isn't a parked check"),
+    ],
+)
+def test_a_parked_check_that_does_not_exist_is_refused(
+    tmp_path: Path,
+    write_config: Callable[[Path, dict[str, Any]], Path],
+    value: object,
+    message: str,
+) -> None:
+    """The run stops at startup rather than trusting a check that isn't on."""
+    path = write_config(tmp_path, {"risk": {"extra_checks": value}})
+
+    with pytest.raises(ConfigError, match=re.escape(message)):
         load_config(path)

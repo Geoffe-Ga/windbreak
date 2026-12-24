@@ -511,7 +511,7 @@ any mode → PAUSED | HALT | KILLED
 | Never the same order twice | approval-token uniqueness, idempotency-key uniqueness |
 | The off switch and the owner's ceiling win | mode permission + ceiling |
 
-Parked: settlement-fee bound, daily loss limit, velocity limits, forecast freshness, price bands, participation cap, human acknowledgement, clock skew, pipeline heartbeat. Price bands, participation and forecast age still shape which bets the selector proposes (§9). They're no longer checked a second time here.
+Parked: settlement-fee bound, daily loss limit, velocity limits, forecast freshness, price bands, participation cap, human acknowledgement, clock skew, pipeline heartbeat. Price bands, participation and forecast age still shape which bets the selector proposes (§9). They're no longer checked a second time here. `risk.extra_checks` turns any of them back on by name. No setting turns off one of the 15.
 
 Also parked: holding each AI provider's forecasts back until it has a track record of its own (`forecast.provider_gate.enabled`).
 
@@ -742,6 +742,7 @@ risk:
   cancel_on_move_ticks: 2
   clock_skew_max_seconds: 2
   require_human_ack_above_micros: null   # set in live modes
+  extra_checks: []                       # parked checks to turn back on (§10.3)
 
 screener:
   category_blocklist: [sports, crypto_price, celebrity, insider_prone]

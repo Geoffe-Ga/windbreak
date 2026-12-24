@@ -107,7 +107,7 @@ def test_every_kind_of_movement_is_booked_and_the_run_goes_on(
 
 
 def test_moving_money_out_is_not_a_loss(tmp_path: Path) -> None:
-    """Taking out more than half the account trips neither loss limit."""
+    """Taking out more than half the account doesn't stop the bot."""
     clock = StoryClock()
     deps = _story_with(
         tmp_path,
@@ -119,8 +119,11 @@ def test_moving_money_out_is_not_a_loss(tmp_path: Path) -> None:
     clock.now += 1
 
     moved = run_single_tick(deps, beat=2)
+    decided = len(_payloads(deps, "SelectorDecisionRecorded"))
+    run_single_tick(deps, beat=3)
 
-    assert moved.filled_centis > 0
+    assert len(_payloads(deps, "SelectorDecisionRecorded")) == decided + 1
+    assert deps.kernel.mode is Mode.PAPER
     assert moved.equity_micros < PAYDAY_MICROS // 2
 
 
@@ -133,7 +136,7 @@ def test_a_payday_doesn_t_hide_a_loss(tmp_path: Path) -> None:
         _movement("payday-1", "deposit", PAYDAY_MICROS, START),
         _movement("payday-2", "deposit", PAYDAY_MICROS, TWO_SECONDS_IN),
     )
-    run_single_tick(deps, beat=1)
+    opened = run_single_tick(deps, beat=1)
     clock.now += 1
     run_single_tick(deps, beat=2)
     clock.now += 1
@@ -147,7 +150,9 @@ def test_a_payday_doesn_t_hide_a_loss(tmp_path: Path) -> None:
     assert pocket is not None
     assert loss is not None
     assert pocket.base.value - pocket.value.value == lost
-    assert loss.value == lost
+    assert loss.value == opened.equity_micros + PAYDAY_MICROS - (
+        after_payday.equity_micros
+    )
 
 
 def test_interest_is_a_gain_and_not_money_paid_in(tmp_path: Path) -> None:
@@ -184,4 +189,4 @@ def test_money_nothing_explains_stops_new_bets_and_says_so(tmp_path: Path) -> No
     assert halted.kernel_halted
     assert after.kernel_halted
     assert (halted.filled_centis, after.filled_centis) == (0, 0)
-    assert _payloads(deps, "FillAccounted") == []
+    assert len(_payloads(deps, "FillAccounted")) == 1

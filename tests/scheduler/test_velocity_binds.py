@@ -41,7 +41,7 @@ from windbreak.numeric import (
     PricePips,
     ProbabilityPpm,
 )
-from windbreak.riskkernel.checks import DEFAULT_CHECKS, OrderIntent
+from windbreak.riskkernel.checks import ALL_CHECKS, OrderIntent
 from windbreak.riskkernel.context import EvaluationContext, ExchangeTradingStatus
 from windbreak.scheduler.loop import (
     build_evaluation_context,
@@ -242,7 +242,7 @@ def _verdict(notional_today: MoneyMicros | None) -> str | None:
         implied_probability=ProbabilityPpm(500_000),
         idempotency_key="key-415",
     )
-    check = next(c for c in DEFAULT_CHECKS if c.name == "velocity_limits")
+    check = next(c for c in ALL_CHECKS if c.name == "velocity_limits")
     result = check(intent, _context(notional_today))
     return result.reason if result.vetoed else None
 

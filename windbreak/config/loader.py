@@ -23,7 +23,12 @@ from typing import TYPE_CHECKING, cast, get_args, get_origin, get_type_hints
 
 import yaml
 
-from windbreak.config.schema import _CONVERT, _YAML_KEY, WindbreakConfig
+from windbreak.config.schema import (
+    _CONVERT,
+    _YAML_KEY,
+    PARKED_CHECKS,
+    WindbreakConfig,
+)
 from windbreak.config.versioning import config_hash, diff_configs
 
 if TYPE_CHECKING:
@@ -118,6 +123,31 @@ def iso_date(value: object, path: str) -> str | None:
         ) from exc
 
 
+def parked_checks(value: object, path: str) -> tuple[str, ...]:
+    """Read the list of parked checks to turn back on.
+
+    Args:
+        value: The raw YAML value.
+        path: The dotted config path, for error messages.
+
+    Returns:
+        The names, in the order given.
+
+    Raises:
+        ConfigError: If ``value`` isn't a list, or names anything that isn't a
+            parked check.
+    """
+    if not isinstance(value, list | tuple):
+        _type_error("a list", value, path)
+    for name in value:
+        if name not in PARKED_CHECKS:
+            raise ConfigError(
+                f"{path}: {name!r} isn't a parked check. "
+                f"These are: {', '.join(PARKED_CHECKS)}"
+            )
+    return tuple(value)
+
+
 def share_ppm(value: object, path: str) -> int:
     """Read a share or probability already written in parts-per-million.
 
@@ -162,6 +192,7 @@ def positive_int(value: object, path: str) -> int:
 _CONVERTERS: dict[str, Callable[[object, str], object]] = {
     "confidence_to_ppm": confidence_to_ppm,
     "iso_date": iso_date,
+    "parked_checks": parked_checks,
     "positive_int": positive_int,
     "share_ppm": share_ppm,
 }

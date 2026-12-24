@@ -101,17 +101,17 @@ def test_a_no_bet_is_the_mirror_image_of_a_yes_bet(
         clock = StoryClock()
         result = side if wins else {"yes": "no", "no": "yes"}[side]
         deps = _story(folder, clock, _Opinion(chance), bid=bid, ask=ask, result=result)
-        beats = [run_single_tick(deps, beat=1), run_single_tick(deps, beat=2)]
+        beats = [run_single_tick(deps, beat=1)]
         [bet] = deps.exchange.get_positions()
         clock.now += 1
-        beats.append(run_single_tick(deps, beat=3))
+        beats.append(run_single_tick(deps, beat=2))
 
         assert (bet.ticker, bet.quantity.value > 0) == (FIRST_MARKET, side == "yes")
         assert deps.kernel.mode is Mode.PAPER
         runs.append([(beat.filled_centis, beat.equity_micros) for beat in beats])
 
     assert runs[0] == runs[1]
-    assert runs[0][1][0] > 0
+    assert runs[0][0][0] > 0
 
 
 @pytest.mark.usefixtures("forecast_every_beat")
@@ -128,12 +128,11 @@ def test_a_change_of_mind_does_not_buy_the_other_side(tmp_path: Path) -> None:
     deps = dataclasses.replace(
         deps, config=dataclasses.replace(deps.config, risk=roomy)
     )
-    run_single_tick(deps, beat=1)
-    assert run_single_tick(deps, beat=2).filled_centis > 0
+    assert run_single_tick(deps, beat=1).filled_centis > 0
     held = deps.exchange.get_positions()
 
     opinion.ppm = 10_000
-    changed = run_single_tick(deps, beat=3)
+    changed = run_single_tick(deps, beat=2)
 
     assert changed.intent_count == 0
     assert _reasons(deps)[-1][-1] == "fail:one_side_only: holding=yes wanted=no"

@@ -20,7 +20,7 @@ boundary.
 """
 
 from windbreak.riskkernel.checks import (
-    DEFAULT_CHECKS,
+    ALL_CHECKS,
     Check,
     CheckResult,
     Decision,
@@ -122,7 +122,7 @@ from windbreak.riskkernel.reservations import (
 from windbreak.riskkernel.tokens import DEFAULT_TOKEN_TTL_SECONDS, TokenIssuer
 
 __all__ = [
-    "DEFAULT_CHECKS",
+    "ALL_CHECKS",
     "DEFAULT_FLOOR_LOWER_COOL_OFF_SECONDS",
     "DEFAULT_HUMAN_ACK_TTL_SECONDS",
     "DEFAULT_TOKEN_TTL_SECONDS",

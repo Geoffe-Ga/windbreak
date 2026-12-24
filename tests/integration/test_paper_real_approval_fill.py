@@ -102,7 +102,8 @@ under, so a claim here that stops being true fails there.
 No threshold was moved to reach any of that.
 :func:`test_only_the_correlation_declaration_and_state_dir_leave_the_defaults`
 derives that claim by comparing every field of the tick's config against
-``WindbreakConfig()``: exactly three differ, and none is a risk threshold.
+``WindbreakConfig()``: exactly four differ, and none loosens a risk threshold.
+``risk`` switches on the order checks issue #672 parked, which is stricter.
 ``forecast`` switches on the provider gate issue #667 parked, which is stricter.
 ``correlation`` carries the operator's bucket declaration, without which
 :func:`windbreak.scheduler.exposure.project_exposure` refuses to project any
@@ -171,8 +172,13 @@ from tests.scheduler.test_paper_intent_barriers import (
     _tradeable_books,
     _write_track_records,
 )
-from windbreak.config.schema import OpsConfig, ProviderGateConfig, WindbreakConfig
-from windbreak.riskkernel.checks import DEFAULT_CHECKS
+from windbreak.config.schema import (
+    PARKED_CHECKS,
+    OpsConfig,
+    ProviderGateConfig,
+    WindbreakConfig,
+)
+from windbreak.riskkernel.checks import ALL_CHECKS
 from windbreak.scheduler.loop import build_paper_deps, run_single_tick
 
 if TYPE_CHECKING:
@@ -194,8 +200,9 @@ FIRST_TOKEN_SEQUENCE_NUMBER = 1
 
 #: The config fields the emitting scenario moves off `WindbreakConfig()`. None
 #: loosens a threshold -- see the module docstring's AC3 section. `forecast` moves
-#: only to switch on the provider gate that issue #667 parked, which is stricter.
-NON_DEFAULT_CONFIG_FIELDS = ("correlation", "forecast", "ops")
+#: only to switch on the provider gate that issue #667 parked, and `risk` only for
+#: the order checks that issue #672 parked. Both are stricter.
+NON_DEFAULT_CONFIG_FIELDS = ("risk", "correlation", "forecast", "ops")
 
 #: The ledgered gateway transitions an outright-crossing order produces, in
 #: order. There is no `FILL`: nothing rests, so nothing reconciles.
@@ -354,7 +361,7 @@ def _check_verdicts(
     """
     passing: list[str] = []
     vetoing: list[str] = []
-    for check in DEFAULT_CHECKS:
+    for check in ALL_CHECKS:
         target = vetoing if check(intent, context).vetoed else passing
         target.append(check.name)
     return tuple(passing), tuple(vetoing)
@@ -478,7 +485,7 @@ def test_every_spec_10_3_check_passes_under_the_context_the_fill_used(
     does, which is the same pair of verdicts the unwrapped run above ledgers.
 
     The verdict lists are *derived* from
-    :data:`~windbreak.riskkernel.checks.DEFAULT_CHECKS` -- every check the
+    :data:`~windbreak.riskkernel.checks.ALL_CHECKS` -- every check the
     kernel actually runs, in its own order -- not transcribed, so a
     twenty-fifth check added later is covered here on the day it lands rather
     than silently omitted. They are cross-checked against the kernel's own
@@ -495,7 +502,7 @@ def test_every_spec_10_3_check_passes_under_the_context_the_fill_used(
     run_single_tick(observed, beat=1)
     second = run_single_tick(observed, beat=2)
 
-    check_names = tuple(check.name for check in DEFAULT_CHECKS)
+    check_names = tuple(check.name for check in ALL_CHECKS)
     assert check_names != (), "no checks scanned: every verdict below is vacuous"
     assert set(BEAT_ONE_VETOING_CHECKS) <= set(check_names)
     assert len(recorder.calls) == 2
@@ -546,7 +553,7 @@ def test_only_the_correlation_declaration_and_state_dir_leave_the_defaults(
 
     assert {"risk", "capital", "screener"} <= set(walked)
     assert differing == NON_DEFAULT_CONFIG_FIELDS
-    assert config.risk == defaults.risk
+    assert config.risk == dataclasses.replace(defaults.risk, extra_checks=PARKED_CHECKS)
     assert config.capital == defaults.capital
     assert config.screener == defaults.screener
     assert config.ops.state_dir == str(tmp_path / "state")

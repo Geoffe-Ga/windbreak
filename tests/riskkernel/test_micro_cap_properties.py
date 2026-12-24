@@ -7,7 +7,7 @@ gap: ``windbreak.riskkernel.checks._ModePermissionCeiling`` compares
 but never adds ``context.account.pending_kernel_reservations`` -- the capital
 the ``ApprovalPipeline`` has *already* reserved against other in-flight
 approvals (stamped onto the effective context by
-``ApprovalPipeline._effective_context`` on every call). Two intents, each
+``ApprovalPipeline.effective_context`` on every call). Two intents, each
 individually well under the cap, can therefore both be approved through the
 *same* pipeline even though their combined reservation breaches it.
 
@@ -66,7 +66,7 @@ def _isolate_checks(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:
     Mirrors ``tests/riskkernel/test_reservations.py``'s T4 isolation
     technique: 1 of the 24 SPEC S10.3 checks is still an unconditional-veto
     stub, which would otherwise mask every cap behavior this file targets.
-    Filtering ``DEFAULT_CHECKS`` (rather than hand-building a tuple) preserves
+    Filtering ``ALL_CHECKS`` (rather than hand-building a tuple) preserves
     the checks' pinned SPEC S10.3 evaluation order.
 
     Args:
@@ -75,7 +75,7 @@ def _isolate_checks(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:
             dropped from the pipeline this test drives.
     """
     original_evaluate_intent = checks_module.evaluate_intent
-    kept = tuple(check for check in checks_module.DEFAULT_CHECKS if check.name in names)
+    kept = tuple(check for check in checks_module.ALL_CHECKS if check.name in names)
 
     def _kept_only_evaluate(intent: object, context: object) -> checks_module.Decision:
         return original_evaluate_intent(intent, context, checks=kept)
@@ -100,7 +100,7 @@ def test_second_of_two_under_cap_intents_is_vetoed_once_jointly_over_the_cap(
     """Two LIVE_MICRO intents, each costing 5,000,000 micros (comfortably
     under a 6,000,000-micro cap alone), submitted through the *same*
     ``ApprovalPipeline``: the first reserves and is approved; the second must
-    see that reservation via ``_effective_context``'s
+    see that reservation via ``effective_context``'s
     ``pending_kernel_reservations`` stamp and be vetoed, since
     5,000,000 (already reserved) + 5,000,000 (new cost) == 10,000,000, which
     exceeds the 6,000,000 cap. The current ``_ModePermissionCeiling`` omits

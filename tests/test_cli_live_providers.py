@@ -353,6 +353,7 @@ def test_only_a_run_that_asks_a_real_ai_thinks_beside_the_loop(
 
     monkeypatch.setattr(loop, "build_paper_deps", keep)
     args = argparse.Namespace(
+        process="pipeline",
         paper_books_dir=DEMO_BOOKS,
         cassette_path=SHIPPED_CASSETTE,
         ledger_path=tmp_path / "ledger.db",

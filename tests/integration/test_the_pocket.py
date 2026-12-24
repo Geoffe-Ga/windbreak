@@ -30,7 +30,7 @@ from windbreak.connector.paper import (
     PaperOrderIntent,
 )
 from windbreak.numeric import ContractCentis, MoneyMicros, PricePips
-from windbreak.riskkernel.checks import DEFAULT_CHECKS, evaluate_intent
+from windbreak.riskkernel.checks import ALL_CHECKS, evaluate_intent
 from windbreak.riskkernel.kill import REARM_FILENAME
 from windbreak.riskkernel.modes import Mode
 from windbreak.scheduler.loop import net_paid_in_micros, run_single_tick
@@ -50,7 +50,7 @@ if TYPE_CHECKING:
 POCKET: Final = 200_000_000
 
 #: The one pre-trade check that knows about the pocket.
-_FLOOR_CHECK: Final = tuple(c for c in DEFAULT_CHECKS if c.name == "floor_invariant")
+_FLOOR_CHECK: Final = tuple(c for c in ALL_CHECKS if c.name == "floor_invariant")
 
 PLAN = SavingsConfig(first_payday="2027-01-08", pretend_pocket_micros=POCKET)
 
@@ -83,11 +83,10 @@ def test_a_100_dollar_pocket_can_bet_with_the_shipped_floor(tmp_path: Path) -> N
     config = dataclasses.replace(deps.config, capital=CapitalConfig())
     shipped = dataclasses.replace(deps, config=config)
 
-    run_single_tick(shipped, beat=1)
-    second = run_single_tick(shipped, beat=2)
+    outcome = run_single_tick(shipped, beat=1)
 
-    assert second.filled_centis > 0
-    assert _floors(shipped) == [0, 0]
+    assert outcome.filled_centis > 0
+    assert _floors(shipped) == [0]
 
 
 def test_money_past_the_limit_is_kept_back(tmp_path: Path) -> None:
@@ -314,11 +313,10 @@ def _rows(deps: PaperTickDeps, event_type: str) -> list[dict[str, Any]]:
 
 def _lose_the_first_bet(deps: PaperTickDeps, clock: StoryClock) -> int:
     """Place the first bet, let it lose, and return what is left."""
-    run_single_tick(deps, beat=1)
-    assert run_single_tick(deps, beat=2).filled_centis > 0
+    assert run_single_tick(deps, beat=1).filled_centis > 0
     assert deps.kernel.mode is Mode.PAPER
     clock.now += 1
-    after = run_single_tick(deps, beat=3)
+    after = run_single_tick(deps, beat=2)
     assert after.filled_centis == 0
     assert after.forecast_ids == ()
     return after.equity_micros
@@ -330,7 +328,7 @@ def test_the_bot_stops_when_the_pocket_has_lost_too_much(tmp_path: Path) -> None
     deps = _losing_story(tmp_path, clock)
     left = _lose_the_first_bet(deps, clock)
 
-    run_single_tick(deps, beat=4)
+    run_single_tick(deps, beat=3)
 
     assert left < PAYDAY_MICROS
     assert deps.kernel.mode is Mode.KILLED
@@ -364,8 +362,8 @@ def test_after_the_owner_lifts_the_stop_losses_count_from_what_is_left(
     phrase = "RE-ARM KILL 1: I ACCEPT FULL RESPONSIBILITY"
     (tmp_path / "state" / REARM_FILENAME).write_text(phrase, encoding="utf-8")
 
+    run_single_tick(deps, beat=3)
     run_single_tick(deps, beat=4)
-    run_single_tick(deps, beat=5)
 
     assert deps.kernel.mode is Mode.PAUSED
     assert _rows(deps, "PocketRestarted") == [

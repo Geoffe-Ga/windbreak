@@ -26,6 +26,21 @@ _YAML_KEY = "yaml_key"
 #: Metadata tag naming the loader converter applied to a field's raw value.
 _CONVERT = "convert"
 
+#: The risk kernel's checks that are switched off unless the owner names them in
+#: :attr:`RiskConfig.extra_checks` (SPEC §10.3, issue #672). Every other check
+#: always runs, and no setting turns one off.
+PARKED_CHECKS: tuple[str, ...] = (
+    "settlement_fee_upper_bound",
+    "daily_loss_limit",
+    "velocity_limits",
+    "forecast_freshness",
+    "price_band_compliance",
+    "participation_cap_compliance",
+    "human_ack_satisfied",
+    "clock_skew_limit",
+    "pipeline_heartbeat_ok",
+)
+
 #: Number of most-recent resolved LIVE forecasts / execution records the
 #: live-divergence gates score over, keyed off ``created_sequence`` descending
 #: (issue #58, SPEC §10.9/§10.10). A count, not a ppm.
@@ -261,6 +276,8 @@ class RiskConfig:
             that ``total_exposure`` is fed real figures -- at 100% it refuses
             to deploy past total equity, where against the former hardcoded
             zero exposure it could never bind at all.
+        extra_checks: Which of the :data:`PARKED_CHECKS` to run as well as the
+            ones that always do. It can only add checks (issue #672).
     """
 
     min_net_edge_ppm: int = 30000
@@ -288,6 +305,9 @@ class RiskConfig:
     verification_balance_tolerance_micros: int = 0
     verification_position_tolerance_centis: int = 0
     max_pos_total_pct_ppm: int = 1000000
+    extra_checks: tuple[str, ...] = field(
+        default=(), metadata={_CONVERT: "parked_checks"}
+    )
 
 
 @dataclass(frozen=True, slots=True)

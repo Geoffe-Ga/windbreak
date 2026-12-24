@@ -238,11 +238,11 @@ FRESH_LEDGER_VETO_REASONS = ["daily loss limit reached"]
 
 #: How many of the seven beats
 #: :func:`test_a_kill_survives_a_restart_that_lost_its_state_directory` runs are
-#: in a mode that may research: two before the kill and two after the restart. The
+#: in a mode that may research: two before the kill and one after the restart. The
 #: three in between are two ``KILLED`` and one ``PAUSED`` (issue #526). The test
 #: derives the same figure from its own ledger and compares the two, so this
 #: constant cannot drift away from the sequence it describes.
-PAPER_BEATS_IN_THIS_RUN = 4
+PAPER_BEATS_IN_THIS_RUN = 3
 
 #: The confirmation phrase template ``KillSwitch.expected_rearm_phrase`` builds.
 #: The sequence it embeds is read off the ledger's own ``KillEngaged`` row, so a
@@ -333,6 +333,10 @@ def _run_environment() -> dict[str, str]:
 def _prepared_run(run_root: RunRoot, *, alerts: bool = True) -> Path:
     """Lay out one run root's configuration, state and report directories.
 
+    The daily loss limit is switched on, which keeps the first beat from
+    betting. A restarted pretend account forgets the bets it made, so a run that
+    had already bet would stop on books that don't match (issue #673).
+
     Args:
         run_root: The run root to prepare.
         alerts: Whether to declare a configured alert sink.
@@ -346,6 +350,7 @@ def _prepared_run(run_root: RunRoot, *, alerts: bool = True) -> Path:
         state_dir=run_root.state_dir,
         alert_url_env=ALERT_URL_ENV_VAR if alerts else None,
         allowed_hosts=(ALERT_HOST,) if alerts else (),
+        extra_checks=("daily_loss_limit",),
     )
 
 
@@ -747,7 +752,9 @@ def test_a_restart_on_the_same_ledger_resumes_instead_of_starting_over(
     resumed_hashes = _chain_hashes(run_root.ledger_path)
     assert resumed_hashes[: len(phase_one_hashes)] == phase_one_hashes
     assert len(resumed_hashes) > len(phase_one_hashes)
-    assert phase_one_vetoes == [FRESH_LEDGER_VETO_REASONS]
+    # Beats a fifth of a second apart can strike the same order twice, so there
+    # may be refusals for that after the first one.
+    assert phase_one_vetoes[0] == FRESH_LEDGER_VETO_REASONS
     approvals = ledger_payloads(run_root.ledger_path, INTENT_APPROVED_EVENT)
     assert len(approvals) == phase_one_approvals + 1
     assert approvals[-1]["reasons"] == []
@@ -1053,8 +1060,10 @@ def test_a_kill_survives_a_restart_that_lost_its_state_directory(
 
     Both directions are load-bearing. A paused beat that bought nothing would
     also be produced by a loop that had stopped beating altogether, so the mode
-    heartbeats, the surviving ``KillReArmed`` row, and the two approvals the
-    restarted run goes on to make are all still asserted here.
+    heartbeats, the surviving ``KillReArmed`` row, and the approval the
+    restarted run goes on to get are all still asserted here. It gets one beat:
+    two in the same second would strike the same order twice, and the second
+    is refused (issue #672).
 
     Args:
         run_root: This test's isolated run root.
@@ -1083,7 +1092,7 @@ def test_a_kill_survives_a_restart_that_lost_its_state_directory(
     approvals_before_the_restart = len(
         ledger_payloads(run_root.ledger_path, INTENT_APPROVED_EVENT)
     )
-    _phase(run_root, config, beats=TWO_BEATS)
+    _phase(run_root, config, beats=ONE_BEAT)
 
     assert killed_modes == [(1, MODE_PAPER), (2, MODE_PAPER), (1, MODE_KILLED)]
     assert survived_modes[3:] == [(1, MODE_KILLED)]
@@ -1094,10 +1103,10 @@ def test_a_kill_survives_a_restart_that_lost_its_state_directory(
         int(rearm["kill_sequence"])
         for rearm in ledger_payloads(run_root.ledger_path, KILL_REARMED_EVENT)
     ] == [int(engagements[0]["kill_sequence"])]
-    assert _modes(run_root.ledger_path)[5:] == [(1, MODE_PAPER), (2, MODE_PAPER)]
+    assert _modes(run_root.ledger_path)[5:] == [(1, MODE_PAPER)]
     assert _veto_reasons(run_root.ledger_path) == [FRESH_LEDGER_VETO_REASONS]
     approvals = ledger_payloads(run_root.ledger_path, INTENT_APPROVED_EVENT)
-    assert len(approvals) == approvals_before_the_restart + 2
+    assert len(approvals) == approvals_before_the_restart + 1
     paper_beats = [mode for _, mode in _modes(run_root.ledger_path)].count(MODE_PAPER)
     spends = ledger_payloads(run_root.ledger_path, RESEARCH_SPEND_EVENT)
     assert paper_beats == PAPER_BEATS_IN_THIS_RUN

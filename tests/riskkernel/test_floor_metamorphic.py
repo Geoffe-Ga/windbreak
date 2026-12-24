@@ -21,13 +21,13 @@ from hypothesis import strategies as st
 
 from tests.riskkernel.conftest import make_context, make_intent
 from windbreak.numeric.types import ContractCentis, MoneyMicros, PricePips
-from windbreak.riskkernel.checks import DEFAULT_CHECKS
+from windbreak.riskkernel.checks import ALL_CHECKS
 from windbreak.riskkernel.floor import worst_case_cost, worst_case_equity
 
 #: `floor_invariant`, looked up by its own `.name` (see `test_checks.py`'s
 #: `_real_check` for the same self-describing lookup rationale).
 _FLOOR_INVARIANT_CHECK = next(
-    check for check in DEFAULT_CHECKS if check.name == "floor_invariant"
+    check for check in ALL_CHECKS if check.name == "floor_invariant"
 )
 
 #: A representative bound for the equity/cost terms below: wide enough to
