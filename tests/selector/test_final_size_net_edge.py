@@ -76,7 +76,11 @@ from windbreak.connector.models import OrderBookLevel, OrderBookSnapshot
 from windbreak.forecast.records import Citation, ForecastRecord
 from windbreak.numeric import ContractCentis, MoneyMicros, PricePips
 from windbreak.selector import SelectorInputs, select
-from windbreak.selector.edge import EdgeFigures, compute_executable_edge
+from windbreak.selector.edge import (
+    EdgeFigures,
+    InsufficientDepth,
+    compute_executable_edge,
+)
 from windbreak.selector.types import (
     FeeModelInput,
     PositionReadModelInput,
@@ -193,12 +197,15 @@ def _two_level_book() -> OrderBookSnapshot:
     )
 
 
-def _inputs(*, min_net_edge_ppm: int) -> SelectorInputs:
+def _inputs(
+    *, min_net_edge_ppm: int, max_participation_ppm: int = 250_000
+) -> SelectorInputs:
     """Assemble the shared `SelectorInputs`, varying only the net-edge floor.
 
     Args:
         min_net_edge_ppm: The configured net-edge floor, in ppm. The single
-            knob every test in this module turns.
+            knob every test in this module but one turns.
+        max_participation_ppm: The share of the book a fill may take, in ppm.
 
     Returns:
         The constructed `SelectorInputs`.
@@ -231,7 +238,10 @@ def _inputs(*, min_net_edge_ppm: int) -> SelectorInputs:
             notional_today=MoneyMicros(0),
         ),
         risk_config=RiskConfigInput(
-            config=RiskConfig(min_net_edge_ppm=min_net_edge_ppm),
+            config=RiskConfig(
+                min_net_edge_ppm=min_net_edge_ppm,
+                max_participation_ppm=max_participation_ppm,
+            ),
             config_hash="sha256:risk-final-size",
         ),
         correlation_tags=(),
@@ -298,6 +308,21 @@ def test_select_rejects_when_the_net_edge_does_not_survive_being_sized() -> None
     assert not any(reason.startswith("fail:") for reason in decision.reasons[:-1])
     assert decision.reasons[-1] == _reject_reason(30_000)
     assert _SIZING_REASON not in decision.reasons
+
+
+def test_a_size_the_book_cannot_fill_places_no_order() -> None:
+    """Settings built by hand can ask for twice what rests in the book (#457).
+
+    The stake is 1_535 centis and only 1_000 rest there, so pricing the final
+    size finds no fill. The reason names both, and nothing is ordered.
+    """
+    decision = select(_inputs(min_net_edge_ppm=1, max_participation_ppm=2_000_000))
+
+    assert decision.intents == ()
+    assert (
+        decision.reasons[-1]
+        == InsufficientDepth(required_centis=1_500, available_centis=1_000).reason
+    )
 
 
 def test_select_emits_the_sized_intent_when_the_edge_exactly_meets_the_floor() -> None:

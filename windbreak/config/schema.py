@@ -289,7 +289,7 @@ class RiskConfig:
     dispersion_zero_ceiling_ppm: int = 200000
     min_open_price_pips: int = 1000
     max_open_price_pips: int = 9500
-    max_participation_ppm: int = 250000
+    max_participation_ppm: int = field(default=250000, metadata={_CONVERT: "share_ppm"})
     max_pos_market_pct_ppm: int = 50000
     max_pos_event_pct_ppm: int = 150000
     max_pos_bucket_pct_ppm: int = 150000

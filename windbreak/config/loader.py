@@ -19,7 +19,15 @@ from collections.abc import Callable, Mapping
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
-from typing import TYPE_CHECKING, cast, get_args, get_origin, get_type_hints
+from typing import (
+    TYPE_CHECKING,
+    ClassVar,
+    Protocol,
+    TypeVar,
+    get_args,
+    get_origin,
+    get_type_hints,
+)
 
 import yaml
 
@@ -32,9 +40,19 @@ from windbreak.config.schema import (
 from windbreak.config.versioning import config_hash, diff_configs
 
 if TYPE_CHECKING:
-    from typing import Any, NoReturn
+    from typing import NoReturn
 
     from windbreak.config.recorder import ConfigEventRecorder
+
+
+class _SchemaSection(Protocol):
+    """Any of the schema's dataclasses, which is all a settings section can be."""
+
+    __dataclass_fields__: ClassVar[dict[str, dataclasses.Field[object]]]
+
+
+#: The settings section being built.
+_Section = TypeVar("_Section", bound=_SchemaSection)
 
 #: The integer scale that turns a 0..1 fraction into parts-per-million.
 _PPM_SCALE = 1_000_000
@@ -268,8 +286,8 @@ def _coerce_optional(hint: object, value: object, path: str) -> object:
 
 def _coerce_terminal(hint: object, value: object, path: str) -> object:
     """Coerce a value whose type has no generic origin (dataclass or scalar)."""
-    if dataclasses.is_dataclass(hint):
-        return _build_mapping(cast("type[Any]", hint), value, path)
+    if isinstance(hint, type) and dataclasses.is_dataclass(hint):
+        return _build_mapping(hint, value, path)
     return _coerce_scalar(hint, value, path)
 
 
@@ -283,7 +301,7 @@ def _coerce_value(hint: object, value: object, path: str) -> object:
     return _coerce_tuple(hint, value, path)
 
 
-def _build_mapping(cls: type[Any], value: object, path: str) -> object:
+def _build_mapping(cls: type[_Section], value: object, path: str) -> _Section:
     """Require ``value`` to be a mapping and build a nested dataclass from it."""
     if not isinstance(value, Mapping):
         _type_error("a mapping", value, path)
@@ -322,7 +340,7 @@ def _reject_unknown_keys(raw: Mapping[str, object], known: set[str], path: str) 
     )
 
 
-def _build(cls: type[Any], raw: Mapping[str, object], path: str) -> Any:
+def _build(cls: type[_Section], raw: Mapping[str, object], path: str) -> _Section:
     """Build a dataclass of type ``cls`` from a raw mapping at ``path``.
 
     Args:

@@ -382,6 +382,37 @@ def test_non_annualizable_when_executable_price_is_zero() -> None:
     assert result.reason == expected_reason
 
 
+def test_a_one_hour_horizon_at_the_lowest_price_is_annualizable() -> None:
+    """One is the smallest price and horizon that count, not zero or two.
+
+    A price of 1 ppm: one pip on the first centi, nothing on the other 99, so
+    ceil(1 * 100 / 100) = 1.
+    """
+    result = compute_executable_edge(
+        order_book=_order_book([(0, 99), (1, 1)]),
+        size=ContractCentis(100),
+        forecast=_forecast(forecast_horizon_hours=1),
+        fee_model=_fee_model_input(taker_fee_ppm=0),
+        slippage_model=_slippage_input(per_contract_buffer_ppm=0),
+    )
+
+    assert isinstance(result, EdgeFigures)
+    assert result.executable_price_ppm == 1
+
+
+def test_a_book_one_hundredth_of_a_contract_short_is_too_thin() -> None:
+    """Being short by the smallest amount there is still counts as short."""
+    result = compute_executable_edge(
+        order_book=_order_book([(4_000, 60), (4_100, 39)]),
+        size=ContractCentis(100),
+        forecast=_forecast(),
+        fee_model=_fee_model_input(taker_fee_ppm=0),
+        slippage_model=_slippage_input(per_contract_buffer_ppm=0),
+    )
+
+    assert isinstance(result, InsufficientDepth)
+
+
 # --- The full chain, engineered for a nonzero remainder at every single -----
 # --- division -- a wrong rounding direction anywhere fails. -----------------
 

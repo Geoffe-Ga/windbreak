@@ -34,6 +34,7 @@ no import cycle.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal, TypeAlias
@@ -210,12 +211,12 @@ def aggregate_bucket_exposure(
     """
     best_total = 0
     best_bucket: str | None = None
+    totals: Counter[str] = Counter()
+    for peer in peers:
+        for bucket_id in effective_buckets(peer.tags):
+            totals[bucket_id] += peer.exposure_micros.value
     for bucket_id in sorted(target_buckets):
-        total = sum(
-            peer.exposure_micros.value
-            for peer in peers
-            if bucket_id in effective_buckets(peer.tags)
-        )
+        total = totals[bucket_id]
         if total > best_total:
             best_total = total
             best_bucket = bucket_id
