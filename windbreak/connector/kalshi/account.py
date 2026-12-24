@@ -37,7 +37,7 @@ from windbreak.numeric import (
     RoundingDirection,
     divide,
 )
-from windbreak.timekeeping import require_aware
+from windbreak.timekeeping import parse_instant, require_aware
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -177,13 +177,6 @@ def normalize_open_order(raw: Mapping[str, Any]) -> OpenOrder:
     )
 
 
-def _instant(raw: Mapping[str, Any], field: str) -> datetime:
-    """Return a stated time in UTC, refusing one with no offset."""
-    moment = datetime.fromisoformat(raw[field])
-    require_aware(moment, field)
-    return moment.astimezone(UTC)
-
-
 def _filled_at(raw: Mapping[str, Any]) -> datetime:
     """Return when a fill happened, from whichever time Kalshi gave.
 
@@ -199,7 +192,7 @@ def _filled_at(raw: Mapping[str, Any]) -> datetime:
     """
     if raw.get("created_time") is None:
         return datetime.fromtimestamp(raw["ts"], UTC)
-    return _instant(raw, "created_time")
+    return parse_instant(raw["created_time"], "created_time")
 
 
 def normalize_fill(raw: Mapping[str, Any]) -> Fill:
@@ -248,7 +241,7 @@ def normalize_settled(raw: Mapping[str, Any]) -> SettledMarket:
     )
     return SettledMarket(
         ticker=raw["ticker"],
-        settled_at=_instant(raw, "settled_time"),
+        settled_at=parse_instant(raw["settled_time"], "settled_time"),
         cost=MoneyMicros(cost),
         fees=MoneyMicros(_micros(raw, "fee_cost")),
         payout=MoneyMicros(revenue * MICROS_PER_CENT),
@@ -405,13 +398,11 @@ class KalshiAccount:
         payload = self._client.get("historical", "cutoff").payload
         raw = cast("Mapping[str, Any]", payload)
         try:
-            cutoff = datetime.fromisoformat(raw["trades_created_ts"])
-            require_aware(cutoff, "trades_created_ts")
+            return parse_instant(raw["trades_created_ts"], "trades_created_ts")
         except _MALFORMED_ROW_ERRORS as error:
             raise AccountUnreadableError(
                 f"unreadable Kalshi archive date: {error}"
             ) from error
-        return cutoff
 
     def _rows(
         self,

@@ -57,6 +57,7 @@ from windbreak.connector.kalshi.normalize import (
     normalize_order_book,
     nothing_stated,
     payload_hash,
+    stopped_exchanges,
 )
 from windbreak.connector.kalshi.results import normalize_result
 from windbreak.connector.resilience import CONNECTOR_HALT_EVENT, MaintenanceHaltError
@@ -74,7 +75,7 @@ from windbreak.connector.semantics import (
 from windbreak.connector.snapshot import ConnectorEvent
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
     from typing import Any
 
     from windbreak.connector.kalshi.client import KalshiClient
@@ -105,6 +106,9 @@ _MAX_PAGES: Final = 1000
 #: (``KeyError``), an unparseable value (``ValueError``, e.g. a bad timestamp),
 #: or a wrong-typed money leaf (``TypeError`` from a scaled-integer unit).
 _MALFORMED_MARKET_ERRORS: Final = (KeyError, ValueError, TypeError)
+
+#: The market field that says which of Kalshi's exchanges it trades on.
+_EXCHANGE_FIELD: Final = "exchange_index"
 
 #: Message naming the milestone that wires the order path (place/cancel).
 _ORDER_PATH_DEFERRAL: Final = "the order path is deferred to milestone M4"
@@ -313,10 +317,13 @@ class _GateIndex:
         verdicts: Ticker to its refusal reason, or None when it is an allowed
             binary. First occurrence wins, matching the catalog scan this
             replaces.
+        exchanges: Ticker to the number of the exchange it trades on, or None when
+            the venue didn't say. Fixed for a market's life, like its type.
         observed_at: The instant the catalog behind these verdicts was read.
     """
 
     verdicts: Mapping[str, str | None]
+    exchanges: Mapping[str, int | None]
     observed_at: datetime
 
 
@@ -361,6 +368,7 @@ class KalshiConnector:
             client, self._paginate, clock=clock, subaccount=subaccount
         )
         self._open_as_of: datetime | None = None
+        self._stopped: frozenset[int] = frozenset()
         self._gate_index: _GateIndex | None = None
         self._named_gates: dict[str, _GateIndex] = {}
 
@@ -461,14 +469,41 @@ class KalshiConnector:
         Args:
             raw_markets: The raw market payloads, observed now.
         """
+        self._gate_index = self._index_of(raw_markets)
+
+    def _index_of(self, raw_markets: Iterable[Mapping[str, Any]]) -> _GateIndex:
+        """Work out what to remember about some just-observed markets.
+
+        Args:
+            raw_markets: The raw market payloads, observed now.
+
+        Returns:
+            Their verdicts and exchanges, stamped with this instant.
+        """
         verdicts: dict[str, str | None] = {}
+        exchanges: dict[str, int | None] = {}
         for raw in raw_markets:
             ticker = raw.get("ticker")
             if isinstance(ticker, str) and ticker not in verdicts:
                 verdicts[ticker] = gate_product(raw)
-        self._gate_index = _GateIndex(
-            verdicts=MappingProxyType(verdicts), observed_at=self._clock()
+                exchanges[ticker] = raw.get(_EXCHANGE_FIELD)
+        return _GateIndex(
+            verdicts=MappingProxyType(verdicts),
+            exchanges=MappingProxyType(exchanges),
+            observed_at=self._clock(),
         )
+
+    def _is_stopped(self, exchange: int | None) -> bool:
+        """Say whether a market's own exchange isn't trading (issue #699).
+
+        Args:
+            exchange: The number the market gave, or None when it gave none.
+
+        Returns:
+            Whether it is stopped. A market that doesn't say might be on a
+            stopped one, so it counts as stopped while any is.
+        """
+        return bool(self._stopped) and (exchange is None or exchange in self._stopped)
 
     def _require_allowed_binary(self, ticker: str) -> None:
         """Refuse ``ticker`` unless a fresh verdict calls it an offered binary.
@@ -484,14 +519,17 @@ class KalshiConnector:
             ticker: The market ticker to gate.
 
         Raises:
-            UnknownMarketError: If the ticker is refused or not offered.
-                Deliberately does not ledger a ``PRODUCT_REFUSED`` event, for
-                the reason given on :meth:`_gated_raw_market`.
+            UnknownMarketError: If the ticker is refused or not offered, or its
+                own exchange is stopped. Deliberately does not ledger a
+                ``PRODUCT_REFUSED`` event, for the reason given on
+                :meth:`_gated_raw_market`.
         """
         index = self._fresh_gate(ticker)
         if index is None:
             self._gated_raw_market(ticker)
-        elif index.verdicts[ticker] is not None:
+        elif index.verdicts[ticker] is not None or self._is_stopped(
+            index.exchanges[ticker]
+        ):
             raise UnknownMarketError(ticker)
 
     def _fresh_gate(self, ticker: str) -> _GateIndex | None:
@@ -533,7 +571,8 @@ class KalshiConnector:
         aborts the scan yet is never silently dropped. Every page of both
         ``/markets`` and ``/events`` is followed via their ``cursor``. Settled
         markets and generated combinations are never asked for. Only the
-        normalized binaries are returned.
+        normalized binaries are returned. A market whose own exchange is stopped
+        is recorded like a refused product.
 
         Returns:
             The normalized binary markets the venue currently offers.
@@ -546,6 +585,8 @@ class KalshiConnector:
         normalized: list[NormalizedMarket] = []
         for raw in self._raw_markets():
             reason = gate_product(raw)
+            if reason is None and self._is_stopped(raw.get(_EXCHANGE_FIELD)):
+                reason = "its exchange is not trading"
             if reason is not None:
                 self._record_refusal(raw, reason)
                 continue
@@ -578,17 +619,7 @@ class KalshiConnector:
             raw: The refused raw market payload.
             reason: Why the product was refused.
         """
-        event = ConnectorEvent(
-            event_type=PRODUCT_REFUSED_EVENT,
-            payload={
-                "ticker": raw.get("ticker"),
-                "event_ticker": raw.get("event_ticker"),
-                "reason": reason,
-                "raw_exchange_payload_hash": payload_hash(raw),
-            },
-            ts=_iso_timestamp(self._clock()),
-        )
-        self._record(event)
+        self._record_market(PRODUCT_REFUSED_EVENT, raw, reason)
 
     def _record_malformed(self, raw: Mapping[str, Any], exc: Exception) -> None:
         """Ledger one ``MARKET_MALFORMED`` event for an unnormalizable binary.
@@ -597,12 +628,25 @@ class KalshiConnector:
             raw: The binary market payload that failed to normalize.
             exc: The normalization failure, named in the ledgered reason.
         """
+        reason = f"{type(exc).__name__}: {exc}"
+        self._record_market(MARKET_MALFORMED_EVENT, raw, reason)
+
+    def _record_market(
+        self, event_type: str, raw: Mapping[str, Any], reason: str
+    ) -> None:
+        """Ledger one event about one raw market.
+
+        Args:
+            event_type: What happened to it.
+            raw: The raw market payload.
+            reason: Why.
+        """
         event = ConnectorEvent(
-            event_type=MARKET_MALFORMED_EVENT,
+            event_type=event_type,
             payload={
                 "ticker": raw.get("ticker"),
                 "event_ticker": raw.get("event_ticker"),
-                "reason": f"{type(exc).__name__}: {exc}",
+                "reason": reason,
                 "raw_exchange_payload_hash": payload_hash(raw),
             },
             ts=_iso_timestamp(self._clock()),
@@ -644,8 +688,9 @@ class KalshiConnector:
             The raw market payload when ``ticker`` is an offered, allowed binary.
 
         Raises:
-            UnknownMarketError: If the ticker is absent from the catalog or its
-                product type is refused by the allowlist. Deliberately does not
+            UnknownMarketError: If the ticker is absent from the catalog, its
+                product type is refused by the allowlist, or its own exchange is
+                stopped. Deliberately does not
                 ledger a ``PRODUCT_REFUSED`` event: a targeted lookup must not
                 flood the ledger (contrast :meth:`list_markets`), matching
                 :meth:`get_market`.
@@ -655,11 +700,11 @@ class KalshiConnector:
         ):
             if raw.get("ticker") != ticker:
                 continue
-            verdict = gate_product(raw)
-            self._named_gates[ticker] = _GateIndex(
-                verdicts=MappingProxyType({ticker: verdict}), observed_at=self._clock()
-            )
-            if verdict is not None:
+            index = self._index_of((raw,))
+            self._named_gates[ticker] = index
+            if index.verdicts[ticker] is not None or self._is_stopped(
+                index.exchanges[ticker]
+            ):
                 raise UnknownMarketError(ticker)
             return raw
         raise UnknownMarketError(ticker)
@@ -781,7 +826,8 @@ class KalshiConnector:
         Raises:
             MaintenanceHaltError: If the exchange is not open for trading.
             UnknownMarketError: If the ticker is refused (a non-binary product),
-                not offered, or the venue has no book for it.
+                not offered, or the venue has no book for it or one that can't be
+                right, which is ledgered as a ``MARKET_MALFORMED`` event.
         """
         self._ensure_operational()
         self._require_allowed_binary(ticker)  # refuse before fetching a book
@@ -790,12 +836,17 @@ class KalshiConnector:
         except KalshiApiError as exc:
             raise UnknownMarketError(ticker) from exc
         raw = cast("Mapping[str, object]", response.payload)
-        return normalize_order_book(ticker, raw, self._clock())
+        try:
+            return normalize_order_book(ticker, raw, self._clock())
+        except _MALFORMED_MARKET_ERRORS as exc:
+            self._record_malformed({"ticker": ticker, **raw}, exc)
+            raise UnknownMarketError(ticker) from exc
 
     def get_exchange_status(self) -> ExchangeStatus:
         """Return the exchange's current trading status."""
         response = self._client.get("exchange", "status")
         raw = cast("Mapping[str, object]", response.payload)
+        self._stopped = stopped_exchanges(raw)
         return normalize_exchange_status(raw, self._clock())
 
     def get_exchange_time(self) -> datetime:

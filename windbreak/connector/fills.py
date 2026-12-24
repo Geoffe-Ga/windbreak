@@ -314,28 +314,26 @@ def _consume_through_prints(
     """Return ``prints`` with ``amount`` of trade-through volume removed.
 
     Volume is drawn from the prints that trade strictly *through* ``limit``
-    (price ``<`` limit) highest price first, so the lowest-priced volume -- the
-    only volume a less aggressive resting buy can reach -- is preserved for it.
+    (price ``<`` limit) in the order given, highest price first, so the
+    lowest-priced volume -- the only volume a less aggressive resting buy can
+    reach -- is preserved for it.
     A touch print (price ``==`` limit) is never consumed. Consumed prints keep
     their original timestamp; only their remaining quantity shrinks.
 
     Args:
-        prints: The current trade-print pool, in the shared buy frame.
+        prints: The current trade-print pool, in the shared buy frame, highest
+            price first.
         limit: The claiming order's limit price.
         amount: The trade-through volume to remove, in contract-centis.
 
     Returns:
-        A new pool tuple-list with ``amount`` of through-volume removed.
+        A new pool in the same order with ``amount`` of through-volume removed.
     """
     pool = list(prints)
     remaining = amount
-    highest_price_first = sorted(
-        range(len(pool)), key=lambda index: pool[index].price.value, reverse=True
-    )
-    for index in highest_price_first:
+    for index, print_ in enumerate(prints):
         if remaining <= 0:
             break
-        print_ = pool[index]
         if print_.price >= limit or print_.quantity.value <= 0:
             continue
         take = min(remaining, print_.quantity.value)
@@ -376,7 +374,8 @@ def allocate_resting_fills(
     Returns:
         The realized fill per request, in the same order as ``requests``.
     """
-    pool: Sequence[TradePrint] = prints
+    # Taking volume never changes a price, so one sort serves every claim.
+    pool = sorted(prints, key=lambda print_: print_.price.value, reverse=True)
     fills: list[ContractCentis] = [ContractCentis(0)] * len(requests)
     priority = sorted(
         range(len(requests)),

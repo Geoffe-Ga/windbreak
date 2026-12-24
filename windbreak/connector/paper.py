@@ -106,12 +106,13 @@ from windbreak.connector.account_history import (
 )
 from windbreak.connector.fake import (
     _book_from_dict,
+    _fee_model_for,
     _load_balance_semantics,
     _load_balances,
     _load_exchange,
     _load_fee_models,
     _load_markets,
-    _parse_dt,
+    _market_named,
     _read_json,
 )
 from windbreak.connector.fills import (
@@ -150,9 +151,10 @@ from windbreak.numeric import (
     divide,
     money_from_price_and_count,
 )
+from windbreak.timekeeping import parse_instant
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
     from datetime import timedelta
     from enum import Enum
     from typing import Any, Literal
@@ -177,10 +179,6 @@ __all__ = [
     "ReplayExhaustedError",
     "TwoSidedPositionError",
 ]
-
-#: Fee-schedule key used when a market has no ticker-specific schedule (mirrors
-#: :data:`windbreak.connector.fake._DEFAULT_FEE_KEY`).
-_DEFAULT_FEE_KEY: Final[str] = "default"
 
 #: Pips in a full ``$1`` payout: a NO price is the complement ``10_000 - yes``.
 #: Public because :func:`_position_row` projects a NO holding into the YES frame
@@ -527,7 +525,7 @@ def _trade_print_from_dict(data: Mapping[str, Any]) -> TradePrint:
     return TradePrint(
         price=PricePips(data["price"]),
         quantity=ContractCentis(data["quantity"]),
-        ts=_parse_dt(data["ts"], field="ts"),
+        ts=parse_instant(data["ts"], "ts"),
     )
 
 
@@ -962,10 +960,7 @@ class PaperExchange:
 
     def get_market(self, ticker: str) -> NormalizedMarket:
         """Return the market for ``ticker`` or raise ``UnknownMarketError``."""
-        try:
-            return self.markets[ticker]
-        except KeyError as exc:
-            raise UnknownMarketError(ticker) from exc
+        return _market_named(self.markets, ticker)
 
     def event_of(self, ticker: str) -> str:
         """Return which event a market belongs to.
@@ -1518,7 +1513,7 @@ class PaperExchange:
         Returns:
             The ticker-specific fee model when present, else the default one.
         """
-        return self.fee_models.get(market_or_series, self.fee_models[_DEFAULT_FEE_KEY])
+        return _fee_model_for(self.fee_models, market_or_series)
 
     def advance(self) -> bool:
         """Consume every session's current step, then step each cursor forward.
@@ -1593,30 +1588,40 @@ class PaperExchange:
         Returns:
             A mapping from resting-order id to its realized fill this step.
         """
-        filled: dict[str, ContractCentis] = {}
-        for side in ("yes", "no"):
-            side_orders = [
-                order
-                for order in self._resting
-                if order.ticker == ticker and order.side == side
-            ]
-            if not side_orders:
-                continue
-            projected = [
-                self._resting_fill_inputs(order, step) for order in side_orders
-            ]
-            requests = tuple(
-                RestingFillRequest(limit, order.quantity, depth)
-                for order, (limit, _, depth) in zip(side_orders, projected, strict=True)
-            )
-            allocated = allocate_resting_fills(
-                requests,
-                projected[0][1],
-                max_participation_ppm=self.max_participation_ppm,
-            )
-            for order, fill in zip(side_orders, allocated, strict=True):
-                filled[order.id] = fill
-        return filled
+        by_side: dict[str, list[OpenOrder]] = {"yes": [], "no": []}
+        for order in self._resting:
+            if order.ticker == ticker:
+                by_side[order.side].append(order)
+        return {
+            order_id: fill
+            for orders in by_side.values()
+            if orders
+            for order_id, fill in self._allocate_one_side(orders, step)
+        }
+
+    def _allocate_one_side(
+        self, orders: list[OpenOrder], step: _SessionStep
+    ) -> Iterator[tuple[str, ContractCentis]]:
+        """Share one side's trade volume between its resting orders.
+
+        Args:
+            orders: The market's resting orders on that side, at least one.
+            step: The replay step supplying the book depth and trade prints.
+
+        Returns:
+            Each order's id with its realized fill.
+        """
+        projected = [self._resting_fill_inputs(order, step) for order in orders]
+        requests = tuple(
+            RestingFillRequest(limit, order.quantity, depth)
+            for order, (limit, _, depth) in zip(orders, projected, strict=True)
+        )
+        fills = allocate_resting_fills(
+            requests,
+            projected[0][1],
+            max_participation_ppm=self.max_participation_ppm,
+        )
+        return zip((order.id for order in orders), fills, strict=True)
 
     def _apply_resting_fill(
         self, order: OpenOrder, step: _SessionStep, filled: ContractCentis

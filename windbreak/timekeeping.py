@@ -60,6 +60,45 @@ def require_aware(value: datetime, field_name: str) -> None:
         )
 
 
+def parse_instant(value: str, field_name: str) -> datetime:
+    """Parse an ISO-8601 instant into UTC, refusing one with no offset.
+
+    ``datetime.fromisoformat`` returns a *naive* value for an offsetless
+    string, and ``astimezone`` would then read its wall clock as the host's
+    local time: the same text would mean different instants on two machines
+    (issue #392).
+
+    Args:
+        value: The text, with a UTC offset.
+        field_name: The field it came from, named in the error.
+
+    Returns:
+        The instant, in UTC.
+
+    Raises:
+        ValueError: If it isn't ISO-8601, or states no offset.
+    """
+    moment = datetime.fromisoformat(value)
+    require_aware(moment, field_name)
+    return moment.astimezone(UTC)
+
+
+def parse_optional_instant(value: str | None, field_name: str) -> datetime | None:
+    """Parse an instant that may not have been stated.
+
+    Args:
+        value: The text, or None when the source stated no such time.
+        field_name: The field it came from, named in the error.
+
+    Returns:
+        The instant in UTC, or None when there was none.
+
+    Raises:
+        ValueError: If there is one and it can't be read or has no offset.
+    """
+    return None if value is None else parse_instant(value, field_name)
+
+
 def iso_z(moment: datetime) -> str:
     """Render a timezone-aware datetime as ISO-8601 UTC with a trailing ``Z``.
 

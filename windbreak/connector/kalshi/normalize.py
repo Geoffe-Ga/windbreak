@@ -33,7 +33,6 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable, Mapping
-from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Final, cast
 
@@ -45,9 +44,11 @@ from windbreak.connector.models import (
 )
 from windbreak.ledger import canonical_json
 from windbreak.numeric import ContractCentis, PricePips
+from windbreak.timekeeping import parse_instant, parse_optional_instant
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from datetime import datetime
     from typing import Any, Literal
 
 #: Pips per US cent: a one-cent price increment is exactly 100 pips.
@@ -68,12 +69,14 @@ MIN_ORDER_CONTRACT_CENTIS: Final = 100
 #: in micro-dollars -- no float and no price ever enters the conversion.
 MICROS_PER_CONTRACT_NOTIONAL: Final = 1_000_000
 
-#: The full YES+NO price of a binary contract, in cents (a resolved dollar):
-#: a NO price of ``c`` cents implies a YES price of ``100 - c`` cents.
-_FULL_PRICE_CENTS: Final = 100
-
 #: Pips per dollar: also the full YES+NO price of a contract, in pips.
 PIPS_PER_DOLLAR: Final = 10_000
+
+#: The event fields that replace the series' own fees when they are set.
+_FEE_OVERRIDE_FIELDS: Final = ("fee_type_override", "fee_multiplier_override")
+
+#: How many values one price level holds: its price and its size.
+_LEVEL_LENGTH: Final = 2
 
 #: The exchange identifier stamped on every market this connector normalizes.
 KALSHI_EXCHANGE: Final = "kalshi"
@@ -104,73 +107,6 @@ MARKET_MALFORMED_EVENT: Final = "MARKET_MALFORMED"
 _STATUS_OPEN: Final = "open"
 _STATUS_PAUSED: Final = "paused"
 _STATUS_CLOSED: Final = "closed"
-
-
-def _parse_dt(value: str, *, field: str) -> datetime:
-    """Parse an offset-bearing ISO-8601 timestamp into a UTC datetime.
-
-    The offset is required, not defaulted. ``datetime.fromisoformat`` returns a
-    *naive* datetime for an offsetless string, and ``.astimezone(UTC)`` does not
-    raise on a naive value -- it reads the wall clock as the **host's** local
-    time, so the same payload would yield different instants on a developer's
-    laptop and in UTC-running CI (issue #392). For a market-lifecycle field such
-    as ``close_time`` that misreading can shift the instant across a date
-    boundary and make a closed market read as open.
-
-    Assuming UTC instead would only trade a loud wrong answer for a quiet one:
-    an exchange timestamp with no offset is unprovable evidence about when the
-    market closes, and unprovable evidence must never read as healthy (SPEC S1.1
-    invariant 2). So this refuses, and the caller vetoes: ``normalize_market``'s
-    ``ValueError`` degrades to a ledgered ``MARKET_MALFORMED`` event in
-    :meth:`~windbreak.connector.kalshi.adapter.KalshiConnector.list_markets`,
-    skipping that one market rather than aborting the scan.
-
-    Args:
-        value: An ISO-8601 string carrying a UTC offset, e.g.
-            ``2024-12-18T19:00:00Z`` or ``2024-12-18T14:00:00-05:00``.
-        field: The raw Kalshi field name ``value`` came from, named in the error
-            so an operator reading the ledgered event can locate it.
-
-    Returns:
-        The timezone-aware datetime, normalized to UTC.
-
-    Raises:
-        ValueError: If ``value`` is not parseable as ISO-8601, or parses to a
-            naive (offsetless) datetime.
-    """
-    parsed = datetime.fromisoformat(value)
-    # Naive means `tzinfo is None` *or* a `tzinfo` whose `utcoffset()` returns
-    # None -- Python's own definition, which `utcoffset()` reports in one call
-    # (issue #346's finding, applied here at parse time).
-    if parsed.utcoffset() is None:
-        raise ValueError(
-            f"Kalshi timestamp field {field!r} carries no UTC offset: {value!r}. "
-            "An offsetless exchange timestamp is unprovable evidence -- reading "
-            "its wall clock as the host's local time would silently shift the "
-            "instant by the host's offset -- so the market is refused rather "
-            "than normalized against a guessed timezone."
-        )
-    return parsed.astimezone(UTC)
-
-
-def _parse_optional_dt(value: str | None, *, field: str) -> datetime | None:
-    """Parse an optional offset-bearing ISO-8601 timestamp, preserving ``None``.
-
-    ``None`` means the venue stated no such time, which is a fact about the
-    market rather than an unprovable instant, so it passes through untouched.
-    A *present* value is held to :func:`_parse_dt`'s offset requirement.
-
-    Args:
-        value: An ISO-8601 string carrying a UTC offset, or None.
-        field: The raw Kalshi field name ``value`` came from, named in the error.
-
-    Returns:
-        The parsed UTC datetime, or None when ``value`` is None.
-
-    Raises:
-        ValueError: If ``value`` is present and offsetless or unparseable.
-    """
-    return None if value is None else _parse_dt(value, field=field)
 
 
 def payload_hash(raw: Mapping[str, object]) -> str:
@@ -413,6 +349,33 @@ def _category(market: Mapping[str, Any], event: Mapping[str, Any]) -> str:
     raise KeyError("category")
 
 
+def _require_usual_terms(market: Mapping[str, Any], event: Mapping[str, Any]) -> None:
+    """Refuse a market that charges or pays differently from the rest.
+
+    Every sum in the program takes the series' own fees and a contract that pays
+    one dollar. A market that says otherwise would be sized and priced wrongly.
+
+    Args:
+        market: The raw market payload.
+        event: The raw parent event, or an empty mapping when standalone.
+
+    Raises:
+        TypeError: If the contract's value isn't a decimal string.
+        ValueError: If the event has fees of its own, or the contract's value
+            isn't one dollar.
+    """
+    for field in _FEE_OVERRIDE_FIELDS:
+        if event.get(field) is not None:
+            raise ValueError(f"Kalshi field {field!r} is set: {event[field]!r}")
+    notional = market.get("notional_value_dollars")
+    if notional is None:
+        return
+    if dollars_to_pips(notional, "notional_value_dollars") != PIPS_PER_DOLLAR:
+        raise ValueError(
+            f"Kalshi field 'notional_value_dollars' is not one dollar: {notional!r}"
+        )
+
+
 def nothing_stated(_category: str) -> bool:
     """Accept no category: what holds until the owner states otherwise."""
     return False
@@ -462,11 +425,13 @@ def normalize_market(
         KeyError: If a required field, the volume or the category included, is
             missing.
         TypeError: If the secondary rules are present and not text.
-        ValueError: If a timestamp field carries no UTC offset, or an amount
-            isn't exact in this module's units.
+        ValueError: If a timestamp field carries no UTC offset, an amount
+            isn't exact in this module's units, or the contract costs or pays
+            something this program doesn't work out (issue #699).
     """
     market = _as_mapping(raw_market)
     event = _as_mapping(raw_event) if raw_event is not None else {}
+    _require_usual_terms(market, event)
     group_id = market["event_ticker"] if _is_grouped(raw_event) else None
     category = _category(market, event)
     return NormalizedMarket(
@@ -476,9 +441,9 @@ def normalize_market(
         title=_title(market, event),
         resolution_criteria=_resolution_criteria(market),
         category=category,
-        close_time=_parse_dt(market["close_time"], field="close_time"),
-        expected_resolution_time=_parse_optional_dt(
-            market.get("expected_expiration_time"), field="expected_expiration_time"
+        close_time=parse_instant(market["close_time"], "close_time"),
+        expected_resolution_time=parse_optional_instant(
+            market.get("expected_expiration_time"), "expected_expiration_time"
         ),
         market_type=_NORMALIZED_MARKET_TYPE,
         price_tick_pips=_tick_pips(market),
@@ -500,76 +465,73 @@ def _price_value(level: OrderBookLevel) -> int:
     return level.price.value
 
 
-def _yes_bid_level(pair: Sequence[int]) -> OrderBookLevel:
-    """Build a YES bid level from a raw ``[cents, count]`` pair.
+def _level(price_pips: int, centis: int) -> OrderBookLevel:
+    """Build one level, refusing a price or a size that can't be.
 
     Args:
-        pair: A raw ``[price_cents, contract_count]`` YES entry. A non-int
-            leaf (e.g. a float) fails loudly when wrapped in a unit type.
+        price_pips: The price as Kalshi sent it, in pips.
+        centis: The size, in contract-centis.
 
     Returns:
-        The YES bid level, priced in pips and sized in contract-centis.
+        The level.
+
+    Raises:
+        TypeError: If either isn't a whole number.
+        ValueError: If the price is outside zero to one dollar, or the size
+            isn't more than nothing (issue #699).
     """
-    cents, count = pair[0], pair[1]
-    return OrderBookLevel(
-        price=PricePips(cents * PRICE_PIPS_PER_CENT),
-        quantity=ContractCentis(count * CENTIS_PER_CONTRACT),
-    )
+    level = OrderBookLevel(price=PricePips(price_pips), quantity=ContractCentis(centis))
+    if not 0 <= price_pips <= PIPS_PER_DOLLAR:
+        raise ValueError(f"order book price is outside $0 to $1: {price_pips} pips")
+    if centis <= 0:
+        raise ValueError(f"order book size is not above zero: {centis} centis")
+    return level
 
 
-def _no_bid_as_yes_ask(pair: Sequence[int]) -> OrderBookLevel:
-    """Invert a raw NO bid ``[cents, count]`` pair into a YES ask level.
+def _as_yes_ask(no_bid: OrderBookLevel) -> OrderBookLevel:
+    """Turn a NO bid into the YES ask it is.
 
-    A resting NO bid at ``c`` cents is, in YES terms, an offer to sell YES at
-    ``100 - c`` cents, so it becomes a YES ask at that inverted price.
+    A bid of ``p`` for NO is an offer to sell YES at one dollar less ``p``.
 
     Args:
-        pair: A raw ``[price_cents, contract_count]`` NO entry.
+        no_bid: The bid, at its NO price.
 
     Returns:
-        The equivalent YES ask level, priced in pips and sized in
-        contract-centis.
+        The equivalent YES ask.
     """
-    cents, count = pair[0], pair[1]
-    yes_cents = _FULL_PRICE_CENTS - cents
-    return OrderBookLevel(
-        price=PricePips(yes_cents * PRICE_PIPS_PER_CENT),
-        quantity=ContractCentis(count * CENTIS_PER_CONTRACT),
-    )
-
-
-def _yes_bid_level_fp(pair: Sequence[object]) -> OrderBookLevel:
-    """Build a YES bid level from a ``[dollars, contracts]`` string pair.
-
-    Args:
-        pair: A raw ``yes_dollars`` entry, e.g. ``["0.5400", "120.00"]``.
-
-    Returns:
-        The YES bid level, priced in pips and sized in contract-centis.
-    """
-    return OrderBookLevel(
-        price=PricePips(
-            scaled_units(pair[0], PIPS_PER_DOLLAR, field="orderbook_fp price")
-        ),
-        quantity=ContractCentis(
-            scaled_units(pair[1], CENTIS_PER_CONTRACT, field="orderbook_fp count")
-        ),
-    )
-
-
-def _no_bid_as_yes_ask_fp(pair: Sequence[object]) -> OrderBookLevel:
-    """Invert a NO bid ``[dollars, contracts]`` string pair into a YES ask level.
-
-    Args:
-        pair: A raw ``no_dollars`` entry.
-
-    Returns:
-        The equivalent YES ask level: a NO bid at ``p`` offers YES at ``1 - p``.
-    """
-    no_bid = _yes_bid_level_fp(pair)
     return OrderBookLevel(
         price=PricePips(PIPS_PER_DOLLAR - no_bid.price.value),
         quantity=no_bid.quantity,
+    )
+
+
+def _level_from_cents(pair: Sequence[int]) -> OrderBookLevel:
+    """Read an older ``[cents, contracts]`` pair of whole numbers.
+
+    Args:
+        pair: The raw pair. A non-int leaf (e.g. a float) fails loudly when
+            wrapped in a unit type.
+
+    Returns:
+        The level, at the price of the side it was listed on.
+    """
+    cents, count = pair
+    return _level(cents * PRICE_PIPS_PER_CENT, count * CENTIS_PER_CONTRACT)
+
+
+def _level_from_dollars(pair: Sequence[object]) -> OrderBookLevel:
+    """Read a current ``[dollars, contracts]`` pair of decimal strings.
+
+    Args:
+        pair: The raw pair, e.g. ``["0.5400", "120.00"]``.
+
+    Returns:
+        The level, at the price of the side it was listed on.
+    """
+    dollars, count = pair
+    return _level(
+        scaled_units(dollars, PIPS_PER_DOLLAR, field="orderbook_fp price"),
+        scaled_units(count, CENTIS_PER_CONTRACT, field="orderbook_fp count"),
     )
 
 
@@ -583,24 +545,23 @@ def _raw_levels(
 
     Returns:
         The unsorted ``(yes_bids, yes_asks)`` levels.
+
+    Raises:
+        TypeError: If the payload holds no book, or one of the wrong shape. Read
+            as empty, it would say that nobody is offering anything.
     """
     current = raw.get("orderbook_fp")
-    if isinstance(current, Mapping):
-        return (
-            [_yes_bid_level_fp(pair) for pair in _raw_side(current, "yes_dollars")],
-            [_no_bid_as_yes_ask_fp(pair) for pair in _raw_side(current, "no_dollars")],
-        )
-    book = _order_book_map(raw)
+    book = raw.get("orderbook") if current is None else current
+    if not isinstance(book, Mapping):
+        raise TypeError(f"order book is missing or misshapen: {type(book).__name__}")
+    if current is None:
+        read, yes, no = _level_from_cents, "yes", "no"
+    else:
+        read, yes, no = _level_from_dollars, "yes_dollars", "no_dollars"
     return (
-        [_yes_bid_level(pair) for pair in _raw_side(book, "yes")],
-        [_no_bid_as_yes_ask(pair) for pair in _raw_side(book, "no")],
+        [read(pair) for pair in _raw_side(book, yes)],
+        [_as_yes_ask(read(pair)) for pair in _raw_side(book, no)],
     )
-
-
-def _order_book_map(raw: Mapping[str, object]) -> Mapping[str, object]:
-    """Return the raw ``orderbook`` sub-mapping, or an empty one when absent."""
-    inner = raw.get("orderbook")
-    return inner if isinstance(inner, Mapping) else {}
 
 
 def _raw_side(book: Mapping[str, object], key: str) -> list[Sequence[Any]]:
@@ -612,11 +573,18 @@ def _raw_side(book: Mapping[str, object], key: str) -> list[Sequence[Any]]:
 
     Returns:
         The raw price/count pairs for that side; an empty list when the side is
-        absent, None, or not a list.
+        absent or None, which is how Kalshi says that nobody is waiting there.
+
+    Raises:
+        TypeError: If the side isn't a list of pairs.
     """
     side = book.get(key)
-    if not isinstance(side, list):
+    if side is None:
         return []
+    if not isinstance(side, list) or not all(
+        isinstance(pair, list) and len(pair) == _LEVEL_LENGTH for pair in side
+    ):
+        raise TypeError(f"order book side {key!r} is not a list of pairs")
     return cast("list[Sequence[Any]]", side)
 
 
@@ -627,7 +595,7 @@ def normalize_order_book(
 
     YES levels become YES bids (best-first: descending price); NO levels invert
     into YES asks (best-first: ascending price). Absent, None, or empty sides
-    yield empty tuples rather than missing fields.
+    yield empty tuples rather than missing fields. A missing book is refused.
 
     Args:
         ticker: The market the book belongs to.
@@ -638,6 +606,10 @@ def normalize_order_book(
 
     Returns:
         The normalized order-book snapshot.
+
+    Raises:
+        TypeError: If the book is missing or misshapen, or a leaf has the wrong type.
+        ValueError: If a price or a size can't be right (issue #699).
     """
     bids, asks = _raw_levels(raw)
     yes_bids = tuple(sorted(bids, key=_price_value, reverse=True))
@@ -677,3 +649,25 @@ def normalize_exchange_status(
         The normalized exchange status.
     """
     return ExchangeStatus(status=_resolve_status(raw), fetched_at=fetched_at)
+
+
+def stopped_exchanges(raw: Mapping[str, object]) -> frozenset[int]:
+    """Return which of Kalshi's exchanges aren't trading (issue #699).
+
+    Kalshi runs several, and can stop one while its overall status stays open.
+
+    Args:
+        raw: The raw exchange-status payload.
+
+    Returns:
+        The numbers of the stopped ones. Empty when the payload lists none.
+
+    Raises:
+        KeyError: If one that isn't trading has no number.
+    """
+    shards = cast("Sequence[Mapping[str, Any]]", raw.get("exchange_index_statuses"))
+    return frozenset(
+        shard["exchange_index"]
+        for shard in shards or ()
+        if _resolve_status(shard) != _STATUS_OPEN
+    )
