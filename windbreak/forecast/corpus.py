@@ -278,6 +278,36 @@ def _load_documents(raw: Mapping[str, object], path: Path) -> dict[str, str]:
     return documents
 
 
+def _checked_urls(
+    urls: object, documents: Mapping[str, str], where: str
+) -> tuple[str, ...]:
+    """Read one subquestion's recorded URLs.
+
+    Args:
+        urls: The parsed entry.
+        documents: The already-loaded pages every URL must be among.
+        where: The file and entry, to open any error with.
+
+    Returns:
+        The URLs, in recorded order.
+
+    Raises:
+        CorpusFormatError: If the entry is not a list of strings, or names a URL
+            the corpus holds no document for.
+    """
+    if not isinstance(urls, list) or not all(isinstance(url, str) for url in urls):
+        msg = f"{where} must be a list of URL strings"
+        raise CorpusFormatError(msg)
+    unknown = [url for url in urls if url not in documents]
+    if unknown:
+        msg = (
+            f"{where} names {unknown[0]!r}, which "
+            f"this corpus holds no recorded document for"
+        )
+        raise CorpusFormatError(msg)
+    return tuple(urls)
+
+
 def _load_results(
     raw: Mapping[str, object], documents: Mapping[str, str], path: Path
 ) -> dict[str, tuple[str, ...]]:
@@ -304,20 +334,10 @@ def _load_results(
     if not isinstance(results, dict) or not results:
         msg = f"{path} needs a non-empty {_RESULTS_KEY!r} object"
         raise CorpusFormatError(msg)
-    loaded: dict[str, tuple[str, ...]] = {}
-    for query, urls in results.items():
-        if not isinstance(urls, list) or not all(isinstance(url, str) for url in urls):
-            msg = f"{path}: {_RESULTS_KEY}[{query!r}] must be a list of URL strings"
-            raise CorpusFormatError(msg)
-        unknown = [url for url in urls if url not in documents]
-        if unknown:
-            msg = (
-                f"{path}: {_RESULTS_KEY}[{query!r}] names {unknown[0]!r}, which "
-                f"this corpus holds no recorded document for"
-            )
-            raise CorpusFormatError(msg)
-        loaded[query] = tuple(urls)
-    return loaded
+    return {
+        query: _checked_urls(urls, documents, f"{path}: {_RESULTS_KEY}[{query!r}]")
+        for query, urls in results.items()
+    }
 
 
 def load_replay_corpus(directory: Path) -> ReplayCorpus:

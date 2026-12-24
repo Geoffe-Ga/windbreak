@@ -49,8 +49,9 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import TYPE_CHECKING, Final, NoReturn
+from typing import TYPE_CHECKING
 
+from windbreak.forecast._http_screen import is_http_success, reject_constant
 from windbreak.forecast.providers.http_cassettes import HttpRequest
 from windbreak.forecast.sanitize import screen_untrusted_text
 
@@ -69,12 +70,6 @@ _MAX_RESULTS_KEY = "max_results"
 #: The response-body field holding the candidate-URL array.
 _RESULTS_KEY = "results"
 
-#: Inclusive lower bound of the HTTP success (2xx) status range.
-_HTTP_SUCCESS_MIN: Final = 200
-
-#: Exclusive upper bound of the HTTP success (2xx) status range.
-_HTTP_SUCCESS_MAX_EXCLUSIVE: Final = 300
-
 
 @dataclass(frozen=True, slots=True)
 class LiveSearchConfig:
@@ -88,23 +83,6 @@ class LiveSearchConfig:
 
     endpoint_url: str
     max_results: int
-
-
-def _reject_constant(token: str) -> NoReturn:
-    """Reject a non-finite JSON constant token (``Infinity``/``NaN``).
-
-    Installed as ``json.loads(..., parse_constant=...)`` so a non-standard
-    constant -- which ``json.loads`` would otherwise materialize as a real
-    Python ``float`` -- fails the parse instead of smuggling a float onto the
-    money/probability path.
-
-    Args:
-        token: The non-finite constant token the parser encountered.
-
-    Raises:
-        ValueError: Always.
-    """
-    raise ValueError(f"non-finite JSON constant is banned, got {token!r}")
 
 
 def _canonical_request_body(query: str, max_results: int) -> str:
@@ -128,6 +106,22 @@ def _canonical_request_body(query: str, max_results: int) -> str:
     )
 
 
+def _listed_urls(payload: object) -> list[str]:
+    """Return the ``results`` strings of a parsed response.
+
+    Args:
+        payload: The parsed response body.
+
+    Returns:
+        The strings in order, or none at all unless ``payload`` is an object
+        whose ``results`` is a list of nothing but strings.
+    """
+    results = payload.get(_RESULTS_KEY) if isinstance(payload, dict) else None
+    if not isinstance(results, list):
+        return []
+    return results if all(isinstance(entry, str) for entry in results) else []
+
+
 def _extract_results(raw_body: str) -> tuple[str, ...]:
     """Extract the string-URL ``results`` tuple from a response body, or ``()``.
 
@@ -145,17 +139,11 @@ def _extract_results(raw_body: str) -> tuple[str, ...]:
         return ()
     try:
         payload = json.loads(
-            raw_body, parse_float=Decimal, parse_constant=_reject_constant
+            raw_body, parse_float=Decimal, parse_constant=reject_constant
         )
     except ValueError:
         return ()
-    if not isinstance(payload, dict):
-        return ()
-    results = payload.get(_RESULTS_KEY)
-    if not isinstance(results, list) or not all(
-        isinstance(entry, str) for entry in results
-    ):
-        return ()
+    results = _listed_urls(payload)
     # Re-screen each *decoded* URL: the whole-body screen above runs on the raw
     # bytes, so a delimiter/tool-call marker smuggled through JSON ``\uXXXX``
     # escapes (which ``json.loads`` decodes into a real token) would otherwise
@@ -197,8 +185,6 @@ class LiveSearchTransport:
             body=_canonical_request_body(query, self._config.max_results),
         )
         response = self._transport.send(request)
-        if not (
-            _HTTP_SUCCESS_MIN <= response.status_code < _HTTP_SUCCESS_MAX_EXCLUSIVE
-        ):
+        if not is_http_success(response.status_code):
             return ()
         return _extract_results(response.body)

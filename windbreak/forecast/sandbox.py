@@ -12,7 +12,7 @@ tool-use turn) cannot smuggle in a third capability, cannot widen the site rule,
 and cannot escape the on-disk cache jail, because those constraints live in code
 the model never gets to rewrite.
 
-Three seams enforce the boundary:
+Two checks enforce the boundary:
 
 * **Site rule** -- :meth:`ResearchTools.fetch` puts every URL to its
   :class:`ReadableSites` first, which refuses any non-http(s) scheme, missing
@@ -24,12 +24,10 @@ Three seams enforce the boundary:
 * **Path jail** -- :class:`ResearchCache` resolves every candidate write path
   and refuses (:class:`SandboxPathViolationError`) anything that lands outside its
   root, defeating absolute names, ``..`` traversal, and symlink escapes.
-* **Final capability surface** -- :func:`tool_registry` exposes exactly
-  ``{"search", "fetch"}`` (the two egress primitives) as a read-only mapping.
-  Citation verification is not a sandbox capability: it is performed
-  pipeline-side by :func:`windbreak.forecast.citations.verify_citation` as a
-  composition over the egress-guarded ``fetch`` primitive, keeping SPEC S8.3
-  citation-verification traceability while the sandbox surface stays minimal.
+
+Citation verification is not a sandbox capability: it is performed pipeline-side
+by :func:`windbreak.forecast.citations.verify_citation` as a composition over
+:meth:`ResearchTools.fetch`, so its reads pass the same two checks (SPEC S8.3).
 """
 
 from __future__ import annotations
@@ -39,12 +37,11 @@ import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from types import MappingProxyType
 from typing import TYPE_CHECKING, NamedTuple, Protocol
 from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping
+    from collections.abc import Iterable
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -566,26 +563,6 @@ class ResearchTools:
                 "its payload was not archived",
                 type(error).__name__,
             )
-
-
-def tool_registry(tools: ResearchTools) -> Mapping[str, Callable[..., object]]:
-    """Return the read-only tool registry backed by ``tools``.
-
-    The mapping surface is exactly ``{"search", "fetch"}`` and is wrapped in
-    :class:`types.MappingProxyType`, so a caller can neither add a third
-    capability nor rebind an existing one.
-
-    Args:
-        tools: The capability object whose bound methods back the registry.
-
-    Returns:
-        A read-only mapping of tool name to the bound method implementing it.
-    """
-    tools_by_name: dict[str, Callable[..., object]] = {
-        "search": tools.search,
-        "fetch": tools.fetch,
-    }
-    return MappingProxyType(tools_by_name)
 
 
 def build_research_tools(

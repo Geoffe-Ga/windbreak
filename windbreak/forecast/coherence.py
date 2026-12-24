@@ -25,6 +25,7 @@ from windbreak.forecast.records import (
     COHERENCE_NOT_COMPARED,
     COHERENCE_OFF,
     _require_non_empty,
+    _require_non_negative_count,
     _require_ppm,
 )
 
@@ -43,25 +44,6 @@ _PPM_SCALE = 1_000_000
 #: How far from 100% a set may be, in ppm. Each number carries its own error, so
 #: a set of honest ones rarely lands on it.
 SET_TOLERANCE_PPM: Final = 100_000
-
-
-def _require_non_negative_int(value: object, field_name: str) -> None:
-    """Guard that a value is a true, non-negative integer (never a ``bool``).
-
-    Args:
-        value: The candidate value.
-        field_name: The owning field's name, surfaced in the error message.
-
-    Raises:
-        TypeError: If ``value`` is a ``bool`` or is not an ``int``.
-        ValueError: If ``value`` is negative. The message names ``field_name``.
-    """
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise TypeError(
-            f"{field_name} must be a non-bool int, got {type(value).__name__}"
-        )
-    if value < 0:
-        raise ValueError(f"{field_name} must be non-negative, got {value}")
 
 
 def _validate_other_bucket(other_bucket_ppm: int | None) -> None:
@@ -122,7 +104,7 @@ class GroupCoherenceResult:
         _require_ppm(self.raw_probability_ppm, "raw_probability_ppm")
         _require_ppm(self.normalized_probability_ppm, "normalized_probability_ppm")
         _require_non_empty(self.outcome_key, "outcome_key")
-        _require_non_negative_int(
+        _require_non_negative_count(
             self.coherence_group_sum_ppm, "coherence_group_sum_ppm"
         )
         if self.coherence_flag and self.eligible_for_live:
@@ -156,7 +138,7 @@ def _validate_group_inputs(
     """
     if not votes_ppm:
         raise ValueError("votes_ppm must be a non-empty mapping")
-    _require_non_negative_int(tolerance_ppm, "tolerance_ppm")
+    _require_non_negative_count(tolerance_ppm, "tolerance_ppm")
     _validate_other_bucket(other_bucket_ppm)
     if OTHER_BUCKET_KEY in votes_ppm:
         raise ValueError(

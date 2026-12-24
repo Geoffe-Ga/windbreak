@@ -21,6 +21,7 @@ import json
 from decimal import Decimal
 from typing import TYPE_CHECKING, Final, NamedTuple, NoReturn
 
+from windbreak.forecast._http_screen import is_http_success, reject_constant
 from windbreak.forecast.budget import TokenUsage
 from windbreak.forecast.providers.base import (
     ProviderHTTPError,
@@ -38,14 +39,6 @@ _USAGE_KEY = "usage"
 
 #: The HTTP method every chat-completion request uses.
 _REQUEST_METHOD = "POST"
-
-#: Inclusive lower bound of the HTTP success (2xx) status range: a response
-#: below it is rejected fast, before any body parsing.
-_HTTP_SUCCESS_MIN: Final = 200
-
-#: Exclusive upper bound of the HTTP success (2xx) status range: a response
-#: reaching it (300+) is rejected fast, before any body parsing.
-_HTTP_SUCCESS_MAX_EXCLUSIVE: Final = 300
 
 #: Request-body top-level keys (a closed, deterministic set).
 _MESSAGES_KEY = "messages"
@@ -94,23 +87,6 @@ def reject_malformed(fingerprint: str) -> NoReturn:
         ProviderMalformedResponseError: Always.
     """
     raise ProviderMalformedResponseError(fingerprint)
-
-
-def reject_constant(token: str) -> NoReturn:
-    """Reject a non-finite JSON constant token (``Infinity``/``NaN``).
-
-    Installed as ``json.loads(..., parse_constant=...)`` so a non-standard
-    constant -- which ``json.loads`` would otherwise materialize as a real
-    Python ``float`` -- fails the parse instead of smuggling a float onto the
-    probability path.
-
-    Args:
-        token: The non-finite constant token the parser encountered.
-
-    Raises:
-        ValueError: Always.
-    """
-    raise ValueError(f"non-finite JSON constant is banned, got {token!r}")
 
 
 def build_chat_request_body(
@@ -177,7 +153,7 @@ def fetch_envelope(
         HttpRequest(method=_REQUEST_METHOD, url=endpoint_url, body=body)
     )
     fingerprint = fingerprint_response(response.body)
-    if not (_HTTP_SUCCESS_MIN <= response.status_code < _HTTP_SUCCESS_MAX_EXCLUSIVE):
+    if not is_http_success(response.status_code):
         raise ProviderHTTPError(response.status_code, fingerprint)
     try:
         payload = json.loads(

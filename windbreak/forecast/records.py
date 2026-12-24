@@ -173,14 +173,14 @@ def _require_screened_ticker(value: str) -> None:
 
 
 def _require_non_negative_count(value: int, field_name: str) -> None:
-    """Guard that a count field is a true, non-negative integer.
+    """Guard that a field is a true, non-negative integer.
 
     Mirrors :func:`_require_ppm`'s bool/int convention: a stray ``bool`` (an
-    ``int`` subclass) must never masquerade as a citation count, so it is
-    rejected before the range check.
+    ``int`` subclass) must never masquerade as a number, so it is rejected
+    before the range check.
 
     Args:
-        value: The candidate count.
+        value: The candidate value.
         field_name: The owning field's name, surfaced in the error message.
 
     Raises:
@@ -416,16 +416,26 @@ class ForecastRecord:
             raise ValueError(
                 f"triage_stage must be one of {{{allowed}}}, got {self.triage_stage!r}"
             )
-        if self.triage_stage == _TRIAGE_ONLY_STAGE and self.eligible_for_live:
+        if self.eligible_for_live:
+            self._require_nothing_bars_live()
+
+    def _require_nothing_bars_live(self) -> None:
+        """Refuse a live-eligible record that has a reason not to be.
+
+        Raises:
+            ValueError: If the record is triage-only, is flagged incoherent, or
+                abstained.
+        """
+        if self.triage_stage == _TRIAGE_ONLY_STAGE:
             raise ValueError(
                 f"triage_stage={self.triage_stage!r} records are permanently "
                 "live-ineligible; eligible_for_live must be False"
             )
-        if self.coherence_flag and self.eligible_for_live:
+        if self.coherence_flag:
             raise ValueError(
                 "eligible_for_live must be False when coherence_flag is True"
             )
-        if self.abstention_reason is not None and self.eligible_for_live:
+        if self.abstention_reason is not None:
             raise ValueError(
                 "eligible_for_live must be False when abstention_reason is set"
             )

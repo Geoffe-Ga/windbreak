@@ -32,7 +32,9 @@ import json
 from datetime import datetime
 from decimal import Decimal
 from html.parser import HTMLParser
-from typing import TYPE_CHECKING, NoReturn
+from typing import TYPE_CHECKING
+
+from windbreak.forecast._http_screen import reject_constant
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -52,22 +54,6 @@ _DATE_NAME = "date"
 #: The UTC-offset spelling ``datetime.fromisoformat`` accepts in place of ``Z``.
 _UTC_SUFFIX = "+00:00"
 _ZULU_SUFFIX = "Z"
-
-
-def _reject_constant(token: str) -> NoReturn:
-    """Reject a non-finite JSON constant token (``Infinity``/``NaN``).
-
-    Installed as ``json.loads(..., parse_constant=...)`` so a non-standard
-    constant -- which ``json.loads`` would otherwise materialize as a real
-    Python ``float`` -- fails the parse instead of smuggling a float in.
-
-    Args:
-        token: The non-finite constant token the parser encountered.
-
-    Raises:
-        ValueError: Always.
-    """
-    raise ValueError(f"non-finite JSON constant is banned, got {token!r}")
 
 
 class _PublicationDateParser(HTMLParser):
@@ -167,7 +153,7 @@ def _json_ld_date_candidates(blocks: list[str]) -> Iterator[str]:
     for block in blocks:
         try:
             parsed = json.loads(
-                block, parse_float=Decimal, parse_constant=_reject_constant
+                block, parse_float=Decimal, parse_constant=reject_constant
             )
         except ValueError:
             continue
