@@ -115,6 +115,7 @@ def bills(monkeypatch: pytest.MonkeyPatch) -> _Bills:
         return _record(market_ticker=candidate.ticker, created_at=created_at)
 
     monkeypatch.setattr(loop, "_forecast_stage", forecast_stage)
+    monkeypatch.setattr(loop, "_label_stage", lambda *_: None)
     return bills
 
 

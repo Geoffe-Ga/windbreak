@@ -3487,6 +3487,9 @@ def _build_paper_on_beat(
     derive from ``--paper-live-ticker``, so this call site cannot supply half a
     live configuration (issue #343).
 
+    A run that asks a real AI thinks beside the loop, because an answer takes
+    minutes and the beats must not wait for it (issue #670).
+
     The ``dispatcher`` closes issue #444. ``build_paper_deps`` threads it into
     the read-only verification cycle, whose mismatch and unknown-jurisdiction
     alerts are the only alerting surface the loop itself has; until it was
@@ -3507,6 +3510,7 @@ def _build_paper_on_beat(
     """
     from windbreak.scheduler.loop import build_paper_deps, run_single_tick
 
+    provider_http = _resolve_provider_http(config)
     deps = build_paper_deps(
         books_dir=args.paper_books_dir,
         cassette_path=args.cassette_path,
@@ -3515,8 +3519,9 @@ def _build_paper_on_beat(
         config=config,
         market_data=_resolve_paper_market_data(args, config),
         live_ticker=args.paper_live_ticker,
-        provider_http=_resolve_provider_http(config),
+        provider_http=provider_http,
         dispatcher=dispatcher,
+        think_in_background=provider_http is not None,
     )
 
     _log_order_checks(config, args.process)

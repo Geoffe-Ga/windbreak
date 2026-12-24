@@ -1876,6 +1876,15 @@ so once a day: `due_because` is `first`, `schedule` or `price_move`, and
 limit buys fewer forecasts than the screen finds markets for: lower
 `screener.max_candidates_per_tick`, raise `every_hours`, or raise the limit.
 
+A live forecast takes minutes, so it is made beside the loop, one at a time (issue
+#670). The beats go on, and so does the off switch. The first beat after the answer
+is in fetches a fresh price and decides on that. `windbreak kill` doesn't interrupt
+a question that was asked, because it is charged for either way: its answer and its
+cost still go on the ledger, and nothing is bet on it. A normal stop (`Ctrl-C`,
+SIGTERM, `--max-beats`) ends the loop at once, but the process waits for that answer
+before it exits. If something kills the process sooner, what that one forecast cost
+is missing from the ledger, though not from the AI company's bill.
+
 A restart buys nothing twice. The loop reads back when it last asked about each
 market, and the whole of any forecast that still stands from its
 `ForecastRecorded` row.
