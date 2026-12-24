@@ -18,6 +18,7 @@ import ast
 import configparser
 import fnmatch
 import inspect
+import re
 import shlex
 import shutil
 import subprocess
@@ -492,3 +493,21 @@ def run_docker_compose_config(
         check=False,
         env=env,
     )
+
+
+def readme_kill_transcript() -> tuple[str, dict[str, str]]:
+    """Read what the README says a killed service does to the others (issue #478).
+
+    Returns:
+        The service its transcript kills, and the state it then prints for each.
+    """
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    transcript = re.search(
+        r"^\$ docker compose \S+ \S+ kill (\S+)\n"
+        r"^\$ docker compose \S+ \S+ ps -a .*\n((?:deploy-.*\n)+)",
+        readme,
+        re.MULTILINE,
+    )
+    assert transcript is not None, "README.md no longer prints the kill transcript"
+    victim, printed = transcript.groups()
+    return victim, dict(re.findall(r"^deploy-(.+)-1 +(\w+)$", printed, re.MULTILINE))

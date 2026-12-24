@@ -52,7 +52,12 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from tests.deploy.artifacts import COMPOSE_PATH, DOCKERFILE_PATH, REPO_ROOT
+from tests.deploy.artifacts import (
+    COMPOSE_PATH,
+    DOCKERFILE_PATH,
+    REPO_ROOT,
+    readme_kill_transcript,
+)
 from tests.e2e.harness import (
     docker_skip_reason,
     read_ledger_records,
@@ -543,7 +548,7 @@ def test_compose_up_brings_all_four_services_to_running(
 def test_killing_one_service_leaves_the_other_three_running(
     compose_stack: None,
 ) -> None:
-    """Claim 5: process isolation, the transcript README.md:150-156 prints.
+    """Claim 5: process isolation, just as the README's transcript prints it.
 
     ARCHITECTURE.md:11 -- "killing one process must never kill another". The
     kill is confirmed to have landed -- the victim reaches ``exited`` with
@@ -554,7 +559,7 @@ def test_killing_one_service_leaves_the_other_three_running(
         compose_stack: The running four-service stack.
     """
     _wait_for_all_running()
-    victim = "pipeline"
+    victim, printed_states = readme_kill_transcript()
     survivors = sorted(EXPECTED_SERVICES - {victim})
     before_ids = _container_ids()
 
@@ -573,9 +578,8 @@ def test_killing_one_service_leaves_the_other_three_running(
     after_ids = _container_ids()
     after_counts = _restart_counts()
 
-    assert [after_states[service] for service in survivors] == ["running"] * len(
-        survivors
-    )
+    assert after_states == {victim: "exited", **dict.fromkeys(survivors, "running")}
+    assert after_states == printed_states, "README.md prints a state that isn't so"
     assert [after_ids[service] for service in survivors] == [
         before_ids[service] for service in survivors
     ]
