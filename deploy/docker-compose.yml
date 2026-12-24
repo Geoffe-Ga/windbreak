@@ -35,6 +35,9 @@
 # kernel's cash/position reconciliation, not citation verification),
 # EquitySampled, PositionsSnapshotRecorded and heartbeat records. That is a
 # live, hash-chained, non-empty ledger -- and it is not a trade.
+# POWER CUTS (issue #693). `on-failure` doesn't start a container again when the
+# machine itself comes back, so every service says `unless-stopped`: it restarts
+# after a failure and after a power cut, and stays down when you stop it.
 x-build: &build
   context: ..
   dockerfile: Dockerfile
@@ -57,7 +60,7 @@ services:
       - /var/lib/windbreak/ledger/windbreak.db
       - --report-dir
       - /var/lib/windbreak/reports
-    restart: on-failure
+    restart: unless-stopped
     volumes:
       - ledger:/var/lib/windbreak/ledger
       - reports:/var/lib/windbreak/reports
@@ -65,28 +68,28 @@ services:
   riskkernel:
     build: *build
     command: ["windbreak", "run", "--process", "riskkernel"]
-    restart: on-failure
+    restart: unless-stopped
     volumes:
       - ledger:/var/lib/windbreak/ledger
 
   order-gateway:
     build: *build
     command: ["windbreak", "run", "--process", "order_gateway"]
-    restart: on-failure
+    restart: unless-stopped
     volumes:
       - ledger:/var/lib/windbreak/ledger
 
   dashboard:
     build: *build
     command: ["windbreak", "run", "--process", "dashboard"]
-    restart: on-failure
+    restart: unless-stopped
     environment:
       # Never a literal: the token is interpolated from the operator's
       # environment, because config is hash-chained into the ledger and nothing
       # written there can ever be redacted. Compose's `:?` required-variable
       # form fails the whole invocation before a container exists, rather than
       # letting the dashboard exit 1 on the missing token and crash-loop under
-      # `restart: on-failure` while `ps -a` reads as deployed (issue #446).
+      # its restart policy while `ps -a` reads as deployed (issue #446).
       WINDBREAK_DASHBOARD_TOKEN: ${WINDBREAK_DASHBOARD_TOKEN:?set WINDBREAK_DASHBOARD_TOKEN to the dashboard bearer token}
     # Dashboard reads the ledger without any trade authority (SPEC S5.1),
     # so its ledger mount is read-only. It therefore ships WITHOUT

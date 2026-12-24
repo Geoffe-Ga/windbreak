@@ -791,6 +791,7 @@ resumes on the first beat after it ends:
 | The account can't be read | `VerificationUnreadable`, one `outage` alert, and every bet is refused |
 | The exchange has paused or closed | Every bet is refused as "exchange not open for trading" |
 | The AI doesn't answer | The market is asked about again an hour later |
+| The disk is nearly full | The beat does nothing (`mode=DISK_FULL`), and one `disk halt` alert says how much room it needs |
 
 **Stopping the PAPER loop with the kill switch (issue #441).**
 `windbreak kill --state-dir <dir>` writes a `KILL` file, and the PAPER loop
@@ -1572,6 +1573,7 @@ it.
 
 - **One stop is one message.** The alarms that follow from it are logged and
   recorded, not sent. Once the bot has run again, the next stop is sent.
+- **What it warns you of ahead of time** is in "Disk, keys and power cuts" below.
 - **Alerts with nothing for you to do** (a mode change, a refused bet, a pause for
   the day, the profit advisory the statement already carries) are only logged and
   recorded. Their ledger row names the `log-only` sink with `fallback: false`:
@@ -1581,7 +1583,29 @@ it.
 - **An outage is the one message that may need nothing from you.** It is sent once,
   as `outage`, and the bot carries on when it's over (issue #673).
 - `OwnerMessageSent` rows on the ledger are why a restart repeats nothing.
+  Without a sink the log counts as sent, so set one up before the first payday: what
+  was already logged isn't sent again.
+- **The same words** come again after a week if nothing was put right.
 - `windbreak alert-test` sends any type, held back or not.
+
+### Disk, keys and power cuts (issue #693)
+
+- **Disk.** Betting stops when the ledger's disk has less free room than
+  `ops.min_free_disk_mb`. You are told at twice that, before anything stops. Once
+  that much is free again the bot goes on by itself. Meanwhile its heartbeat line
+  says `mode=DISK_FULL`.
+- **Keys.** Only you know when a key runs out, so write it down and you are told two
+  weeks ahead, once. Name the environment variable, never the key itself:
+
+  ```yaml
+  ops:
+    key_last_days:
+      - {key: OPENAI_API_KEY, last_day: 2027-03-15}
+  ```
+
+- **Power cuts.** Both shipped setups start again with the machine: the systemd
+  units once enabled, and the containers as long as Docker itself starts at boot.
+  Containers you stopped yourself stay stopped.
 
 ### Configure a sink
 
@@ -2175,7 +2199,7 @@ recorded tamper-evidently rather than living in a shell history.
 **The day's spend now survives a restart (issue #442).** `build_research_budget`
 folds this ledger's `ResearchSpendRecorded` rows into the day counter the
 process opens with, at startup *and* at the head of every tick. Before that, day
-spend lived only in process memory: with `restart: on-failure` in
+spend lived only in process memory: with `restart: unless-stopped` in
 `deploy/docker-compose.yml` and `Restart=on-failure` in every
 `deploy/systemd/*.service`, the per-day ceiling was really a **per-process**
 ceiling and the process count per day is unbounded. It is now genuinely per-day,
@@ -2219,7 +2243,7 @@ is not one this build knows how to read.
   the log states is the ceiling the loop will actually enforce.
 
 This is a deliberate reversal. Letting the refusal escape stopped
-`build_paper_deps` from composing at all, which under the `restart: on-failure`
+`build_paper_deps` from composing at all, which under the `restart: unless-stopped`
 of `deploy/docker-compose.yml` and the `Restart=on-failure` of every
 `deploy/systemd/*.service` is an unbounded crash loop -- over a row that cannot
 be removed from an append-only hash-chained ledger. **A loop that cannot start

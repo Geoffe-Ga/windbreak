@@ -68,16 +68,24 @@ _MEMBER_NAME_TO_VALUE = {
     "GATE_COMPUTATION_MISMATCH": "gate computation mismatch",
 }
 
-#: The members beyond the closed SPEC S14 set: one from SPEC T12 (issue #186), and
-#: the two messages an ordinary month brings (issue #690), and an outage (#673).
+#: The members beyond the closed SPEC S14 set: one from SPEC T12 (issue #186), the two
+#: messages an ordinary month brings (issue #690), an outage (issue #673), and two
+#: warnings (issue #693).
 _EXTRA_ALERTS = frozenset(
-    {"gate computation mismatch", "payday reminder", "monthly statement", "outage"}
+    {
+        "gate computation mismatch",
+        "payday reminder",
+        "monthly statement",
+        "outage",
+        "disk nearly full",
+        "key about to stop working",
+    }
 )
 
 
-def test_alert_type_has_exactly_18_members() -> None:
-    """The 14 SPEC S14 members, 1 SPEC T12 addition, 2 monthly messages, an outage."""
-    assert len(AlertType) == 18
+def test_alert_type_has_exactly_20_members() -> None:
+    """The 14 SPEC S14 members, 1 SPEC T12 addition and 5 for the owner's own plan."""
+    assert len(AlertType) == 20
 
 
 def test_alert_type_values_are_a_strict_superset_of_spec_section_14() -> None:
@@ -86,7 +94,7 @@ def test_alert_type_values_are_a_strict_superset_of_spec_section_14() -> None:
 
 
 def test_alert_type_extras_beyond_spec_s14_are_exactly_the_known_ones() -> None:
-    """The only members beyond the closed SPEC S14 set are the four known ones.
+    """The only members beyond the closed SPEC S14 set are the six known ones.
 
     Pins the extra precisely so a future stray `AlertType` member (added
     without updating this fence) trips this test.

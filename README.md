@@ -184,7 +184,9 @@ docker compose -f deploy/docker-compose.yml up -d
 ```
 
 Starts four services — `pipeline`, `riskkernel`, `order-gateway`, `dashboard`
-— each built from the repo-root `Dockerfile` with `restart: on-failure`. The
+— each built from the repo-root `Dockerfile` with `restart: unless-stopped`, so
+they come back after a failure or a power cut (once Docker itself starts with the
+machine). The
 build context is the repo root, set explicitly as `context: ..`: Compose
 resolves a relative context against the *compose file's own* directory, so the
 previous `build: .` meant `deploy/`, which holds no `Dockerfile`, and `up -d`
@@ -283,7 +285,7 @@ config is ledgered and a secret there would leak into the hash chain; a
 missing or blank token exits the process with code 1 — so the compose file
 declares the variable in Compose's required form (`${WINDBREAK_DASHBOARD_TOKEN:?...}`),
 which refuses the whole invocation before any container exists rather than
-letting the service crash-loop under `restart: on-failure`. Pass
+letting the service crash-loop under its restart policy. Pass
 `--ledger-path` to back the status line and read-model views (positions,
 equity, decisions, ...) with a live ledger; without it, `/` reports
 `RESEARCH` / `never` and every view renders its "no data yet" placeholder.

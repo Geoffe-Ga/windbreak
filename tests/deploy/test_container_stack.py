@@ -18,7 +18,7 @@ failure report says *which* claim broke:
 * the dashboard is the only publisher, and only on loopback -- SPEC S5.1 (6);
 * the shared ledger volume is writable by `pipeline` and read-only for
   `dashboard`, proven by attempting the write (7);
-* `restart: on-failure` is the policy the daemon applied, and that policy does
+* `restart: unless-stopped` is the policy the daemon applied, and that policy does
   restart a genuinely failing container while `no` does not (8a, 8b).
 
 ONE FINDING FELL OUT OF WRITING THIS. Issue #468 asks claim 8 to be proven by
@@ -110,7 +110,7 @@ SETTLE_TIMEOUT_SECONDS = 120.0
 #: Seconds the stack must hold `running` before test 4 believes it.
 #:
 #: Not a guess at how long startup takes -- `wait_until` already handled that.
-#: This is a soak: `restart: on-failure` makes a crash-looping service pass
+#: This is a soak: `restart: unless-stopped` makes a crash-looping service pass
 #: through `running` on every cycle, so a single sample cannot tell a healthy
 #: stack from a broken one.
 STABILITY_SOAK_SECONDS = 5.0
@@ -276,7 +276,7 @@ def _assert_stable_for(
     Distinct from :func:`~tests.e2e.harness.wait_until`, which waits for a
     condition to *become* true. Here the condition is already true and the
     question is whether it stays that way -- which is the only way to tell a
-    healthy service from one `restart: on-failure` keeps resurrecting.
+    healthy service from one `restart: unless-stopped` keeps resurrecting.
 
     Args:
         predicate: Zero-argument condition, sampled repeatedly.
@@ -517,7 +517,7 @@ def test_compose_up_brings_all_four_services_to_running(
 ) -> None:
     """Claim 4: every declared service reaches `running` and stays there.
 
-    The soak is what makes this mean something. `restart: on-failure` cycles a
+    The soak is what makes this mean something. `restart: unless-stopped` cycles a
     crash-looping container back through `running`, so one sample would report
     a green stack that is in fact dying every few seconds.
 
@@ -648,10 +648,10 @@ def test_the_ledger_volume_is_writable_by_pipeline_and_read_only_for_dashboard(
     assert "Read-only file system" in read_only.stderr
 
 
-def test_every_service_carries_the_on_failure_restart_policy(
+def test_every_service_carries_the_shipped_restart_policy(
     compose_stack: None,
 ) -> None:
-    """Claim 8a: the daemon applied `on-failure` to all four containers.
+    """Claim 8a: the daemon applied `unless-stopped` to all four containers.
 
     Read back from `docker inspect`, which is the daemon's own record of the
     policy in force -- not from `deploy/docker-compose.yml`, which is the text
@@ -668,14 +668,14 @@ def test_every_service_carries_the_on_failure_restart_policy(
     }
 
     assert set(policies) == set(EXPECTED_SERVICES)
-    assert set(policies.values()) == {"on-failure"}
+    assert set(policies.values()) == {"unless-stopped"}
 
 
-def test_the_on_failure_policy_restarts_a_non_zero_exit_and_no_policy_does_not(
+def test_the_shipped_policy_restarts_a_non_zero_exit_and_no_policy_does_not(
     built_image: str,
     compose_stack: None,
 ) -> None:
-    """Claim 8b: `on-failure` really restarts a failing container; `no` does not.
+    """Claim 8b: `unless-stopped` really restarts a failing container; `no` does not.
 
     WHY THIS IS NOT `docker compose kill`. The obvious test -- SIGKILL a
     service and watch it come back -- cannot work, and quietly proves nothing

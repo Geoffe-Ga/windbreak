@@ -39,6 +39,7 @@ import sqlite3
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -1171,6 +1172,39 @@ def test_the_paper_hook_reports_the_kernel_mode_and_both_halt_flags(
         stopped=mode_name == "HALT",
         research_halted=research_halted,
     )
+
+
+def test_the_paper_hook_does_nothing_while_the_disk_is_full(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """No tick, no bet, and a heartbeat that says why (issue #693)."""
+    from windbreak.scheduler import loop as loop_module
+
+    room = {"mb": 999}
+    ticks: list[int] = []
+
+    def _tick(_deps: _FakeDeps, *, beat: int) -> _FakeOutcome:
+        """Count a tick."""
+        ticks.append(beat)
+        return _FakeOutcome(kernel_halted=False, research_halted=False)
+
+    deps = _FakeDeps(kernel=_FakeKernel(mode=_FakeMode(name="PAPER")))
+    monkeypatch.setattr(loop_module, "build_paper_deps", lambda **_kwargs: deps)
+    monkeypatch.setattr(loop_module, "run_single_tick", _tick)
+    monkeypatch.setattr(
+        "windbreak.scheduler.disk_watch.shutil.disk_usage",
+        lambda _path: SimpleNamespace(free=room["mb"] * 1024 * 1024),
+    )
+    hook = _build_paper_on_beat(
+        _paper_args(tmp_path), WindbreakConfig(), dispatcher=_log_only_dispatcher()
+    )
+
+    assert hook(1) == BeatReport(mode="DISK_FULL", stopped=True)
+    assert ticks == []
+
+    room["mb"] = 2_000
+    assert hook(2).mode == "PAPER"
+    assert ticks == [2]
 
 
 def test_the_paper_hooks_tick_failure_is_supervised_end_to_end(

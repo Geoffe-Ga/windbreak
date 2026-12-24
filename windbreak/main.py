@@ -122,6 +122,10 @@ MODE_RESEARCH = "RESEARCH"
 #: mode of a healthy pass.
 MODE_TICK_FAILED = "TICK_FAILED"
 
+#: Heartbeat mode token for a beat that did nothing because the disk is full
+#: (issue #693).
+MODE_DISK_FULL = "DISK_FULL"
+
 #: Component label stamped on an operator-ingested ``MarketResolved`` event
 #: (issue #439). Deliberately *not* one of the pipeline process labels: the
 #: resolution is a human's claim about the outside world, and stamping it with a
@@ -1212,7 +1216,7 @@ class BeatReport:
             has no transition back to a mode that may, so the loop escalates it
             rather than beating on quietly.
         stopped: Whether the bot places no bets until the owner acts, for any
-            reason: a halt, the kill switch, or a pause.
+            reason: a halt, the kill switch, a pause, or a full disk.
         research_halted: Whether the tick's research stopped on a budget ceiling
             (``TickOutcome.research_halted``). Deliberately *not* folded into
             ``halted``: a spent research budget is an expected, self-clearing
@@ -3730,9 +3734,13 @@ def _build_paper_on_beat(
     Returns:
         A callable that, given the beat sequence, runs one PAPER tick.
     """
+    from windbreak.scheduler.disk_watch import DiskWatch
     from windbreak.scheduler.loop import build_paper_deps, run_single_tick
 
     provider_http = _resolve_provider_http(config)
+    disk = DiskWatch(
+        args.ledger_path.parent, dispatcher, least_mb=config.ops.min_free_disk_mb
+    )
     deps = build_paper_deps(
         books_dir=args.paper_books_dir,
         cassette_path=args.cassette_path,
@@ -3758,8 +3766,11 @@ def _build_paper_on_beat(
             The tick's kernel mode and its two halt flags. The mode is read
             from ``deps.kernel.mode`` after the tick, so a verification breach
             that drove the kernel to ``HALT`` mid-tick is what the heartbeat
-            reports -- not the ``RESEARCH`` constant it used to print.
+            reports -- not the ``RESEARCH`` constant it used to print. With the
+            disk full there is no tick, and the report says so.
         """
+        if disk.is_full():
+            return BeatReport(mode=MODE_DISK_FULL, stopped=True)
         outcome = run_single_tick(deps, beat=seq)
         return BeatReport(
             mode=deps.kernel.mode.name,

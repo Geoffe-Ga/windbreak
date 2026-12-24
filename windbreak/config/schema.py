@@ -1032,13 +1032,38 @@ class EvaluationConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class KeyLastDay:
+    """When one of the owner's keys stops working (issue #693).
+
+    Attributes:
+        key: The key's name, as the setting that reads it names it: the environment
+            variable, never the key itself.
+        last_day: The last day it works, as an ISO date.
+    """
+
+    key: str
+    last_day: str = field(metadata={_CONVERT: "required_iso_date"})
+
+
+@dataclass(frozen=True, slots=True)
 class OpsConfig:
-    """Operational filesystem, disk-headroom, and shutdown policy."""
+    """Operational filesystem, disk-headroom, and shutdown policy.
+
+    Attributes:
+        state_dir: Where the program keeps its own files.
+        backup_dir: Where backups go.
+        min_free_disk_mb: The bot places no bets with less room than this on the
+            ledger's disk. The owner is warned at twice as much.
+        cancel_open_orders_on_shutdown: Whether a clean stop cancels open orders.
+        key_last_days: The last day of each key that has one, so the owner is
+            reminded two weeks ahead.
+    """
 
     state_dir: str = "~/.local/share/windbreak"
     backup_dir: str = "~/windbreak-backups"
     min_free_disk_mb: int = 1000
     cancel_open_orders_on_shutdown: bool = True
+    key_last_days: tuple[KeyLastDay, ...] = ()
 
 
 def _default_alert_sinks() -> tuple[AlertSink, ...]:

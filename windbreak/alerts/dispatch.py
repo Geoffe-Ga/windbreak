@@ -329,6 +329,9 @@ class AlertDispatcher:
     def running_again(self) -> None:
         """Note that the bot is running. This dispatcher has no use for it."""
 
+    def put_right(self, alert_type: AlertType) -> None:
+        """Note that what a kind of alert was about is over. It has no use for that."""
+
     def _deliver(
         self,
         alert_type: AlertType,
