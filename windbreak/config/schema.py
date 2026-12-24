@@ -990,8 +990,14 @@ class EvaluationConfig:
     )
     observation_window: str = "latest_before_close"
     live_rolling_window_size: int = _DEFAULT_LIVE_ROLLING_WINDOW_SIZE
-    live_slippage_ratio_limit_ppm: int = _DEFAULT_LIVE_SLIPPAGE_RATIO_LIMIT_PPM
-    live_brier_degradation_band_ppm: int = _DEFAULT_LIVE_BRIER_DEGRADATION_BAND_PPM
+    live_slippage_ratio_limit_ppm: int = field(
+        default=_DEFAULT_LIVE_SLIPPAGE_RATIO_LIMIT_PPM,
+        metadata={_CONVERT: "positive_int"},
+    )
+    live_brier_degradation_band_ppm: int = field(
+        default=_DEFAULT_LIVE_BRIER_DEGRADATION_BAND_PPM,
+        metadata={_CONVERT: "share_ppm"},
+    )
 
 
 @dataclass(frozen=True, slots=True)

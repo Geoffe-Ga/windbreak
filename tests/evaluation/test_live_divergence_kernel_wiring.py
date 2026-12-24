@@ -37,6 +37,7 @@ scaffolding, not production code, mirroring `test_dual_path.py`'s local
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from typing import TYPE_CHECKING
 
@@ -160,6 +161,46 @@ def test_slippage_divergence_demotes_to_paper(tmp_path: Path) -> None:
 
         assert len(alert_calls) == 1
         assert alert_calls[0][0].name == "CRITICAL"
+    finally:
+        store.close()
+
+
+def test_figures_inside_both_limits_leave_the_kernel_alone(tmp_path: Path) -> None:
+    """Slippage right at its limit and live forecasts that score well: the kernel
+    stays in LIVE_MICRO, and the ledger holds the sample and nothing else.
+    """
+    from windbreak.evaluation.live_divergence import monitor_live_divergence
+    from windbreak.evaluation.registry import gate_evaluation_inputs
+
+    store = _ledger_store(tmp_path)
+    kernel = _kernel_at_live_micro(store)
+    slipped = _slippage_breach_only_inputs()
+    at_the_limit = dataclasses.replace(
+        slipped,
+        execution_records=tuple(
+            dataclasses.replace(
+                record, actual_cost_micros=record.modeled_cost_micros * 3 // 2
+            )
+            for record in slipped.execution_records
+        ),
+    )
+    inputs, _rejections = gate_evaluation_inputs(at_the_limit)
+    alert_calls, alert_hook = _recording_alert_hook()
+    try:
+        monitor_live_divergence(
+            inputs,
+            plan=_built_plan(),
+            store=store,
+            alert=alert_hook,
+            fire_trigger=kernel.fire_demotion_trigger,
+            component="evaluation",
+        )
+
+        assert kernel.mode is Mode.LIVE_MICRO
+        assert [record.event_type for record in store.read_all()] == [
+            "LiveDivergenceSampled"
+        ]
+        assert alert_calls == []
     finally:
         store.close()
 

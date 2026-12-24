@@ -75,7 +75,7 @@ fail-closed-promotion audit event the Risk Kernel may ledger when a PAPER ->
 LIVE_MICRO promotion attempt is refused before any gate is even evaluated
 (`GatePlanUnavailableError`): `source_mode`, `target_mode`, `reason`. It
 mirrors `CanaryVerdictRecorded`'s shape exactly -- `event_type` is the literal
-class name `"PromotionBlocked"`, derived via `_derive_typed_event`, and
+class name `"PromotionBlocked"`, derived via `derive_typed_event`, and
 `payload_schema_version` is the module-wide default (`1`). Growing
 `EVENT_TYPES` to 30 entries.
 
@@ -90,7 +90,7 @@ signal, issue #281): `forecast_id`, `market_ticker`, `provider`,
 `outcome == "discarded"`, matching this module's inapplicable-string
 convention -- see `CanaryVerdictRecorded.drift_kind`). It mirrors
 `CanaryVerdictRecorded`'s shape exactly: `event_type` is the literal class
-name `"ProviderVoteRecorded"`, derived via `_derive_typed_event`, and
+name `"ProviderVoteRecorded"`, derived via `derive_typed_event`, and
 `payload_schema_version` is the module-wide default (`1`). Growing
 `EVENT_TYPES` to 31 entries. Unlike every other event in this module,
 `ProviderVoteRecorded` is also re-exported directly from `windbreak.ledger`
@@ -782,7 +782,7 @@ def test_market_freeze_event_type_is_the_literal_class_name() -> None:
 
     The issue's own sketch spells the *concept* in shouty-snake-case, but
     every concrete `Event` subtype derives `event_type` from
-    `type(self).__name__` via `_derive_typed_event` -- nothing asks
+    `type(self).__name__` via `derive_typed_event` -- nothing asks
     `MarketFreeze` to special-case that.
     """
     event = MarketFreeze(

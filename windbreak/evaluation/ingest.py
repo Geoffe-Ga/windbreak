@@ -138,13 +138,6 @@ that, and it is a claim like the other two: it can supersede one by naming its
 row, and be superseded in turn. A voided market is left out of
 :attr:`ResolutionFold.resolutions`, so nothing is ever scored against it, and it
 is still known to have finished.
-
-The typed event derives its base :class:`~windbreak.ledger.events.Event` fields
-through a LOCAL ``_derive_typed_event`` -- the house pattern from
-:mod:`windbreak.evaluation.preregistration`,
-:mod:`windbreak.evaluation.crosscheck` and
-:mod:`windbreak.evaluation.live_divergence` -- so this issue never touches the
-ledger's central ``EVENT_TYPES`` map.
 """
 
 from __future__ import annotations
@@ -155,7 +148,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 from windbreak.evaluation.resolution import ResolutionOutcome
-from windbreak.ledger.events import Event
+from windbreak.ledger.events import Event, derive_typed_event
 from windbreak.timekeeping import iso_z, require_aware
 
 if TYPE_CHECKING:
@@ -168,11 +161,6 @@ if TYPE_CHECKING:
 #: Equal to :class:`MarketResolved`'s class name by construction, since the
 #: local derivation stamps ``type(event).__name__``.
 MARKET_RESOLVED_EVENT_TYPE = "MarketResolved"
-
-#: Payload schema version stamped on this module's event. Replicated locally
-#: (rather than imported from :mod:`windbreak.ledger.events`'s private copy) so
-#: a payload-shape change here can be versioned independently.
-_SCHEMA_VERSION = 1
 
 #: Envelope key under which a ledgered event's typed payload is nested.
 _PAYLOAD_DATA_KEY = "data"
@@ -233,24 +221,6 @@ _REQUIRED_CORRECTION_PAYLOAD_KEYS = (
 _FIRST_LEDGER_POSITION = 1
 
 
-def _derive_typed_event(event: Event, payload: dict[str, object]) -> None:
-    """Populate the derived :class:`~windbreak.ledger.events.Event` fields.
-
-    Replicates the ledger module's private derivation locally (its
-    ``EVENT_TYPES`` map is out of this issue's scope): sets ``event_type`` to
-    the concrete class name, ``payload_schema_version`` to this module's schema
-    version, and ``payload`` to the assembled dict, via ``object.__setattr__``
-    because the event is frozen.
-
-    Args:
-        event: The freshly constructed typed event to populate.
-        payload: The type-specific payload assembled by the subclass.
-    """
-    object.__setattr__(event, "event_type", type(event).__name__)
-    object.__setattr__(event, "payload_schema_version", _SCHEMA_VERSION)
-    object.__setattr__(event, "payload", payload)
-
-
 @dataclass(frozen=True)
 class MarketResolved(Event):
     """Records that a binary event market settled, and when.
@@ -302,7 +272,7 @@ class MarketResolved(Event):
             _RESOLVED_AT_KEY: iso_z(self.resolved_at),
             _SOURCE_KEY: self.source,
         }
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
 
 @dataclass(frozen=True)
@@ -370,7 +340,7 @@ class SettlementReversed(Event):
             _RESOLVED_AT_KEY: iso_z(self.resolved_at),
             _SOURCE_KEY: self.source,
         }
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
     def _validate_target(self) -> None:
         """Check that the superseded position could name a real ledger row.
@@ -432,7 +402,7 @@ class MarketVoided(Event):
             _RESOLVED_AT_KEY: iso_z(self.resolved_at),
             _SOURCE_KEY: self.source,
         }
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
 
 @dataclass(frozen=True, slots=True)

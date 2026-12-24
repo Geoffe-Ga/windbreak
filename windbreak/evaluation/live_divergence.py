@@ -31,13 +31,8 @@ tracer's ordinary early-deployment state. A recorded fill whose ``model_version`
 disagrees with the plan's ``paper_fill_model_version`` fails closed
 (:class:`ValueError`) before anything is ledgered.
 
-The two typed events derive their base
-:class:`~windbreak.ledger.events.Event` fields through a LOCAL
-:func:`_derive_typed_event` (the house pattern from
-:mod:`windbreak.evaluation.preregistration` / :mod:`windbreak.evaluation.crosscheck`),
-so this issue never touches the ledger's central ``EVENT_TYPES`` map. Only the
-leaf :class:`~windbreak.riskkernel.demotion.DemotionTrigger` is imported from the
-risk-kernel package, keeping the edge thin.
+Only the leaf :class:`~windbreak.riskkernel.demotion.DemotionTrigger` is imported
+from the risk-kernel package, keeping the edge thin.
 """
 
 from __future__ import annotations
@@ -49,7 +44,7 @@ from windbreak.alerts.registry import AlertSeverity
 from windbreak.evaluation.cohorts import UndefinedBrier
 from windbreak.evaluation.execution_quality import require_model_version
 from windbreak.evaluation.registry import NotImplementedSentinel, registered_metrics
-from windbreak.ledger.events import Event
+from windbreak.ledger.events import Event, derive_typed_event
 from windbreak.riskkernel.demotion import DemotionTrigger
 
 if TYPE_CHECKING:
@@ -57,12 +52,6 @@ if TYPE_CHECKING:
     from windbreak.evaluation.registry import EvaluationInputs, MetricValue
     from windbreak.ledger.store import LedgerStore
     from windbreak.riskkernel.modes import Mode
-
-#: Payload schema version stamped on this module's events. Replicated locally
-#: (rather than imported from :mod:`windbreak.ledger.events`'s private copy, out
-#: of this issue's scope) so a payload-shape change here can be versioned
-#: independently.
-_SCHEMA_VERSION = 1
 
 #: The registry name of the cost-slippage series this monitor scores.
 _SLIPPAGE_RATIO_METRIC = "live_slippage_ratio"
@@ -169,24 +158,6 @@ class _DivergenceSnapshot:
         }
 
 
-def _derive_typed_event(event: Event, payload: dict[str, object]) -> None:
-    """Populate the derived :class:`~windbreak.ledger.events.Event` fields.
-
-    Replicates the ledger module's private derivation locally (its ``EVENT_TYPES``
-    map is out of this issue's scope): sets ``event_type`` to the concrete class
-    name, ``payload_schema_version`` to this module's schema version, and
-    ``payload`` to the assembled dict, via ``object.__setattr__`` because the
-    events are frozen.
-
-    Args:
-        event: The freshly constructed typed event to populate.
-        payload: The type-specific payload assembled by the subclass.
-    """
-    object.__setattr__(event, "event_type", type(event).__name__)
-    object.__setattr__(event, "payload_schema_version", _SCHEMA_VERSION)
-    object.__setattr__(event, "payload", payload)
-
-
 @dataclass(frozen=True)
 class LiveDivergenceSampled(Event):
     """Records one live-divergence sample (appended on every monitor run).
@@ -203,7 +174,7 @@ class LiveDivergenceSampled(Event):
 
     def __post_init__(self) -> None:
         """Assemble the payload and derive the base ``Event`` fields."""
-        _derive_typed_event(self, dict(self.sample))
+        derive_typed_event(self, dict(self.sample))
 
 
 @dataclass(frozen=True)
@@ -225,7 +196,7 @@ class LiveDivergenceBreached(Event):
     def __post_init__(self) -> None:
         """Assemble the payload (snapshot + trigger) and derive base fields."""
         payload: dict[str, object] = {**self.sample, "trigger": self.trigger}
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
 
 def _sample_divergence(inputs: EvaluationInputs, plan: GatePlan) -> _DivergenceSnapshot:

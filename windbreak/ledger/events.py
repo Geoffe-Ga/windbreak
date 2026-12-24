@@ -163,7 +163,7 @@ class Event:
         )
 
 
-def _derive_typed_event(
+def derive_typed_event(
     event: Event,
     payload: dict[str, object],
     *,
@@ -223,7 +223,7 @@ class ConfigLoaded(Event):
             "config_hash": self.config_hash,
             "diff": self.diff,
         }
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
 
 @dataclass(frozen=True)
@@ -244,7 +244,7 @@ class ModeHeartbeat(Event):
     def __post_init__(self) -> None:
         """Assemble the payload and derive the base ``Event`` fields."""
         payload: dict[str, object] = {"mode": self.mode, "beat": self.beat}
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
 
 @dataclass(frozen=True)
@@ -291,7 +291,7 @@ class AlertEmitted(Event):
             "deliveries": self.deliveries,
             "delivery_reported": self.delivery_reported,
         }
-        _derive_typed_event(self, payload, schema_version=_ALERT_EMITTED_SCHEMA_VERSION)
+        derive_typed_event(self, payload, schema_version=_ALERT_EMITTED_SCHEMA_VERSION)
 
 
 @dataclass(frozen=True)
@@ -330,7 +330,7 @@ class PromotionEvaluated(Event):
             "evidence": self.evidence,
             "results": self.results,
         }
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
 
 @dataclass(frozen=True)
@@ -354,7 +354,7 @@ class SignificanceOverrideApplied(Event):
             "operator_ack": self.operator_ack,
             "ceiling": self.ceiling,
         }
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
 
 @dataclass(frozen=True)
@@ -388,7 +388,7 @@ class DemotionTriggerFired(Event):
             "to_mode": self.to_mode,
             "transitioned": self.transitioned,
         }
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
 
 @dataclass(frozen=True)
@@ -421,7 +421,7 @@ class KillEngaged(Event):
             "kill_sequence": self.kill_sequence,
             "epoch": self.epoch,
         }
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
 
 @dataclass(frozen=True)
@@ -471,7 +471,7 @@ class CancelAllDirective(Event):
             "delivery": self.delivery,
             "delivery_reported": self.delivery_reported,
         }
-        _derive_typed_event(
+        derive_typed_event(
             self, payload, schema_version=_CANCEL_ALL_DIRECTIVE_SCHEMA_VERSION
         )
 
@@ -493,7 +493,7 @@ class KillReArmed(Event):
     def __post_init__(self) -> None:
         """Assemble the payload and derive the base ``Event`` fields."""
         payload: dict[str, object] = {"kill_sequence": self.kill_sequence}
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
 
 @dataclass(frozen=True)
@@ -524,7 +524,7 @@ class OrderTransitionLedgered(Event):
             "event": self.event,
             "to_state": self.to_state,
         }
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
 
 @dataclass(frozen=True)
@@ -602,9 +602,7 @@ class FillAccounted(Event):
             "price_pips": self.price_pips,
             "happened_at": self.happened_at,
         }
-        _derive_typed_event(
-            self, payload, schema_version=_FILL_ACCOUNTED_SCHEMA_VERSION
-        )
+        derive_typed_event(self, payload, schema_version=_FILL_ACCOUNTED_SCHEMA_VERSION)
 
 
 @dataclass(frozen=True)
@@ -674,7 +672,7 @@ class RestingOrderAccounted(Event):
             "resting_quantity_centis": self.resting_quantity_centis,
             "reserved_collateral_micros": self.reserved_collateral_micros,
         }
-        _derive_typed_event(
+        derive_typed_event(
             self, payload, schema_version=_RESTING_ORDER_ACCOUNTED_SCHEMA_VERSION
         )
 
@@ -698,7 +696,7 @@ class RestingOrderCancelled(Event):
 
     def __post_init__(self) -> None:
         """Assemble the payload and derive the base ``Event`` fields."""
-        _derive_typed_event(self, {"venue_order_id": self.venue_order_id})
+        derive_typed_event(self, {"venue_order_id": self.venue_order_id})
 
 
 @dataclass(frozen=True)
@@ -727,7 +725,7 @@ class CashMovementAccounted(Event):
 
     def __post_init__(self) -> None:
         """Assemble the payload and derive the base ``Event`` fields."""
-        _derive_typed_event(
+        derive_typed_event(
             self,
             {
                 "movement_id": self.movement_id,
@@ -775,7 +773,7 @@ class SettlementAccounted(Event):
         # A row read back from the ledger brings a list, and one written now a
         # tuple. Settling on one keeps the two equal.
         object.__setattr__(self, "released_order_ids", tuple(self.released_order_ids))
-        _derive_typed_event(
+        derive_typed_event(
             self,
             {
                 "settlement_id": self.settlement_id,
@@ -815,7 +813,7 @@ class WarChestAccounted(Event):
 
     def __post_init__(self) -> None:
         """Assemble the payload and derive the base ``Event`` fields."""
-        _derive_typed_event(
+        derive_typed_event(
             self,
             {
                 "entry_id": self.entry_id,
@@ -847,7 +845,7 @@ class PocketRestarted(Event):
 
     def __post_init__(self) -> None:
         """Assemble the payload and derive the base ``Event`` fields."""
-        _derive_typed_event(
+        derive_typed_event(
             self,
             {
                 "kill_sequence": self.kill_sequence,
@@ -883,7 +881,7 @@ class SubmissionRefused(Event):
             "client_order_id": self.client_order_id,
             "reason": self.reason,
         }
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
 
 @dataclass(frozen=True)
@@ -927,7 +925,7 @@ class ReduceOnlyRefused(Event):
             "requested_close_centis": self.requested_close_centis,
             "reason": self.reason,
         }
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
 
 @dataclass(frozen=True)
@@ -969,7 +967,7 @@ class ReduceOnlyViolation(Event):
             "filled_centis": self.filled_centis,
             "net_centis": self.net_centis,
         }
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
 
 @dataclass(frozen=True)
@@ -1013,7 +1011,7 @@ class ReconciliationHalted(Event):
             "client_order_id": self.client_order_id,
             "detail": self.detail,
         }
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
 
 @dataclass(frozen=True)
@@ -1047,7 +1045,7 @@ class ReconciliationHealed(Event):
             "action": self.action,
             "detail": self.detail,
         }
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
 
 @dataclass(frozen=True)
@@ -1076,7 +1074,7 @@ class RecoveryCompleted(Event):
             "orders_reconciled": self.orders_reconciled,
             "halted": self.halted,
         }
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
 
 @dataclass(frozen=True)
@@ -1090,7 +1088,7 @@ class MarketFreeze(Event):
     per frozen ticker per sweep, carrying the first breaching order's baseline
     and the shared observed reference. ``event_type`` is the literal class name
     ``"MarketFreeze"``, derived like every other concrete event via
-    :func:`_derive_typed_event` (never a shouty-snake-case variant).
+    :func:`derive_typed_event` (never a shouty-snake-case variant).
 
     Attributes:
         ticker: The market ticker that was frozen.
@@ -1124,7 +1122,7 @@ class MarketFreeze(Event):
             "price_tick_pips": self.price_tick_pips,
             "epoch": self.epoch,
         }
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
 
 @dataclass(frozen=True)
@@ -1155,7 +1153,7 @@ class ReturnToScreener(Event):
             "reason": self.reason,
             "epoch": self.epoch,
         }
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
 
 @dataclass(frozen=True)
@@ -1189,7 +1187,7 @@ class MarketSnapshotRecorded(Event):
             "best_ask_pips": self.best_ask_pips,
             "fetched_at_epoch_s": self.fetched_at_epoch_s,
         }
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
 
 @dataclass(frozen=True)
@@ -1216,7 +1214,7 @@ class ScreenDecisionRecorded(Event):
             "eligible": self.eligible,
             "blocked_by": self.blocked_by,
         }
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
 
 #: ``ForecastCreated``'s payload schema version (issue #188). Bumped to ``2``
@@ -1276,7 +1274,7 @@ class ForecastCreated(Event):
             "market_price_baseline_pips": self.market_price_baseline_pips,
             "ai_probability_ppm": self.ai_probability_ppm,
         }
-        _derive_typed_event(
+        derive_typed_event(
             self, payload, schema_version=_FORECAST_CREATED_SCHEMA_VERSION
         )
 
@@ -1308,7 +1306,7 @@ class SelectorDecisionRecorded(Event):
             "intent_count": self.intent_count,
             "reasons": self.reasons,
         }
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
 
 @dataclass(frozen=True)
@@ -1344,9 +1342,7 @@ class EquitySampled(Event):
             "epoch_s": self.epoch_s,
             "paid_in_micros": self.paid_in_micros,
         }
-        _derive_typed_event(
-            self, payload, schema_version=_EQUITY_SAMPLED_SCHEMA_VERSION
-        )
+        derive_typed_event(self, payload, schema_version=_EQUITY_SAMPLED_SCHEMA_VERSION)
 
 
 @dataclass(frozen=True)
@@ -1367,7 +1363,7 @@ class PositionsSnapshotRecorded(Event):
     def __post_init__(self) -> None:
         """Assemble the payload and derive the base ``Event`` fields."""
         payload: dict[str, object] = {"positions": self.positions}
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
 
 @dataclass(frozen=True)
@@ -1378,7 +1374,7 @@ class DrillCompleted(Event):
     operational ledger for every graded drill result, win or lose, so the
     "CI runs every drill" guarantee is auditable. Like every other concrete
     event its ``event_type`` is the literal class name ``"DrillCompleted"``
-    (never a shouty-snake-case variant), derived via :func:`_derive_typed_event`.
+    (never a shouty-snake-case variant), derived via :func:`derive_typed_event`.
 
     Attributes:
         drill: The drill's registry name (e.g. ``"kill-rearm"``).
@@ -1402,7 +1398,7 @@ class DrillCompleted(Event):
             "passed": self.passed,
             "evidence": self.evidence,
         }
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
 
 @dataclass(frozen=True)
@@ -1483,7 +1479,7 @@ class GatePlanRegistered(Event):
             "plan_hash": self.plan_hash,
             "paper_clock_start": self.paper_clock_start,
         }
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
 
 @dataclass(frozen=True)
@@ -1565,7 +1561,7 @@ class GatePlanChanged(Event):
             "paper_clock_start": self.paper_clock_start,
             "previous_plan_hash": self.previous_plan_hash,
         }
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
 
 @dataclass(frozen=True)
@@ -1597,7 +1593,7 @@ class GateComputationMismatch(Event):
             "tolerance": self.tolerance,
             "mismatches": self.mismatches,
         }
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
 
 @dataclass(frozen=True)
@@ -1608,7 +1604,7 @@ class CanaryVerdictRecorded(Event):
     provider per canary battery run (SPEC S8.4/S16 extended per-provider), so a
     later ledger fold surfaces each provider's live drift status. Like every
     concrete event its ``event_type`` is the literal class name
-    ``"CanaryVerdictRecorded"``, derived via :func:`_derive_typed_event`, and
+    ``"CanaryVerdictRecorded"``, derived via :func:`derive_typed_event`, and
     every payload leaf is int/str/bool/list -- never a float.
 
     Attributes:
@@ -1648,7 +1644,7 @@ class CanaryVerdictRecorded(Event):
             "reported_version": self.reported_version,
             "pinned_versions": self.pinned_versions,
         }
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
 
 @dataclass(frozen=True)
@@ -1660,7 +1656,7 @@ class PromotionBlocked(Event):
     path of issue #185, whose deliberate no-event default this event opts into
     per follow-up #185). Like every concrete event its ``event_type`` is the
     literal class name ``"PromotionBlocked"``, derived via
-    :func:`_derive_typed_event`, and every payload leaf is a ``str``. It is only
+    :func:`derive_typed_event`, and every payload leaf is a ``str``. It is only
     emitted when the Risk Kernel is opted in via its ``ledger_blocked_promotions``
     flag; the default kernel fails closed silently as before.
 
@@ -1688,7 +1684,7 @@ class PromotionBlocked(Event):
             "target_mode": self.target_mode,
             "reason": self.reason,
         }
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
 
 @dataclass(frozen=True)
@@ -1700,7 +1696,7 @@ class ProviderVoteRecorded(Event):
     so a later ledger fold surfaces each provider's charged spend, abstention
     rate, and cost-per-forecast. Like every concrete event its ``event_type``
     is the literal class name ``"ProviderVoteRecorded"``, derived via
-    :func:`_derive_typed_event`, and every payload leaf is int/str -- never a
+    :func:`derive_typed_event`, and every payload leaf is int/str -- never a
     float, never ``None``.
 
     Attributes:
@@ -1743,7 +1739,7 @@ class ProviderVoteRecorded(Event):
             "outcome": self.outcome,
             "failure_code": self.failure_code,
         }
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
 
 @dataclass(frozen=True)
@@ -1760,7 +1756,7 @@ class ProviderGateHeld(Event):
     trail alone -- without it, a held forecast is indistinguishable from one
     that simply had thin citations. Like every concrete event its
     ``event_type`` is the literal class name ``"ProviderGateHeld"``, derived via
-    :func:`_derive_typed_event`, and every payload leaf is int/str -- never a
+    :func:`derive_typed_event`, and every payload leaf is int/str -- never a
     float, never ``None``.
 
     The votes themselves are *not* held: an unproven provider keeps forecasting
@@ -1803,7 +1799,7 @@ class ProviderGateHeld(Event):
             "min_resolved": self.min_resolved,
             "min_brier_skill_ppm": self.min_brier_skill_ppm,
         }
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
 
 @dataclass(frozen=True)
@@ -1818,7 +1814,7 @@ class ResearchBudgetHalted(Event):
     stopped *and why*, so an operator can tell a budget halt apart from a quiet
     loop. Like every concrete event its
     ``event_type`` is the literal class name ``"ResearchBudgetHalted"``, derived
-    via :func:`_derive_typed_event`, and every payload leaf is int/str -- never
+    via :func:`derive_typed_event`, and every payload leaf is int/str -- never
     a float, never ``None``.
 
     Attributes:
@@ -1855,7 +1851,7 @@ class ResearchBudgetHalted(Event):
             "spent_micros": self.spent_micros,
             "budget_micros": self.budget_micros,
         }
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
 
 @dataclass(frozen=True)
@@ -1911,7 +1907,7 @@ class FirstLookRecorded(Event):
             "cost_micros": self.cost_micros,
             "failure_code": self.failure_code,
         }
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
 
 @dataclass(frozen=True)
@@ -1965,7 +1961,7 @@ class ResearchRecorded(Event):
             "parts": list(self.parts),
             "base_rate": dict(self.base_rate),
         }
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
 
 def research_recorded(
@@ -2043,7 +2039,7 @@ class CounterargumentRecorded(Event):
             "failure_code": self.failure_code,
             "model_version": self.model_version,
         }
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
 
 def counterargument_recorded(
@@ -2106,7 +2102,7 @@ class ExchangeStatusObserved(Event):
             "status": self.status,
             "observed_at_epoch_s": self.observed_at_epoch_s,
         }
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
 
 @dataclass(frozen=True)
@@ -2132,7 +2128,7 @@ class PipelineHeartbeatRecorded(Event):
     def __post_init__(self) -> None:
         """Assemble the payload and derive the base ``Event`` fields."""
         payload: dict[str, object] = {"heartbeat_epoch_s": self.heartbeat_epoch_s}
-        _derive_typed_event(self, payload)
+        derive_typed_event(self, payload)
 
 
 #: Maps each event_type string to its class, so a persisted envelope can be
