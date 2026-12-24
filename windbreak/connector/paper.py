@@ -967,6 +967,20 @@ class PaperExchange:
         except KeyError as exc:
             raise UnknownMarketError(ticker) from exc
 
+    def event_of(self, ticker: str) -> str:
+        """Return which event a market belongs to.
+
+        Args:
+            ticker: The market.
+
+        Returns:
+            Its event's ticker.
+
+        Raises:
+            UnknownMarketError: If the session doesn't offer it.
+        """
+        return self.get_market(ticker).event_ticker
+
     def get_order_book(self, ticker: str) -> OrderBookSnapshot:
         """Return the book at ``ticker``'s current replay cursor.
 
@@ -1929,15 +1943,15 @@ class LiveBookPaperExchange(PaperExchange):
 
     Attributes:
         market_data: The read-only venue surface every market read reaches.
-        ticker: The single market this session is bound to. The multi-market
-            universe is a separate concern (issue #345).
+        ticker: The single market this session is bound to, or ``None`` when it
+            may trade any the venue lists (issue #738).
     """
 
     def __init__(
         self,
         *,
         market_data: MarketDataSource,
-        ticker: str,
+        ticker: str | None,
         balances: BalanceSnapshot,
         balance_semantics: BalanceSemantics,
         clock: Callable[[], datetime] = _utc_now,
@@ -1946,18 +1960,19 @@ class LiveBookPaperExchange(PaperExchange):
     ) -> None:
         """Wire a paper account onto a live market-data source.
 
-        The constructor reads the venue three times -- the bound market, the
-        exchange status, and the venue clock -- and that is a deliberate boot
-        preflight, not incidental. It proves at wiring time that the ticker is
-        an offered, allowed binary, that the venue is open, and that its clock
-        is readable; a venue that refuses any of those refuses every later tick
-        too, and failing at startup is the loud version of that answer. The
-        stored values are the boot observations only: every accessor re-reads.
+        The constructor reads the venue three times -- the bound market if there
+        is one, the exchange status, and the venue clock -- and that is a
+        deliberate boot preflight, not incidental. It proves at wiring time that
+        the ticker is an offered, allowed binary, that the venue is open, and
+        that its clock is readable; a venue that refuses any of those refuses
+        every later tick too, and failing at startup is the loud version of that
+        answer. The stored values are the boot observations only: every accessor
+        re-reads.
 
         Args:
             market_data: The read-only venue surface (typically a
                 :class:`~windbreak.connector.live.MarketDataOnlyView`).
-            ticker: The single market this session trades.
+            ticker: The single market this session trades, or ``None`` for any.
             balances: The paper account's *opening* balances. Simulated money:
                 the venue's own balances are neither read nor readable here.
             balance_semantics: The simulator's balance-interpretation semantics,
@@ -1973,8 +1988,9 @@ class LiveBookPaperExchange(PaperExchange):
         """
         self.market_data = market_data
         self.ticker = ticker
+        self._event_tickers: dict[str, str] = {}
         super().__init__(
-            markets={ticker: market_data.get_market(ticker)},
+            markets={} if ticker is None else {ticker: self.get_market(ticker)},
             # No recorded steps: the live surface carries books, not a trade
             # tape, so there is nothing to replay and nothing to re-date.
             sessions={},
@@ -1996,7 +2012,7 @@ class LiveBookPaperExchange(PaperExchange):
         path: str | Path,
         *,
         market_data: MarketDataSource,
-        ticker: str,
+        ticker: str | None,
         clock: Callable[[], datetime] = _utc_now,
         **overrides: int,
     ) -> LiveBookPaperExchange:
@@ -2011,7 +2027,7 @@ class LiveBookPaperExchange(PaperExchange):
         Args:
             path: The directory holding the account JSON fixtures.
             market_data: The read-only venue surface.
-            ticker: The single market this session trades.
+            ticker: The single market this session trades, or ``None`` for any.
             clock: The observation clock forwarded to the constructor.
             **overrides: Optional ``haircut_ppm`` / ``max_participation_ppm``
                 keyword overrides forwarded to the constructor.
@@ -2058,6 +2074,9 @@ class LiveBookPaperExchange(PaperExchange):
     def catch_up(self) -> None:
         """Ask the venue how this session's markets ended, and pay out.
 
+        Every market with a bet or an order on it is asked about, whether or not
+        it is still being forecast, and whichever run placed it.
+
         A market that has already settled is asked about again, because that is
         the only way to hear that its result was corrected. A void whose split
         the venue hasn't stated yet waits until it has.
@@ -2065,7 +2084,8 @@ class LiveBookPaperExchange(PaperExchange):
         super().catch_up()
         filled = (fill.ticker for fill in self._fills)
         rested = (order.ticker for order in self._rested)
-        asking = tuple(dict.fromkeys((self.ticker, *filled, *rested)))
+        named = () if self.ticker is None else (self.ticker,)
+        asking = tuple(dict.fromkeys((*named, *filled, *rested)))
         now = self._clock()
         for result in self.market_data.get_market_results(asking):
             answer = _ANSWER_BY_ENDING.get(result.ending.value)
@@ -2076,15 +2096,18 @@ class LiveBookPaperExchange(PaperExchange):
             self._apply(settled_as(result.ticker, answer, now, stated))
 
     def list_markets(self) -> tuple[NormalizedMarket, ...]:
-        """Return the one market this session is bound to, read live.
+        """Return the markets this session may trade, read live.
 
-        Single-ticker by construction; enumerating the venue's whole catalog is
-        the market-universe concern (issue #345), not this one.
+        Without a bound market that is the venue's whole catalog, which takes many
+        requests: a run that finds its own markets keeps a short list instead
+        (:class:`~windbreak.scheduler.market_finder.MarketFinder`).
 
         Returns:
             A one-element tuple holding the bound market, or an empty one once
-            it has settled.
+            it has settled. Without a bound market, everything the venue has open.
         """
+        if self.ticker is None:
+            return self.market_data.list_markets()
         if self.ticker in self._settled:
             return ()
         return (self.get_market(self.ticker),)
@@ -2105,7 +2128,29 @@ class LiveBookPaperExchange(PaperExchange):
         Raises:
             UnknownMarketError: Propagated from the venue.
         """
-        return self.market_data.get_market(ticker)
+        market = self.market_data.get_market(ticker)
+        self._event_tickers[ticker] = market.event_ticker
+        return market
+
+    def event_of(self, ticker: str) -> str:
+        """Return which event a market belongs to, asking the venue only once.
+
+        A market never moves to another event. This is asked about every open bet
+        each time a new one is sized, and the venue answers about one question a
+        second, so asking again would make betting slower with every bet.
+
+        Args:
+            ticker: The market.
+
+        Returns:
+            Its event's ticker.
+
+        Raises:
+            UnknownMarketError: Propagated from the venue.
+        """
+        if ticker not in self._event_tickers:
+            self.get_market(ticker)
+        return self._event_tickers[ticker]
 
     def get_exchange_status(self) -> ExchangeStatus:
         """Return the venue's status observation, verbatim.

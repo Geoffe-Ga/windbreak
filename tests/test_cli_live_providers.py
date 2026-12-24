@@ -359,6 +359,7 @@ def test_only_a_run_that_asks_a_real_ai_thinks_beside_the_loop(
         ledger_path=tmp_path / "ledger.db",
         report_dir=tmp_path / "report",
         paper_live_ticker=None,
+        paper_live=False,
     )
 
     _build_paper_on_beat(

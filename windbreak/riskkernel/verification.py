@@ -1244,6 +1244,7 @@ class ReadOnlyVerifier:
         self._dispatcher = dispatcher
         self._ledger_writer = ledger_writer
         self._last_outcome: VerificationOutcome | None = None
+        self._jurisdiction_known: set[str] = set()
 
     def run_cycle(self, now_epoch_s: int) -> VerificationSnapshot:
         """Run one verification cycle and return its snapshot.
@@ -1425,19 +1426,25 @@ class ReadOnlyVerifier:
     ) -> None:
         """Fire one warning alert per held market of unknown jurisdiction.
 
+        A market whose jurisdiction is known isn't asked about again. It rests on
+        the market's category and the owner's settings, which don't change during a
+        run, and a run may hold many bets for weeks (issue #738).
+
         Args:
             positions: The venue-reported open positions.
             open_orders: The venue-reported resting orders.
         """
         held = {position.ticker for position in positions}
         held |= {order.ticker for order in open_orders}
-        for ticker in sorted(held):
+        for ticker in sorted(held - self._jurisdiction_known):
             market = self._connector.get_market(ticker)
-            if market.jurisdiction_status == _UNKNOWN_JURISDICTION:
-                self._dispatcher.dispatch(
-                    AlertType.JURISDICTION_UNKNOWN,
-                    f"held market {ticker} has unknown jurisdiction status",
-                )
+            if market.jurisdiction_status != _UNKNOWN_JURISDICTION:
+                self._jurisdiction_known.add(ticker)
+                continue
+            self._dispatcher.dispatch(
+                AlertType.JURISDICTION_UNKNOWN,
+                f"held market {ticker} has unknown jurisdiction status",
+            )
 
     def _record(self, snapshot: VerificationSnapshot) -> None:
         """Record exactly one bare event describing the cycle's snapshot.

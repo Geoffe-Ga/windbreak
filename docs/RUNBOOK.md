@@ -112,8 +112,9 @@ hold, checked by `_paper_activated`:
    | `--ledger-path` | Path to the PAPER loop's hash-chained SQLite ledger database (a sibling `<name>.wal` file backs its write-ahead log). |
    | `--report-dir` | Directory the weekly report stub is written into. |
 
-   A fifth flag, `--paper-live-ticker`, is optional and does *not* gate
-   activation; it swaps the fixture books for the venue's live ones. See
+   Two more flags, `--paper-live` and `--paper-live-ticker`, are optional and do
+   *not* gate activation. Either swaps the fixture books for the venue's live
+   ones. See
    [Running against live venue books](#running-against-live-venue-books-issue-343).
 
 If the ceiling forbids PAPER, or even one of the four flags is missing, none
@@ -212,28 +213,42 @@ caller's own tools find.
 
 ### Running against live venue books (issue #343)
 
-Adding one optional fifth flag points the loop at the exchange's **real,
+Adding one optional flag points the loop at the exchange's **real,
 current order books** while every fill, position, and balance stays simulated
 -- real prices in, paper money out:
 
 ```bash
 windbreak run \
   --paper-books-dir tests/fixtures/books/deep_walk \
-  --paper-live-ticker KXFED-25DEC \
+  --paper-live \
   --cassette-path /path/to/cassette.json \
   --ledger-path /path/to/state/ledger.db \
   --report-dir /path/to/state/reports
 ```
 
-- **One flag, not two.** `--paper-live-ticker`'s *presence* selects live books
-  and its *value* names the market, so the mode and the market cannot
-  disagree. Omit it and the loop replays `--paper-books-dir`'s recorded books
-  exactly as before -- byte identical.
+- **It finds its own markets.** `--paper-live` picks the busiest markets that pass
+  the filters, the same ones `windbreak forecast` would pick, up to
+  `screener.max_candidates_per_tick` (three). It picks again every day, and within
+  the hour when one of them closes or stops passing. The ledger's
+  `MarketListBuilt` row says how many markets were looked through, how many each
+  filter turned away, and which were picked.
+- **Or name one.** `--paper-live-ticker KXFED-27MAR` trades that market and no
+  other. The filters still apply. Give one flag or the other, not both. With
+  neither, the loop replays `--paper-books-dir`'s recorded books.
+- **An open bet is followed until it pays out,** whether or not its market is
+  still on the list, and a restart picks up every one. Bets are never sold early.
+- **More markets don't cost more.** The AI's daily and monthly limits cover all of
+  them together. A forecast the day has no money left for waits, and a
+  `ForecastPutOff` row says so.
+- **Each beat looks at one market,** and they take turns. Kalshi is asked about
+  once a second, and a price older than `risk.quote_ttl_seconds` isn't bet on.
+  Markets of which only one can happen take their turn together.
+- **The list is read beside the loop.** The first one can take a few minutes, and
+  the beats before it's in look at no market. If a later one can't be read, the
+  log says so, the bot goes on with the list it has, and it tries again in an hour.
 - **`--paper-books-dir` is still required**, but in live mode only its
   *account* fixtures (`balances.json`, `balance_semantics.json`) are read.
   Paper money has to start somewhere; the market data comes from the venue.
-- **One market.** A live session trades exactly the ticker you name. The
-  multi-market universe is separate work (issue #345).
 - **No credentials, and no order can leave.** The venue is reached through a
   read-only market-data view built by
   `windbreak.connector.live.build_kalshi_market_data`: Kalshi's market-data

@@ -4,13 +4,10 @@ The composition root's other half. `windbreak/scheduler/loop.py` learns to
 build a live-book session; this module pins how `windbreak.main` decides
 *whether* to hand it one, from a single new flag.
 
-There is one flag, `--paper-live-ticker`, and not the two PR #384 sketched
-(`--paper-live-books` plus a ticker). Two flags would admit two invalid
-combinations -- live books with no market named, and a market named that
-nothing reads -- each of which then has to be diagnosed at runtime. One flag
-whose *presence* selects live mode and whose *value* names the market admits
-none: the market and the mode cannot disagree because they are the same
-token.
+Each of two flags selects live mode by its *presence*: `--paper-live-ticker`
+names the one market to trade, and `--paper-live` has the run find its own (issue
+#738). The parser takes at most one of them, so neither can name a market that
+nothing reads, and the market and the mode cannot disagree.
 
 Nothing here reaches the network: `build_kalshi_market_data` resolves a base
 URL, screens it against the deployment's own allowlist, and constructs a
@@ -29,20 +26,21 @@ import pytest
 
 from windbreak.config.schema import ExchangeConfig, WindbreakConfig
 from windbreak.connector.live import MarketDataOnlyView
-from windbreak.main import _resolve_paper_market_data
+from windbreak.main import _resolve_catalog, _resolve_paper_market_data
 
 
-def _args(live_ticker: str | None) -> argparse.Namespace:
+def _args(live_ticker: str | None, *, live: bool = False) -> argparse.Namespace:
     """Build the parsed-arguments stand-in the resolver reads.
 
     Args:
         live_ticker: The value of ``--paper-live-ticker``, or ``None`` when the
             flag was omitted.
+        live: Whether ``--paper-live`` was given (keyword-only).
 
     Returns:
-        A namespace carrying just the flag under test.
+        A namespace carrying just the flags under test.
     """
-    return argparse.Namespace(paper_live_ticker=live_ticker)
+    return argparse.Namespace(paper_live_ticker=live_ticker, paper_live=live)
 
 
 def test_omitting_the_flag_resolves_no_market_data() -> None:
@@ -62,6 +60,24 @@ def test_the_flag_resolves_a_credential_free_market_data_view() -> None:
     assert isinstance(market_data, MarketDataOnlyView)
     assert not hasattr(market_data, "place_order")
     assert not hasattr(market_data, "get_balances")
+
+
+def test_finding_markets_reads_the_whole_list_over_a_second_connection() -> None:
+    """The list is read beside the loop, and one connection serves one thread."""
+    args = _args(None, live=True)
+
+    market_data = _resolve_paper_market_data(args, WindbreakConfig())
+    catalog = _resolve_catalog(args, WindbreakConfig())
+
+    assert isinstance(market_data, MarketDataOnlyView)
+    assert isinstance(catalog, MarketDataOnlyView)
+    assert catalog._source is not market_data._source
+
+
+@pytest.mark.parametrize("live_ticker", [None, "KXFED-24DEC"])
+def test_no_list_is_read_unless_the_run_finds_its_own(live_ticker: str | None) -> None:
+    """A replay and a run on one named market have no use for it."""
+    assert _resolve_catalog(_args(live_ticker), WindbreakConfig()) is None
 
 
 def test_an_unrecognized_exchange_provider_refuses_to_build() -> None:

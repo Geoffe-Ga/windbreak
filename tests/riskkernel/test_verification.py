@@ -715,6 +715,41 @@ def test_held_position_in_unknown_jurisdiction_dispatches_warning_alert() -> Non
     assert _events_of_type(writer, "VerificationMismatch") == []
 
 
+@dataclass
+class _RemembersWhoItWasAskedAbout:
+    """A connector that notes every market it is asked to describe."""
+
+    inner: FakeExchange
+    asked: list[str] = field(default_factory=list)
+
+    def __getattr__(self, name: str) -> object:
+        """Delegate every other read to the inner fake exchange."""
+        return getattr(self.inner, name)
+
+    def get_market(self, ticker: str) -> object:
+        """Note the market, and describe it."""
+        self.asked.append(ticker)
+        return self.inner.get_market(ticker)
+
+
+def test_a_held_market_of_known_jurisdiction_is_asked_about_once() -> None:
+    """Many bets are held for weeks, and every question slows a beat (#738).
+
+    The one that isn't known is still asked about, and alerted on, every cycle."""
+    verifier, _, sink = _make_verifier("jurisdiction_unknown")
+    connector = _RemembersWhoItWasAskedAbout(
+        FakeExchange.from_fixture_dir(_fixture_path("jurisdiction_unknown"))
+    )
+    verifier._connector = connector
+
+    for cycle in range(3):
+        verifier.run_cycle(now_epoch_s=DEFAULT_NOW_EPOCH_S + cycle)
+
+    assert connector.asked == ["KXFED-24DEC", *["KXWEA-24DEC"] * 3]
+    alerts = [c for c in sink.calls if c[0] is AlertType.JURISDICTION_UNKNOWN]
+    assert len(alerts) == 3
+
+
 def test_jurisdiction_unknown_alert_never_halts_the_kernel() -> None:
     """A jurisdiction-unknown alert alone (outcome still CLEAN) never changes
     the kernel's operating mode -- only a `BREACH` outcome halts."""

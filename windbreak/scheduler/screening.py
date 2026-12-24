@@ -52,7 +52,6 @@ from windbreak.ledger.events import Event, ScreenDecisionRecorded
 if TYPE_CHECKING:
     from windbreak.connector.models import NormalizedMarket, OrderBookSnapshot
     from windbreak.connector.snapshot import ConnectorEvent, MarketScreener
-    from windbreak.ledger.store import SqliteLedgerStore
     from windbreak.screener import Screener
 
 
@@ -111,6 +110,36 @@ class MarketUniverse(Protocol):
         ...
 
 
+class BookSource(Protocol):
+    """The one read :func:`screen_books` needs from an exchange."""
+
+    def get_order_book(self, ticker: str) -> OrderBookSnapshot:
+        """Return one market's current YES book.
+
+        Args:
+            ticker: The market whose book is wanted.
+
+        Returns:
+            That market's order-book snapshot.
+        """
+        ...
+
+
+class RowSink(Protocol):
+    """Where ledger rows go: the ledger, or a list kept for it."""
+
+    def append(self, event: Event, /) -> object:
+        """Take one row.
+
+        Args:
+            event: The row.
+
+        Returns:
+            Nothing a caller here uses.
+        """
+        ...
+
+
 class ScreenLedgerWriter:
     """Translate the screener's connector events into typed ledger rows.
 
@@ -130,11 +159,12 @@ class ScreenLedgerWriter:
     exactly the class of gap a hash-chained ledger exists to make impossible.
     """
 
-    def __init__(self, store: SqliteLedgerStore, *, component: str) -> None:
+    def __init__(self, store: RowSink, *, component: str) -> None:
         """Initialize the adapter over a durable store.
 
         Args:
-            store: The hash-chained ledger the translated rows are appended to.
+            store: The hash-chained ledger the translated rows are appended to, or
+                a list of rows on their way there.
             component: The component label stamped on every appended row
                 (keyword-only).
         """
@@ -304,16 +334,19 @@ class MarketList:
     Attributes:
         candidates: The markets picked, busiest first.
         listed: How many readable markets the venue listed.
+        rivals: Every listed market in a set, of which only one can happen, with a
+            picked one. The picked ones in a set are included.
     """
 
     candidates: tuple[MarketCandidate, ...]
     listed: int
+    rivals: tuple[NormalizedMarket, ...]
 
 
 def build_market_list(
     universe: MarketUniverse,
     screener: Screener,
-    store: SqliteLedgerStore,
+    store: RowSink,
     *,
     max_candidates: int,
 ) -> MarketList:
@@ -344,7 +377,7 @@ def build_market_list(
         if not blocks:
             worth_reading.append(market)
     worth_reading.sort(key=lambda entry: (-entry.volume_24h_micros, entry.ticker))
-    candidates = _screen_books(
+    candidates = screen_books(
         universe, screener, worth_reading, max_candidates=max_candidates
     )
     store.append(
@@ -355,12 +388,17 @@ def build_market_list(
             picked=[ledger_safe_ticker(entry.ticker) for entry in candidates],
         )
     )
-    return MarketList(candidates=candidates, listed=len(markets))
+    sets = {entry.market.mutually_exclusive_group_id for entry in candidates} - {None}
+    return MarketList(
+        candidates=candidates,
+        listed=len(markets),
+        rivals=tuple(m for m in markets if m.mutually_exclusive_group_id in sets),
+    )
 
 
-def _screen_books(
-    universe: MarketUniverse,
-    screener: Screener,
+def screen_books(
+    universe: BookSource,
+    screener: MarketScreener,
     markets: list[NormalizedMarket],
     *,
     max_candidates: int,

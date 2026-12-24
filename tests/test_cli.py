@@ -407,6 +407,24 @@ def test_build_parser_parses_the_paper_live_ticker_flag() -> None:
     assert args.paper_live_ticker == "KXFED-24DEC"
 
 
+def test_paper_live_needs_no_market_and_is_off_by_default() -> None:
+    """`--paper-live` has a live run find its own markets (issue #738)."""
+    assert build_parser().parse_args(["run", "--paper-live"]).paper_live is True
+    assert build_parser().parse_args(["run"]).paper_live is False
+
+
+def test_finding_markets_and_naming_one_can_t_be_asked_for_together(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Either answer would be a guess at which was meant."""
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(
+            ["run", "--paper-live", "--paper-live-ticker", "KXFED-24DEC"]
+        )
+
+    assert "not allowed with argument" in capsys.readouterr().err
+
+
 def test_paper_live_ticker_defaults_to_none() -> None:
     """Omitting it leaves the PAPER loop on its fixture books, byte-identically."""
     args = build_parser().parse_args(["run"])

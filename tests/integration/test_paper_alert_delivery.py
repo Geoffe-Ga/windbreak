@@ -168,6 +168,7 @@ def _paper_args(
         ledger_path=ledger_path,
         report_dir=report_dir,
         paper_live_ticker=None,
+        paper_live=False,
         process="pipeline",
     )
 
