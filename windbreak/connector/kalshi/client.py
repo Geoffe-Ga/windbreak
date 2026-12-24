@@ -5,8 +5,10 @@ segment individually (:func:`urllib.parse.quote` with ``safe=""``) and joining
 them onto an ``https://`` base, then performs a single GET through an injected
 ``requests``-like session seam -- so tests supply a fake session with no real
 network (SPEC S17.1: the full pipeline runs offline and deterministically in
-CI). It models only *public, read-only market access* (SPEC S5.2): it never
-attaches auth headers or credentials. Non-2xx responses raise
+CI). It only ever reads (SPEC S5.2). Public market data goes out with no
+credentials at all. The few reads about one account (issue #676) are signed by an
+injected :data:`RequestSigner`, which holds the key; the client never sees it, and
+without one those reads are refused before anything is sent. Non-2xx responses raise
 :class:`KalshiApiError`; a 2xx response yields a :class:`KalshiResponse`
 carrying the parsed JSON payload and the parsed ``Date`` header.
 
@@ -25,6 +27,7 @@ the request timeout is an ``int`` and no ``/`` or ``float`` appears anywhere.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -147,6 +150,7 @@ class Session(Protocol):
         *,
         params: Mapping[str, str] | None,
         timeout: int,
+        headers: Mapping[str, str] | None = None,
     ) -> _Response:
         """Perform a GET request.
 
@@ -154,11 +158,36 @@ class Session(Protocol):
             url: The fully built request URL.
             params: Query parameters, or None.
             timeout: The request timeout in whole seconds.
+            headers: Extra headers, or None. Sent only with a signed request.
 
         Returns:
             The HTTP response.
         """
         ...
+
+
+#: Signs one request: given its method and path, returns the headers that prove
+#: whose it is. The key lives behind this and never reaches the client.
+RequestSigner = Callable[[str, str], "Mapping[str, str]"]
+
+#: The endpoints that answer about one account, and so need a key.
+_ACCOUNT_ENDPOINTS: Final = frozenset(
+    {
+        ("portfolio", "balance"),
+        ("portfolio", "positions"),
+        ("portfolio", "orders"),
+        ("portfolio", "fills"),
+        ("historical", "fills"),
+    }
+)
+
+
+class KalshiKeyMissingError(RuntimeError):
+    """Raised when an account is asked about and there is no key to ask with."""
+
+    def __init__(self) -> None:
+        """Initialize with the one message this has."""
+        super().__init__("reading a Kalshi account needs a key, and none is set")
 
 
 def _parse_server_date(headers: Mapping[str, str]) -> datetime | None:
@@ -219,6 +248,7 @@ class _RedirectFreeSession:
         *,
         params: Mapping[str, str] | None,
         timeout: int,
+        headers: Mapping[str, str] | None = None,
     ) -> _Response:
         """Forward a GET, forbidding redirect-following.
 
@@ -226,6 +256,7 @@ class _RedirectFreeSession:
             url: The fully built request URL.
             params: Query parameters, or None.
             timeout: The request timeout in whole seconds.
+            headers: Extra headers, or None.
 
         Returns:
             The HTTP response.
@@ -233,7 +264,11 @@ class _RedirectFreeSession:
         return cast(
             "_Response",
             self._session.get(
-                url, params=params, timeout=timeout, allow_redirects=False
+                url,
+                params=params,
+                timeout=timeout,
+                headers=headers,
+                allow_redirects=False,
             ),
         )
 
@@ -256,6 +291,7 @@ class KalshiClient:
         resilience_policy: ResiliencePolicy | None = None,
         validator: SchemaValidator | None = None,
         allowlist: OutboundAllowlist | None = None,
+        signer: RequestSigner | None = None,
     ) -> None:
         """Initialize the client, validating the base URL scheme and host.
 
@@ -286,6 +322,8 @@ class KalshiClient:
                 on. ``None`` (the default) builds an allowlist of exactly the
                 canonical :data:`KALSHI_API_BASE` host, so the stock constructor
                 works but any other base URL must supply an explicit allowlist.
+            signer: Signs the requests that answer about one account. ``None``
+                (the default) leaves the client able to read public data only.
 
         Raises:
             ValueError: If ``base_url`` does not begin with ``https://``, or its
@@ -299,6 +337,7 @@ class KalshiClient:
         self._require_allowed_host(base_url, allowlist)
         self._base_url = base_url
         self._timeout = timeout
+        self._signer = signer
         self._session: Session = (
             session if session is not None else _RedirectFreeSession(requests.Session())
         )
@@ -385,8 +424,12 @@ class KalshiClient:
 
         Raises:
             KalshiApiError: If the response status is outside the 2xx range.
+            KalshiKeyMissingError: If the path is about an account and the client
+                has no signer. Nothing is sent.
             SchemaAnomalyHaltError: If the parsed payload fails schema validation.
         """
+        if segments in _ACCOUNT_ENDPOINTS and self._signer is None:
+            raise KalshiKeyMissingError
 
         def _fetch() -> KalshiResponse:
             """Run one transport+parse attempt (retried by the resilient caller)."""
@@ -415,9 +458,16 @@ class KalshiClient:
         Raises:
             KalshiApiError: If the response status is outside the 2xx range.
         """
-        response = self._session.get(
-            self._build_url(segments), params=params, timeout=self._timeout
-        )
+        url = self._build_url(segments)
+        if self._signer is not None and segments in _ACCOUNT_ENDPOINTS:
+            # Signed on each attempt, since a signature is only good for moments.
+            # Public reads go unsigned, so a key is never sent where it isn't needed.
+            headers = self._signer("GET", urlsplit(url).path)
+            response = self._session.get(
+                url, params=params, timeout=self._timeout, headers=headers
+            )
+        else:
+            response = self._session.get(url, params=params, timeout=self._timeout)
         if not _MIN_OK_STATUS <= response.status_code <= _MAX_OK_STATUS:
             raise KalshiApiError(response.status_code)
         return KalshiResponse(

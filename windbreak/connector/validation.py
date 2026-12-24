@@ -348,7 +348,7 @@ class SchemaValidator:
 
 
 def kalshi_default_schema_registry() -> SchemaRegistry:
-    """Build the default schema registry covering Kalshi's six read endpoints.
+    """Build the default schema registry covering Kalshi's read endpoints.
 
     Each field set below covers two generations of the same endpoint: the fields
     Kalshi's published API reference documents today, and the whole-cent fields
@@ -360,8 +360,9 @@ def kalshi_default_schema_registry() -> SchemaRegistry:
 
     Returns:
         A registry serving ``/markets``, ``/historical/markets``, ``/events``,
-        ``/markets/{ticker}/orderbook``, ``/exchange/status``, and
-        ``/series/{ticker}``.
+        ``/markets/{ticker}/orderbook``, ``/exchange/status``,
+        ``/series/{ticker}``, the four ``/portfolio`` reads, and
+        ``/historical/fills`` with the ``/historical/cutoff`` it starts at.
     """
     return SchemaRegistry(
         {
@@ -371,6 +372,12 @@ def kalshi_default_schema_registry() -> SchemaRegistry:
             ("markets", _WILDCARD, "orderbook"): _ORDERBOOK_SCHEMA,
             ("exchange", "status"): _EXCHANGE_STATUS_SCHEMA,
             ("series", _WILDCARD): _SERIES_SCHEMA,
+            ("portfolio", "balance"): _BALANCE_SCHEMA,
+            ("portfolio", "positions"): _POSITIONS_SCHEMA,
+            ("portfolio", "orders"): _ORDERS_SCHEMA,
+            ("portfolio", "fills"): _FILLS_SCHEMA,
+            ("historical", "fills"): _FILLS_SCHEMA,
+            ("historical", "cutoff"): _CUTOFF_SCHEMA,
         }
     )
 
@@ -584,5 +591,160 @@ _SERIES_SCHEMA: Final = ResponseSchema(
     key="kalshi.series",
     version=1,
     recognized={"series": _SERIES_BLOCK_SCHEMA},
+    cosmetic=frozenset(),
+)
+
+#: One part of a balance: what one of Kalshi's exchanges holds.
+_INDEXED_BALANCE_SCHEMA: Final = ResponseSchema(
+    key="kalshi.portfolio.balance.breakdown",
+    version=1,
+    recognized=_leaves("exchange_index", "balance"),
+    cosmetic=frozenset(),
+)
+
+#: The ``/portfolio/balance`` endpoint (issue #676).
+_BALANCE_SCHEMA: Final = ResponseSchema(
+    key="kalshi.portfolio.balance",
+    version=1,
+    recognized={
+        **_leaves("balance", "balance_dollars", "portfolio_value", "updated_ts"),
+        "balance_breakdown": _INDEXED_BALANCE_SCHEMA,
+    },
+    cosmetic=frozenset(),
+)
+
+#: One market the account holds.
+_MARKET_POSITION_SCHEMA: Final = ResponseSchema(
+    key="kalshi.portfolio.market_position",
+    version=1,
+    recognized=_leaves(
+        "ticker",
+        "exchange_index",
+        "total_traded_dollars",
+        "position_fp",
+        "market_exposure_dollars",
+        "realized_pnl_dollars",
+        "fees_paid_dollars",
+        "last_updated_ts",
+    ),
+    cosmetic=frozenset(),
+)
+
+#: The same holdings added up by event, which nothing here reads.
+_EVENT_POSITION_SCHEMA: Final = ResponseSchema(
+    key="kalshi.portfolio.event_position",
+    version=1,
+    recognized=_leaves(
+        "event_ticker",
+        "total_cost_dollars",
+        "total_cost_shares_fp",
+        "event_exposure_dollars",
+        "realized_pnl_dollars",
+        "fees_paid_dollars",
+    ),
+    cosmetic=frozenset(),
+)
+
+#: The ``/portfolio/positions`` list endpoint.
+_POSITIONS_SCHEMA: Final = ResponseSchema(
+    key="kalshi.portfolio.positions",
+    version=1,
+    recognized={
+        "cursor": None,
+        "market_positions": _MARKET_POSITION_SCHEMA,
+        "event_positions": _EVENT_POSITION_SCHEMA,
+    },
+    cosmetic=frozenset(),
+)
+
+#: One order.
+_ORDER_SCHEMA: Final = ResponseSchema(
+    key="kalshi.portfolio.order",
+    version=1,
+    recognized=_leaves(
+        "order_id",
+        "user_id",
+        "client_order_id",
+        "ticker",
+        "side",
+        "action",
+        "outcome_side",
+        "book_side",
+        "type",
+        "status",
+        "yes_price_dollars",
+        "no_price_dollars",
+        "fill_count_fp",
+        "remaining_count_fp",
+        "initial_count_fp",
+        "taker_fill_cost_dollars",
+        "maker_fill_cost_dollars",
+        "taker_fees_dollars",
+        "maker_fees_dollars",
+        "expiration_time",
+        "created_time",
+        "last_update_time",
+        "self_trade_prevention_type",
+        "order_group_id",
+        "cancel_order_on_pause",
+        "subaccount_number",
+        "exchange_index",
+    ),
+    cosmetic=frozenset(),
+)
+
+#: The ``/portfolio/orders`` list endpoint.
+_ORDERS_SCHEMA: Final = ResponseSchema(
+    key="kalshi.portfolio.orders",
+    version=1,
+    recognized={"orders": _ORDER_SCHEMA, "cursor": None},
+    cosmetic=frozenset(),
+)
+
+#: One fill.
+_FILL_SCHEMA: Final = ResponseSchema(
+    key="kalshi.portfolio.fill",
+    version=1,
+    recognized=_leaves(
+        "fill_id",
+        "exchange_index",
+        "trade_id",
+        "order_id",
+        "ticker",
+        "market_ticker",
+        "side",
+        "action",
+        "outcome_side",
+        "book_side",
+        "count_fp",
+        "yes_price_dollars",
+        "no_price_dollars",
+        "is_taker",
+        "created_time",
+        "fee_cost",
+        "subaccount_number",
+        "ts",
+    ),
+    cosmetic=frozenset(),
+)
+
+#: The ``/portfolio/fills`` and ``/historical/fills`` list endpoints.
+_FILLS_SCHEMA: Final = ResponseSchema(
+    key="kalshi.portfolio.fills",
+    version=1,
+    recognized={"fills": _FILL_SCHEMA, "cursor": None},
+    cosmetic=frozenset(),
+)
+
+#: Where each current listing stops and its archive begins.
+_CUTOFF_SCHEMA: Final = ResponseSchema(
+    key="kalshi.historical.cutoff",
+    version=1,
+    recognized=_leaves(
+        "market_settled_ts",
+        "trades_created_ts",
+        "orders_updated_ts",
+        "market_positions_last_updated_ts",
+    ),
     cosmetic=frozenset(),
 )
