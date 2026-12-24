@@ -87,25 +87,34 @@ them.
 
 ## 3. Restore from backup
 
-Rehearse a ledger restore with the `restore-from-backup` drill, which copies a
-backup ledger, verifies its hash chain, and asserts the rebuilt read models are
-byte-identical to the original's:
+The bot writes one encrypted copy of its ledger a day, once you have given it the
+public half of a key. "Daily backups" in [`docs/RUNBOOK.md`](docs/RUNBOOK.md) says
+how to set that up.
+
+To get a ledger back, stop the bot, take the newest file from `ops.backup_dir` and
+bring the file that holds your key:
+
+```bash
+windbreak restore-backup --backup <path> --key-file <path> --output <path>
+```
+
+It checks every row and never writes over a file, so move the damaged ledger away
+first or restore under a new name. Then start the bot with `--ledger-path` naming the
+restored ledger, and delete your key from the machine again. Bets made after that
+backup aren't in it: before you start, compare it with the exchange's own list.
+
+Rehearse all this with the `restore-from-backup` drill, which backs a ledger up with
+a throwaway key, restores it, verifies its hash chain, and asserts the rebuilt read
+models are byte-identical to the original's:
 
 ```bash
 windbreak drill restore-from-backup --fixture-dir <dir> --state-dir <dir>
 ```
 
 A passing drill ledgers exactly one `DrillCompleted` event with a `passed`
-verdict; a tampered backup surfaces as a chain-integrity failure naming the
+verdict; a tampered ledger surfaces as a chain-integrity failure naming the
 offending sequence number, turned into a failed `DrillCompleted` rather than a
 silently-accepted corrupt restore.
-
-**Known limitation — no encrypted-backup producer yet.** The drill above
-proves *restoring from* a ledger backup is safe, but there is no scheduled
-process that *produces* an encrypted backup of the live ledger today, so
-"restore from backup" as an end-to-end operator procedure has no producer half
-yet. Tracked in issue #201, which also covers the missing audit-bundle and
-tax-record export CLI (see procedure 10).
 
 ## 4. Rotate keys
 

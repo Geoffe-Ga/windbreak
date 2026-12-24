@@ -111,6 +111,7 @@ if TYPE_CHECKING:
     from windbreak.riskkernel.process import KernelLedgerWriter, RiskKernel
     from windbreak.riskkernel.verification import ReadOnlyVerifier
     from windbreak.scheduler.ai_watch import AiWatch
+    from windbreak.scheduler.backup_watch import BackupWatch
     from windbreak.scheduler.loop import PaperTickDeps
     from windbreak.scheduler.notebook import NotebookAi, NotebookDeps
     from windbreak.scheduler.provider_wiring import LiveProviderHttp
@@ -876,6 +877,54 @@ def _add_tax_records_arguments(tax_parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_backup_arguments(backup_parser: argparse.ArgumentParser) -> None:
+    """Register the ``backup`` subcommand's options (issue #201).
+
+    Args:
+        backup_parser: The ``backup`` subparser to populate with options.
+    """
+    backup_parser.add_argument(
+        "--ledger-path",
+        type=Path,
+        required=True,
+        help="Path to the ledger database. The bot may be running.",
+    )
+    backup_parser.add_argument(
+        "--config",
+        type=Path,
+        required=True,
+        help="Settings file, which says where backups go and holds the public key.",
+    )
+
+
+def _add_backup_key_arguments(key_parser: argparse.ArgumentParser) -> None:
+    """Register the ``backup-key`` subcommand's options (issue #201).
+
+    Args:
+        key_parser: The ``backup-key`` subparser to populate with options.
+    """
+    key_parser.add_argument(
+        "--output", type=Path, required=True, help="The new file to write the key to."
+    )
+
+
+def _add_restore_backup_arguments(restore_parser: argparse.ArgumentParser) -> None:
+    """Register the ``restore-backup`` subcommand's options (issue #201).
+
+    Args:
+        restore_parser: The ``restore-backup`` subparser to populate with options.
+    """
+    restore_parser.add_argument(
+        "--backup", type=Path, required=True, help="The encrypted backup."
+    )
+    restore_parser.add_argument(
+        "--key-file", type=Path, required=True, help="The file that holds your key."
+    )
+    restore_parser.add_argument(
+        "--output", type=Path, required=True, help="The new ledger file to write."
+    )
+
+
 def _add_weekly_note_arguments(note_parser: argparse.ArgumentParser) -> None:
     """Register the ``weekly-note`` subcommand's option (issue #660).
 
@@ -1159,6 +1208,21 @@ def build_parser() -> argparse.ArgumentParser:
         subparsers.add_parser(
             "tax-records",
             help="Write one year of bets, fees, payouts and interest to a file.",
+        )
+    )
+    _add_backup_arguments(
+        subparsers.add_parser(
+            "backup", help="Make an encrypted backup of the ledger now."
+        )
+    )
+    _add_backup_key_arguments(
+        subparsers.add_parser(
+            "backup-key", help="Make the key that opens the backups. Keep it safe."
+        )
+    )
+    _add_restore_backup_arguments(
+        subparsers.add_parser(
+            "restore-backup", help="Turn a backup into a ledger again."
         )
     )
     _add_weekly_note_arguments(
@@ -3255,6 +3319,93 @@ def _run_tax_records(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_backup(args: argparse.Namespace) -> int:
+    """Back a ledger up now, and record it there (issue #201).
+
+    Args:
+        args: Parsed ``backup`` arguments carrying ``ledger_path`` and ``config``.
+
+    Returns:
+        The process exit code: 0 once made, 1 when it couldn't be.
+    """
+    from windbreak.ledger.backup import BackupError, BackupMade, write_backup
+
+    now = _epoch_now()
+    try:
+        ops = _load_configured(args, InMemoryConfigEventRecorder()).ops
+    except ConfigError as error:
+        _LOGGER.critical("FATAL: %s", error)
+        return 1
+    if ops.backup_public_key is None:
+        _LOGGER.critical("FATAL: set ops.backup_public_key first")
+        return 1
+    folder = Path(ops.backup_dir).expanduser()
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        backup = write_backup(
+            args.ledger_path, folder, ops.backup_public_key, now_epoch_s=now
+        )
+    except (BackupError, OSError) as error:
+        _LOGGER.critical("FATAL: %s", error)
+        return 1
+    with contextlib.closing(SqliteLedgerStore(args.ledger_path)) as store:
+        store.append(
+            BackupMade(
+                component=args.command,
+                file=backup.path.name,
+                up_to=backup.sequence_number,
+                at_epoch_s=now,
+            )
+        )
+    print(f"Backed up the first {backup.sequence_number} rows to {backup.path}.")
+    return 0
+
+
+def _run_backup_key(args: argparse.Namespace) -> int:
+    """Make the owner's backup key (issue #201).
+
+    Args:
+        args: Parsed ``backup-key`` arguments carrying ``output``.
+
+    Returns:
+        The process exit code: 0 once written, 1 when it couldn't be.
+    """
+    from windbreak.ledger.backup import BackupError, make_key
+
+    try:
+        public_key = make_key(args.output)
+    except BackupError as error:
+        _LOGGER.critical("FATAL: %s", error)
+        return 1
+    print(
+        f"The key is in {args.output}. Without it nobody can open the backups, you "
+        "included. Keep a copy away from the bot's machine.\n\n"
+        f"Put this in the bot's settings:\n\nops:\n  backup_public_key: {public_key}"
+    )
+    return 0
+
+
+def _run_restore_backup(args: argparse.Namespace) -> int:
+    """Turn a backup into a ledger again (issue #201).
+
+    Args:
+        args: Parsed ``restore-backup`` arguments carrying ``backup``, ``key_file``
+            and ``output``.
+
+    Returns:
+        The process exit code: 0 once restored, 1 when it couldn't be.
+    """
+    from windbreak.ledger.backup import BackupError, restore_backup
+
+    try:
+        newest = restore_backup(args.backup, args.key_file, args.output)
+    except BackupError as error:
+        _LOGGER.critical("FATAL: %s", error)
+        return 1
+    print(f"Restored {newest} rows to {args.output}, and they add up.")
+    return 0
+
+
 def _run_weekly_note(args: argparse.Namespace) -> int:
     """Print the weekly note from a ledger (issue #660).
 
@@ -3866,6 +4017,45 @@ def _build_ai_watch(
     )
 
 
+def _build_backup_watch(
+    config: WindbreakConfig,
+    deps: PaperTickDeps,
+    dispatcher: AlertDispatcher,
+    *,
+    ledger_path: Path,
+    component: str,
+) -> BackupWatch | None:
+    """Set up the daily encrypted backup of the ledger (issue #201).
+
+    Args:
+        config: The configuration, which says where backups go and holds the public
+            half of the owner's key.
+        deps: The loop's bundle, whose ledger is backed up.
+        dispatcher: Sends a message to the owner.
+        ledger_path: The ledger's file.
+        component: The process saying so.
+
+    Returns:
+        The watch, or ``None`` when the owner hasn't given a key.
+    """
+    from windbreak.scheduler.backup_watch import BackupWatch
+
+    if config.ops.backup_public_key is None:
+        _LOGGER.warning(
+            "no backups are made: ops.backup_public_key isn't set",
+            extra={"component": component},
+        )
+        return None
+    return BackupWatch(
+        deps.store,
+        dispatcher,
+        ledger_path=ledger_path,
+        folder=Path(config.ops.backup_dir).expanduser(),
+        public_key=config.ops.backup_public_key,
+        component=component,
+    )
+
+
 def _build_paper_on_beat(
     args: argparse.Namespace,
     config: WindbreakConfig,
@@ -3925,6 +4115,13 @@ def _build_paper_on_beat(
         think_in_background=provider_http is not None,
     )
     ai = _build_ai_watch(config, provider_http, deps, dispatcher)
+    backups = _build_backup_watch(
+        config,
+        deps,
+        dispatcher,
+        ledger_path=args.ledger_path,
+        component=args.process,
+    )
 
     _log_order_checks(config, args.process)
 
@@ -3943,7 +4140,11 @@ def _build_paper_on_beat(
         """
         if disk.is_full():
             return BeatReport(mode=MODE_DISK_FULL, stopped=True)
-        paused = ai is not None and ai.is_paused(deps.clock())
+        watches = (
+            backups is not None and backups.is_overdue(deps.clock()),
+            ai is not None and ai.is_paused(deps.clock()),
+        )
+        paused = any(watches)
         outcome = run_single_tick(deps, beat=seq, forecasts_paused=paused)
         return BeatReport(
             mode=deps.kernel.mode.name,
@@ -4761,6 +4962,9 @@ _COMMAND_HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
     "statement": _run_statement,
     "monthly-statement": _run_monthly_statement,
     "tax-records": _run_tax_records,
+    "backup": _run_backup,
+    "backup-key": _run_backup_key,
+    "restore-backup": _run_restore_backup,
     "weekly-note": _run_weekly_note,
     "read-results": _run_read_results,
     "kill": _run_kill,

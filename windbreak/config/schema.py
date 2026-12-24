@@ -1021,6 +1021,8 @@ class OpsConfig:
     Attributes:
         state_dir: Where the program keeps its own files.
         backup_dir: Where backups go.
+        backup_public_key: The public half of the owner's backup key, which locks
+            backups and can't open them. None are made without one (issue #201).
         min_free_disk_mb: The bot places no bets with less room than this on the
             ledger's disk. The owner is warned at twice as much.
         cancel_open_orders_on_shutdown: Whether a clean stop cancels open orders.
@@ -1030,6 +1032,9 @@ class OpsConfig:
 
     state_dir: str = "~/.local/share/windbreak"
     backup_dir: str = "~/windbreak-backups"
+    backup_public_key: str | None = field(
+        default=None, metadata={_CONVERT: "age_public_key"}
+    )
     min_free_disk_mb: int = 1000
     cancel_open_orders_on_shutdown: bool = True
     key_last_days: tuple[KeyLastDay, ...] = ()

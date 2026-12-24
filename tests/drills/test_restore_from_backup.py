@@ -35,6 +35,7 @@ from tests.drills.conftest import (
 from windbreak.drills.context import DrillContext
 from windbreak.drills.framework import DrillFailedError, DrillPreconditionError
 from windbreak.drills.restore_from_backup import RestoreFromBackupDrill
+from windbreak.ledger.backup import BackupError
 from windbreak.ledger.events import ConfigLoaded, ModeHeartbeat
 from windbreak.ledger.store import SqliteLedgerStore
 
@@ -225,3 +226,39 @@ def test_diff_read_models_fails_when_a_read_model_file_diverges(
         "read_models_identical": False,
         "diverging_files": ["config_versions.json"],
     }
+
+
+# --- The restore goes through a real encrypted backup (issue #201) --------------
+
+
+def test_the_drill_locks_and_opens_a_real_backup(tmp_path: Path) -> None:
+    """A drill that only copied the file would prove nothing about the backups."""
+    fixture_dir = tmp_path / "fixture"
+    fixture_dir.mkdir()
+    _seed_ledger(fixture_dir / "ledger.db")
+
+    RestoreFromBackupDrill().run(_build_ctx(tmp_path, fixture_dir))
+
+    [backup] = (tmp_path / "scratch").rglob("*.db.age")
+    assert backup.read_bytes().startswith(b"age-encryption.org")
+    assert [path.name for path in fixture_dir.iterdir()] == ["ledger.db"]
+
+
+def test_a_backup_that_cannot_be_opened_fails_the_drill(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """And the evidence says why."""
+
+    def _refuse(*_args: object) -> int:
+        """Fail as a damaged backup does."""
+        raise BackupError("can't open it")
+
+    monkeypatch.setattr("windbreak.drills.restore_from_backup.restore_backup", _refuse)
+    fixture_dir = tmp_path / "fixture"
+    fixture_dir.mkdir()
+    _seed_ledger(fixture_dir / "ledger.db")
+
+    result = RestoreFromBackupDrill().run(_build_ctx(tmp_path, fixture_dir))
+
+    assert not result.passed
+    assert result.evidence == {"restored": False, "why": "can't open it"}

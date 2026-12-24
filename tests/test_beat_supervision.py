@@ -54,7 +54,7 @@ from windbreak.alerts import (
     LoggingLedgerWriter,
 )
 from windbreak.alerts.factory import AlertSinkConfigError
-from windbreak.config.schema import WindbreakConfig
+from windbreak.config.schema import OpsConfig, WindbreakConfig
 from windbreak.connector.kalshi.client import KalshiApiError
 from windbreak.connector.resilience import ConnectorHaltError, MaintenanceHaltError
 from windbreak.forecast.providers.http_cassettes import HttpRequest, HttpResponse
@@ -1264,6 +1264,51 @@ def test_the_paper_hook_buys_no_forecasts_while_a_key_is_refused(
     hook(2)
 
     assert paused == [True, False]
+
+
+def test_the_paper_hook_makes_no_new_bets_until_a_backup_works(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The tick goes on for the bets that are open (issue #201)."""
+    from windbreak.ledger.backup import make_key
+    from windbreak.scheduler import loop as loop_module
+
+    paused: list[bool] = []
+
+    def _tick(
+        _deps: SimpleNamespace, *, beat: int, forecasts_paused: bool
+    ) -> _FakeOutcome:
+        """Note whether forecasts were paused."""
+        del beat
+        paused.append(forecasts_paused)
+        return _FakeOutcome(kernel_halted=False, research_halted=False)
+
+    args = _paper_args(tmp_path)
+    clock = iter((0, 3_600))
+    store = SqliteLedgerStore(args.ledger_path)
+    deps = SimpleNamespace(
+        kernel=_FakeKernel(mode=_FakeMode(name="PAPER")),
+        store=store,
+        clock=lambda: next(clock),
+    )
+    monkeypatch.setattr(loop_module, "build_paper_deps", lambda **_kwargs: deps)
+    monkeypatch.setattr(loop_module, "run_single_tick", _tick)
+    folder = tmp_path / "backups"
+    folder.touch()
+    config = WindbreakConfig(
+        ops=OpsConfig(
+            backup_dir=str(folder), backup_public_key=make_key(tmp_path / "owner.key")
+        )
+    )
+    hook = _build_paper_on_beat(args, config, dispatcher=_log_only_dispatcher())
+
+    hook(1)
+    folder.unlink()
+    hook(2)
+    store.close()
+
+    assert paused == [True, False]
+    assert len(list(folder.iterdir())) == 1
 
 
 def test_the_paper_hooks_tick_failure_is_supervised_end_to_end(

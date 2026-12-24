@@ -226,6 +226,13 @@ The following run as pre-commit hooks and/or `scripts/check-all.sh` gates
 - The import-boundary architectural tests named above, run as part of the
   standard pytest suite.
 
+## Encrypted backups (issue #201)
+
+The daily copy of the ledger is encrypted in the `age` format with `pyrage`, which
+wraps the Rust `age` library. The bot holds only the public half of the owner's key: it
+can write backups and can't read one. The unencrypted copy exists only while a backup
+is being made, in a private temporary folder beside the ledger itself.
+
 ## Known limitations (SPEC §15 items not yet built)
 
 - **Encrypted secrets file.** SPEC §15 calls for an OS keyring or an
