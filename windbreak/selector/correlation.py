@@ -35,9 +35,11 @@ no import cycle.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal, TypeAlias
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from datetime import datetime
 
     from windbreak.numeric import MoneyMicros
@@ -65,21 +67,29 @@ BUCKET_LEGAL_CASE = "legal-case"
 #: ``"geopolitics-taiwan"``); the bare prefix alone is not a valid bucket id.
 GEOPOLITICS_PREFIX = "geopolitics-"
 
-#: The seven fixed seed-taxonomy bucket ids, as an immutable set for validation.
-SEED_BUCKETS: frozenset[str] = frozenset(
+#: What each seed bucket covers, in the words the labelling AI is shown (issue
+#: #669).
+SEED_BUCKET_MEANINGS: Mapping[str, str] = MappingProxyType(
     {
-        BUCKET_US_ELECTION,
-        BUCKET_FED_POLICY,
-        BUCKET_INFLATION,
-        BUCKET_WEATHER,
-        BUCKET_AI_REGULATION,
-        BUCKET_COMPANY_SPECIFIC,
-        BUCKET_LEGAL_CASE,
+        BUCKET_US_ELECTION: "who wins a United States election, or its polls",
+        BUCKET_FED_POLICY: "the Federal Reserve's interest rates, and the jobs "
+        "and growth figures that move them",
+        BUCKET_INFLATION: "consumer prices and the cost of living",
+        BUCKET_WEATHER: "temperature, rain, snow, storms and climate",
+        BUCKET_AI_REGULATION: "laws and rules about artificial intelligence",
+        BUCKET_COMPANY_SPECIFIC: "one company's results, products or leaders",
+        BUCKET_LEGAL_CASE: "a court case, charge, ruling or sentence",
     }
 )
 
+#: What a region-parameterized bucket covers, in the same words.
+GEOPOLITICS_MEANING = "war, diplomacy, sanctions or government in one region abroad"
 
-def _is_valid_bucket_id(bucket_id: str) -> bool:
+#: The seven fixed seed-taxonomy bucket ids, as an immutable set for validation.
+SEED_BUCKETS: frozenset[str] = frozenset(SEED_BUCKET_MEANINGS)
+
+
+def is_bucket_id(bucket_id: str) -> bool:
     """Return whether ``bucket_id`` is a seed or region-parameterized bucket id.
 
     Args:
@@ -132,7 +142,7 @@ class CorrelationTag:
             raise ValueError(
                 f"source must be one of {sorted(_VALID_SOURCES)}, got {self.source!r}"
             )
-        if not _is_valid_bucket_id(self.bucket_id):
+        if not is_bucket_id(self.bucket_id):
             raise ValueError(
                 f"bucket_id {self.bucket_id!r} is not a seed-taxonomy id nor a "
                 f"'{GEOPOLITICS_PREFIX}<region>' id with a non-empty region"

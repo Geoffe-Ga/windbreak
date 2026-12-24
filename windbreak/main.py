@@ -92,6 +92,7 @@ if TYPE_CHECKING:
     from windbreak.dashboard.app import DashboardStatus
     from windbreak.evaluation.ingest import MarketClaim, ResolutionFold
     from windbreak.forecast.providers.base import ForecastProvider
+    from windbreak.forecast.providers.http_cassettes import HttpTransport
     from windbreak.forecast.providers.track_record import ProviderTrackRecord
     from windbreak.ledger import Event, LedgerStore
     from windbreak.net.allowlist import OutboundAllowlist
@@ -3304,7 +3305,7 @@ def _resolve_provider_http(config: WindbreakConfig) -> LiveProviderHttp | None:
 
 def _live_research_http(
     config: WindbreakConfig, timeout_seconds: int
-) -> tuple[LiveHttpTransport | None, LiveHttpTransport | None]:
+) -> tuple[HttpTransport | None, HttpTransport | None]:
     """Build the live search and fetch transports, or ``(None, None)`` (#344).
 
     Live *providers* and live *research* are configured independently, so
@@ -3319,8 +3320,8 @@ def _live_research_http(
     The search endpoint carries the configured search API key; page fetches
     carry no credential at all, because a research fetch is an anonymous read of
     a third-party page -- inventing a key leaf for it would put a secret in the
-    hash-chained ledger for nothing. The fetch transport's allowlist is the
-    configured research host set, which itself defaults to empty.
+    hash-chained ledger for nothing. It may read any public site the research
+    rule allows, and only public ones; see :mod:`windbreak.net.public_web`.
 
     Args:
         config: The configuration supplying endpoint, hosts, and key variable.
@@ -3334,11 +3335,9 @@ def _live_research_http(
         ValueError: If a configured search endpoint's host is not on this
             deployment's outbound allowlist, or its key variable is unset.
     """
-    import requests
-
     from windbreak.config.schema import UNCONFIGURED_PLACEHOLDER
-    from windbreak.net.allowlist import OutboundAllowlist
-    from windbreak.net.live_http import LiveHttpTransport
+    from windbreak.net.public_web import PublicWebTransport, public_web_session
+    from windbreak.scheduler.provider_wiring import readable_sites
 
     research = config.forecast.research
     if research.search_endpoint_url == UNCONFIGURED_PLACEHOLDER:
@@ -3353,13 +3352,11 @@ def _live_research_http(
         config,
         timeout_seconds=timeout_seconds,
     )
-    fetch = LiveHttpTransport(
-        session=requests.Session(),
-        allowlist=OutboundAllowlist(
-            frozenset(host.lower() for host in research.allowed_research_hosts)
-        ),
-        headers={},
-        timeout_seconds=timeout_seconds,
+    fetch = PublicWebTransport(
+        session=public_web_session(),
+        sites=readable_sites(config),
+        timeout_seconds=research.fetch_timeout_seconds,
+        max_body_bytes=research.fetch_max_bytes,
     )
     return search, fetch
 

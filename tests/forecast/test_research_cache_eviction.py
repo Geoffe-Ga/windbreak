@@ -47,6 +47,7 @@ from windbreak.config.schema import (
 )
 from windbreak.forecast.providers.http_cassettes import HttpResponse
 from windbreak.forecast.sandbox import (
+    ReadableSites,
     ResearchCache,
     ResearchTools,
     SandboxPathViolationError,
@@ -688,7 +689,7 @@ def _tools_over_cache(cache: ResearchCache) -> ResearchTools:
         A `ResearchTools` over static transports and ``cache``.
     """
     return ResearchTools(
-        allowed_hosts=frozenset({"research.local"}),
+        sites=ReadableSites(listed=frozenset({"research.local"})),
         search_transport=_StaticSearch(),
         fetch_transport=_StaticFetch("fetched-content"),
         cache=cache,

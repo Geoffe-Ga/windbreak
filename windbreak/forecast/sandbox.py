@@ -1,25 +1,26 @@
 """SPEC S8.3 bounded research sandbox: the forecast engine's egress firewall.
 
-SPEC S8.3 requires the forecast engine's web-research stage to be able to reach
-a small, explicit allowlist of hosts and *nothing else* -- no ledger, no order
-gateway, no config, no arbitrary network. This module makes that boundary
-**structural rather than prompt-based**: instead of instructing a model "please
-only fetch from these hosts" (a request a prompt-injected tool call can ignore),
-the only capabilities a research step is ever handed are the two methods on a
-slots-closed :class:`ResearchTools` object, and :meth:`ResearchTools.fetch`
-allowlists by exact, parsed hostname before it will call its transport. A caller
-(or a hijacked tool-use turn) cannot smuggle in a third capability, cannot
-widen the allowlist, and cannot escape the on-disk cache jail, because those
-constraints live in code the model never gets to rewrite.
+SPEC S8.3 requires the forecast engine's web-research stage to be able to read
+web pages and *nothing else* -- no ledger, no order gateway, no config, no
+private network, and not the exchange, whose pages show the price. This module
+makes that boundary **structural rather than prompt-based**. Instead of telling a
+model "please only fetch from these hosts", a request a prompt-injected tool call
+can ignore, a research step is only ever handed the two methods on a slots-closed
+:class:`ResearchTools` object, and :meth:`ResearchTools.fetch` judges the exact,
+parsed hostname before it will call its transport. A caller (or a hijacked
+tool-use turn) cannot smuggle in a third capability, cannot widen the site rule,
+and cannot escape the on-disk cache jail, because those constraints live in code
+the model never gets to rewrite.
 
 Three seams enforce the boundary:
 
-* **Egress allowlist** -- :meth:`ResearchTools.fetch` parses the URL with
-  :func:`urllib.parse.urlsplit`, takes the real ``hostname`` (which already
-  excludes any ``user@`` userinfo prefix), lowercases it, and refuses any
-  non-http(s) scheme, missing host, or off-allowlist host with
-  :class:`EgressDeniedError`. This mirrors the scheme/redirect-host refusals in
-  :mod:`windbreak.connector.kalshi.client`.
+* **Site rule** -- :meth:`ResearchTools.fetch` puts every URL to its
+  :class:`ReadableSites` first, which refuses any non-http(s) scheme, missing
+  host, or site research may not read with :class:`EgressDeniedError`. The rule
+  either names the hosts or allows any public site (issue #651). Whether an
+  address really is public is checked where it is dialed, in
+  :mod:`windbreak.net.public_web`, because a name proves nothing about where it
+  leads.
 * **Path jail** -- :class:`ResearchCache` resolves every candidate write path
   and refuses (:class:`SandboxPathViolationError`) anything that lands outside its
   root, defeating absolute names, ``..`` traversal, and symlink escapes.
@@ -36,6 +37,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, NamedTuple, Protocol
@@ -77,8 +79,15 @@ _CACHE_ENTRY_PATTERN = re.compile(
 )
 
 
+#: What a public site's address looks like between ``//`` and the path: a plain
+#: dotted name, and at most a standard port. Everything a parser could read two
+#: ways -- a ``user@`` prefix, a backslash, a percent-escape, a look-alike
+#: character, a bracketed address -- fails to match and is refused.
+_PUBLIC_NETLOC_PATTERN = re.compile(r"[a-z0-9-]+(\.[a-z0-9-]+)+\.?(:(80|443))?")
+
+
 class EgressDeniedError(Exception):
-    """Raised when a fetch targets a scheme or host outside the allowlist."""
+    """Raised when a fetch targets a scheme or site research may not read."""
 
 
 class SandboxPathViolationError(Exception):
@@ -172,6 +181,78 @@ class _CacheEntry(NamedTuple):
     name: str
     size: int
     path: Path
+
+
+@dataclass(frozen=True, slots=True)
+class ReadableSites:
+    """Which sites research may read (SPEC S8.3, issue #651).
+
+    Attributes:
+        listed: The only hosts that may be read, lowercased, or ``None`` for any
+            public site.
+        refused_domains: Domains that are never read, subdomains included, even
+            when listed. The exchange belongs here: its pages show the price the
+            votes are not told.
+    """
+
+    listed: frozenset[str] | None
+    refused_domains: frozenset[str] = frozenset()
+
+    def require(self, url: str) -> None:
+        """Allow ``url``, or refuse it before anything is dialed.
+
+        The URL is first screened for control and whitespace bytes, which would
+        let this parser and the transport's disagree about the real host. A
+        listed host may be read on any port; any other public site only on the
+        standard ones.
+
+        Args:
+            url: The URL about to be read.
+
+        Raises:
+            EgressDeniedError: If the URL has a control or whitespace character,
+                a scheme other than http(s), no host, or a host this rule
+                doesn't allow. The message names the host.
+        """
+        if _has_unsafe_url_chars(url):
+            raise EgressDeniedError(
+                f"egress denied: control or whitespace character in URL {url!r}"
+            )
+        parts = urlsplit(url)
+        if parts.scheme.lower() not in _ALLOWED_SCHEMES:
+            raise EgressDeniedError(
+                f"egress denied: scheme {parts.scheme!r} in {url!r}"
+            )
+        host = (parts.hostname or "").lower()
+        if not host:
+            raise EgressDeniedError(f"egress denied: no host in {url!r}")
+        if self._is_refused(host):
+            raise EgressDeniedError(f"egress denied: host {host!r} is never read")
+        if self.listed is not None:
+            if host not in self.listed:
+                raise EgressDeniedError(
+                    f"egress denied: host {host!r} is not allowlisted"
+                )
+        elif _PUBLIC_NETLOC_PATTERN.fullmatch(parts.netloc.lower()) is None:
+            raise EgressDeniedError(
+                f"egress denied: host {host!r} is not a plain public site"
+            )
+
+    def _is_refused(self, host: str) -> bool:
+        """Return whether ``host`` is, or sits under, a refused domain.
+
+        Args:
+            host: The lowercased host. A trailing dot is another spelling of the
+                same name and is ignored.
+
+        Returns:
+            ``True`` if the host may never be read.
+        """
+        name = host.rstrip(".")
+        return any(
+            name == domain or name.endswith(f".{domain}")
+            for domain in self.refused_domains
+        )
 
 
 class ResearchCache:
@@ -393,18 +474,18 @@ class ResearchTools:
     """The final, capability-closed set of tools a research step may use.
 
     The only public methods are :meth:`search` and :meth:`fetch`; a flat
-    ``__slots__`` blocks any third attribute from being attached. The allowlist
+    ``__slots__`` blocks any third attribute from being attached. The site rule
     and both transports are private, so a
     caller cannot widen the egress policy or swap a transport after
     construction -- the boundary is structural, not advisory.
     """
 
-    __slots__ = ("_allowed_hosts", "_cache", "_fetch_transport", "_search_transport")
+    __slots__ = ("_cache", "_fetch_transport", "_search_transport", "_sites")
 
     def __init__(
         self,
         *,
-        allowed_hosts: frozenset[str],
+        sites: ReadableSites,
         search_transport: SearchTransport,
         fetch_transport: FetchTransport,
         cache: ResearchCache,
@@ -412,12 +493,12 @@ class ResearchTools:
         """Initialize the capability object from its private collaborators.
 
         Args:
-            allowed_hosts: The lowercased egress allowlist.
+            sites: Which sites may be read.
             search_transport: The seam returning candidate URLs for a query.
             fetch_transport: The seam returning content for an allowed URL.
             cache: The write-jailed cache fetched content is persisted to.
         """
-        self._allowed_hosts = allowed_hosts
+        self._sites = sites
         self._search_transport = search_transport
         self._fetch_transport = fetch_transport
         self._cache = cache
@@ -434,16 +515,10 @@ class ResearchTools:
         return self._search_transport.search(query)
 
     def fetch(self, url: str) -> str:
-        """Fetch ``url`` if allowlisted, persist the content, and return it.
+        """Fetch ``url`` if it may be read, persist the content, and return it.
 
-        The URL is first screened for control/whitespace bytes (which would let
-        this gate's parser and the transport's parser disagree on the real
-        host), then parsed with :func:`urllib.parse.urlsplit`; its ``hostname``
-        (already stripped of any ``user@`` userinfo) is lowercased and checked
-        against the allowlist. Only then is the fetch transport called and the
-        content cached. The match is host-only: a port is intentionally
-        unconstrained (SPEC S8.3 allowlists by host), so any port on an
-        allowlisted host is permitted.
+        :meth:`ReadableSites.require` judges the URL first. Only then is the
+        fetch transport called and the content cached.
 
         Args:
             url: The URL to fetch.
@@ -452,25 +527,10 @@ class ResearchTools:
             The fetched content, verbatim.
 
         Raises:
-            EgressDeniedError: If the URL contains a control or whitespace
-                character, the scheme is not http(s), the host is missing, or
-                the host is not on the allowlist. The message names the host.
+            EgressDeniedError: If the URL isn't one research may read. The
+                message names the host.
         """
-        if _has_unsafe_url_chars(url):
-            raise EgressDeniedError(
-                f"egress denied: control or whitespace character in URL {url!r}"
-            )
-        parts = urlsplit(url)
-        if parts.scheme.lower() not in _ALLOWED_SCHEMES:
-            raise EgressDeniedError(
-                f"egress denied: scheme {parts.scheme!r} in {url!r}"
-            )
-        hostname = parts.hostname
-        if not hostname:
-            raise EgressDeniedError(f"egress denied: no host in {url!r}")
-        host = hostname.lower()
-        if host not in self._allowed_hosts:
-            raise EgressDeniedError(f"egress denied: host {host!r} is not allowlisted")
+        self._sites.require(url)
         content = self._fetch_transport.fetch(url)
         self._archive(url, content)
         return content
@@ -530,17 +590,18 @@ def tool_registry(tools: ResearchTools) -> Mapping[str, Callable[..., object]]:
 
 def build_research_tools(
     *,
-    allowed_hosts: Iterable[str],
+    allowed_hosts: Iterable[str] | None,
     cache_dir: Path,
     search_transport: SearchTransport,
     fetch_transport: FetchTransport,
     max_bytes: int,
+    refused_domains: Iterable[str] = (),
 ) -> ResearchTools:
     """Assemble a sandboxed :class:`ResearchTools` from its collaborators.
 
     Args:
-        allowed_hosts: The hosts egress is permitted for; normalized to a
-            lowercased frozenset so matching is case-insensitive.
+        allowed_hosts: The only hosts that may be read, matched without regard
+            to case, or ``None`` for any public site.
         cache_dir: The root the fetch cache is jailed to.
         search_transport: The seam returning candidate URLs for a query.
         fetch_transport: The seam returning content for an allowed URL.
@@ -549,6 +610,8 @@ def build_research_tools(
             operator's ``forecast.research.cache_max_bytes``, and a module
             default here would let that plumbing be deleted without a single
             test noticing.
+        refused_domains: Domains never read, subdomains included, whatever
+            ``allowed_hosts`` says.
 
     Returns:
         A capability-closed :class:`ResearchTools` over the given seams.
@@ -557,10 +620,17 @@ def build_research_tools(
         ValueError: If ``max_bytes`` is not a positive byte count; see
             :class:`ResearchCache`.
     """
-    normalized_hosts = frozenset(host.lower() for host in allowed_hosts)
+    sites = ReadableSites(
+        listed=(
+            None
+            if allowed_hosts is None
+            else frozenset(host.lower() for host in allowed_hosts)
+        ),
+        refused_domains=frozenset(domain.lower() for domain in refused_domains),
+    )
     cache = ResearchCache(root=cache_dir, max_bytes=max_bytes)
     return ResearchTools(
-        allowed_hosts=normalized_hosts,
+        sites=sites,
         search_transport=search_transport,
         fetch_transport=fetch_transport,
         cache=cache,

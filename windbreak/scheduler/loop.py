@@ -205,6 +205,7 @@ from windbreak.scheduler.fill_accounting import (
     LedgerFillAccountingFeed,
     LedgerFillBookkeeper,
 )
+from windbreak.scheduler.labels import Labeller, read_labels
 from windbreak.scheduler.pocket import Pocket, read_pocket, restart_to_record
 from windbreak.scheduler.provider_wiring import (
     FirstLookFactory,
@@ -3569,6 +3570,29 @@ def _ledger_provider_votes(
         )
 
 
+def _label_stage(
+    deps: PaperTickDeps,
+    candidate: MarketCandidate,
+    forecast: ForecastRecord,
+    created_at: datetime,
+) -> None:
+    """Have the AI say what a market depends on, if a bet is possible (issue #669).
+
+    Asked after the forecast, so nothing is spent labelling a market whose
+    forecast can't back a bet.
+
+    Args:
+        deps: The tick's dependency bundle.
+        candidate: The market just forecast.
+        forecast: Its forecast.
+        created_at: The injected creation instant, for determinism.
+    """
+    if not forecast.eligible_for_live:
+        return
+    labeller = Labeller(deps.config, deps.store, deps.budget, deps.transport)
+    labeller.label(candidate.market, read_labels(deps.store), at=created_at)
+
+
 def _held_markets(deps: PaperTickDeps) -> tuple[HeldMarket, ...] | None:
     """Read and price what the account holds, or refuse (issue #407).
 
@@ -3649,8 +3673,8 @@ def read_candidate_exposure(
 
     Returns:
         The projection, or ``None`` when the venue could not describe the
-        account's holdings, or when the operator has declared no correlation
-        bucket for the candidate or for something held.
+        account's holdings, or when the candidate or something held has no
+        correlation bucket from the owner or the AI.
     """
     held = _held_markets(deps)
     if held is None:
@@ -3660,6 +3684,7 @@ def read_candidate_exposure(
         target_ticker=candidate.ticker,
         target_event_ticker=candidate.market.event_ticker,
         correlation=deps.config.correlation,
+        ai_tags=read_labels(deps.store),
     )
 
 
@@ -4454,7 +4479,7 @@ def _run_candidate(
     created_at: datetime,
     heartbeat_epoch_s: int,
 ) -> tuple[str, int, int] | None:
-    """Run one screened market through snapshot, forecast, select, and approve.
+    """Run one screened market through snapshot, forecast, label, select, approve.
 
     Narrows the optional forecast in one place so the select and approve stages
     keep their non-optional contracts. That narrowing is why a market with no
@@ -4477,6 +4502,7 @@ def _run_candidate(
     forecast = _forecast_stage(deps, candidate, created_at)
     if forecast is None:
         return None
+    _label_stage(deps, candidate, forecast, created_at)
     exposure = read_candidate_exposure(deps, candidate)
     decision = _select_stage(deps, candidate, forecast, created_at, exposure)
     filled = _approve_stage(

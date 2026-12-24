@@ -295,9 +295,9 @@ class CorrelationTagConfig:
     """One operator-declared correlation-bucket assignment (SPEC S9.9, #407).
 
     SPEC S9.9 describes bucket tagging as "LLM-assisted ... human-overridable,
-    stored as data". This is the *stored as data* half, and it is the only
-    honest producer of a :class:`~windbreak.selector.correlation.CorrelationTag`
-    that exists today.
+    stored as data". This is the *human-overridable* half: a market named here
+    uses this label, and :mod:`windbreak.scheduler.labels` never asks the AI
+    about it (issue #669).
 
     Deriving a bucket from venue metadata was considered and rejected. A
     correlation bucket is a claim about which markets move *together*; the seed
@@ -335,7 +335,7 @@ class CorrelationConfig:
     """The operator's declared correlation-bucket assignments (SPEC S9.9, #407).
 
     Empty by default, and an empty declaration is *not* permissive: a market
-    absent from :attr:`tags` is unbucketable, and
+    absent from :attr:`tags` and not labelled by the AI is unbucketable, and
     :func:`windbreak.scheduler.exposure.project_exposure` refuses to size it
     rather than letting the per-bucket cap read a fabricated zero exposure.
 
@@ -552,20 +552,21 @@ class ResearchSettings:
     :func:`windbreak.net.allowlist.allowlist_from_config`. Per SPEC §6.1 every
     leaf is an integer, string, or tuple of strings -- never a float.
 
-    ``search_endpoint_url`` and ``allowed_research_hosts`` have no safe
-    real-world default, so -- like :class:`AlertSink`, :class:`ModelRef`, and
-    :class:`FutureSearchProviderSettings` -- they default to the "operator must
-    fill this in" placeholder idiom and fail *closed*: an unconfigured
-    deployment's live-research egress allowlist contributes zero hosts rather
-    than an invented, plausible-looking one.
+    ``search_endpoint_url`` has no safe real-world default, so -- like
+    :class:`AlertSink`, :class:`ModelRef`, and
+    :class:`FutureSearchProviderSettings` -- it defaults to the "operator must
+    fill this in" placeholder, and live research stays off until it is set.
 
     Attributes:
         search_endpoint_url: The search endpoint a live search POSTs to.
         search_api_key_env: The environment variable a live recorder reads the
             search API key from; never a secret itself, only the var's *name*.
-        allowed_research_hosts: The hosts a live fetch may reach, added to the
-            outbound allowlist.
-        fetch_timeout_seconds: The per-fetch timeout, in whole seconds.
+        allowed_research_hosts: The only hosts live research may read. Empty,
+            the default, means any public site (issue #651). Either way it never
+            reads the exchange's own site, a private address, or anything that
+            needs a sign-in.
+        fetch_timeout_seconds: The longest one page may take to read, redirects
+            included, in whole seconds.
         fetch_max_bytes: The maximum accepted fetched-body size, in bytes.
         allowed_content_types: The response media types a live fetch accepts.
         cache_max_bytes: The ceiling on the *total* bytes the on-disk research
