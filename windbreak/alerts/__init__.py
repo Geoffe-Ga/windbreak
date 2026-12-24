@@ -4,8 +4,9 @@ Defines the alert catalog (:class:`AlertType`, :class:`AlertSeverity`,
 :data:`ALERT_REGISTRY`), the delivery channels (:class:`NtfySink`,
 :class:`WebhookSink`, :class:`SmtpSink`, :class:`DesktopSink`,
 :class:`LogOnlySink`), and the :class:`AlertDispatcher` that fans an alert out
-to those channels while isolating failures. :func:`dispatch_hook` binds a
-dispatcher to the crosscheck's ``(severity, message) -> None`` alert seam.
+to those channels while isolating failures. :class:`QuietDispatcher` is the one
+every process uses: it sends the owner only what they need. :func:`dispatch_hook`
+binds a dispatcher to the crosscheck's ``(severity, message) -> None`` alert seam.
 
 :func:`~windbreak.alerts.factory.build_sinks` is the config-driven composition
 seam: it turns the ``alerts.sinks`` section of a
@@ -41,6 +42,7 @@ from windbreak.alerts.dispatch import (
     dispatch_hook,
     ledger_deliveries,
 )
+from windbreak.alerts.quiet import QuietDispatcher
 from windbreak.alerts.registry import (
     ALERT_REGISTRY,
     AlertRegistration,
@@ -76,6 +78,7 @@ __all__ = [
     "LoggingLedgerWriter",
     "NtfySink",
     "NtfySinkConfig",
+    "QuietDispatcher",
     "SinkDelivery",
     "SinkOutcome",
     "SinkSendError",

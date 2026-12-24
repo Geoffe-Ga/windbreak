@@ -166,6 +166,12 @@ class AlertEmitted:
     ts: str
 
     @property
+    def was_dropped(self) -> bool:
+        """Return whether every channel it was meant for refused it."""
+        meant_for = [outcome for outcome in self.outcomes if not outcome.fallback]
+        return bool(meant_for) and not any(outcome.ok for outcome in meant_for)
+
+    @property
     def deliveries(self) -> tuple[SinkDelivery, ...]:
         """Return the chain-safe projection of :attr:`outcomes`.
 
@@ -305,15 +311,50 @@ class AlertDispatcher:
         Returns:
             The :class:`AlertEmitted` event describing every sink outcome.
         """
+        return self._deliver(alert_type, message, self._sinks)
+
+    def log_only(self, alert_type: AlertType, message: str) -> AlertEmitted:
+        """Log and record an alert without sending it to anyone.
+
+        Args:
+            alert_type: The alert type to record.
+            message: The alert body.
+
+        Returns:
+            The recorded event. Its one outcome isn't marked as a fallback, since
+            nothing failed.
+        """
+        return self._deliver(alert_type, message, (self._fallback,))
+
+    def running_again(self) -> None:
+        """Note that the bot is running. This dispatcher has no use for it."""
+
+    def _deliver(
+        self,
+        alert_type: AlertType,
+        message: str,
+        sinks: Sequence[AlertSink],
+        *,
+        advice: str = "",
+    ) -> AlertEmitted:
+        """Send an alert to some sinks, firing the fallback if none succeed.
+
+        Args:
+            alert_type: The alert type to dispatch.
+            message: The alert body.
+            sinks: The sinks to attempt, in order.
+            advice: Text the reader gets after the body. It is the same for every
+                alert of a type, so it isn't recorded.
+
+        Returns:
+            The event describing every outcome, already recorded.
+        """
         severity = get_registration(alert_type).severity
-        outcomes = [
-            self._attempt(sink, alert_type, severity, message) for sink in self._sinks
-        ]
+        body = message + advice
+        outcomes = [self._attempt(sink, alert_type, severity, body) for sink in sinks]
         if not any(outcome.ok for outcome in outcomes):
             outcomes.append(
-                self._attempt(
-                    self._fallback, alert_type, severity, message, fallback=True
-                )
+                self._attempt(self._fallback, alert_type, severity, body, fallback=True)
             )
         event = AlertEmitted(
             alert_type=alert_type,

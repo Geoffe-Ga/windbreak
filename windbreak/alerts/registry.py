@@ -1,11 +1,11 @@
 """SPEC Section 14 alert catalog: types, severities, and CLI tokens.
 
-Defines :class:`AlertType` (the 14 verbatim SPEC S14 alert strings plus one
-internal SPEC T12 crosscheck addition, ``GATE_COMPUTATION_MISMATCH``, which is
-not part of the closed S14 set), :class:`AlertSeverity`, the
-:data:`ALERT_REGISTRY` mapping each type to a severity and human-readable
-description, and :func:`cli_token`, which derives a shell-safe identifier used
-by the hidden ``alert-test`` CLI subcommand.
+Defines :class:`AlertType` (the 14 verbatim SPEC S14 alert strings, one internal
+SPEC T12 crosscheck addition, ``GATE_COMPUTATION_MISMATCH``, and the two messages
+an ordinary month brings the owner), :class:`AlertSeverity`, the
+:data:`ALERT_REGISTRY` mapping each type to a severity, a human-readable
+description and what the owner should do, and :func:`cli_token`, which derives a
+shell-safe identifier used by the hidden ``alert-test`` CLI subcommand.
 """
 
 from __future__ import annotations
@@ -47,11 +47,12 @@ _SEVERITY_LOG_LEVELS: Final[Mapping[AlertSeverity, int]] = MappingProxyType(
 
 
 class AlertType(enum.Enum):
-    """Operator alert types: the 14 verbatim SPEC S14 members plus one T12 add.
+    """Operator alert types: the 14 verbatim SPEC S14 members plus three more.
 
     The first 14 members are the alert strings defined verbatim in SPEC
     Section 14. ``GATE_COMPUTATION_MISMATCH`` is an internal SPEC T12 crosscheck
-    addition (issue #186), not part of the closed S14 set.
+    addition (issue #186), not part of the closed S14 set. ``PAYDAY_REMINDER``
+    and ``MONTHLY_STATEMENT`` aren't about anything wrong (issue #690).
     """
 
     MODE_CHANGE = "mode change"
@@ -71,6 +72,8 @@ class AlertType(enum.Enum):
     # Internal SPEC T12 crosscheck addition (issue #186), NOT one of the 14
     # verbatim SPEC S14 members.
     GATE_COMPUTATION_MISMATCH = "gate computation mismatch"
+    PAYDAY_REMINDER = "payday reminder"
+    MONTHLY_STATEMENT = "monthly statement"
 
 
 @dataclass(frozen=True)
@@ -80,13 +83,26 @@ class AlertRegistration:
     Attributes:
         severity: How urgently an operator should respond.
         description: One-line prose describing when this alert fires.
+        what_to_do: What the owner should do about it, in plain words. Empty when
+            the message says so itself, and ``None`` when there is nothing to do,
+            which keeps it off the owner's phone (issue #690).
+        stops_the_bot: Whether the bot places no more bets until the owner acts.
+            Only the first such alert of one stop is sent.
     """
 
     severity: AlertSeverity
     description: str
+    what_to_do: str | None = None
+    stops_the_bot: bool = False
 
 
-#: The catalog of every alert type paired with its severity and description.
+#: How the owner gets a stopped bot going again.
+_START_AGAIN: Final = (
+    "If the kill switch is on, lift it with `windbreak rearm`. Then start the bot again"
+)
+
+
+#: The catalog of every alert type, how urgent it is and what to do about it.
 ALERT_REGISTRY: Final[Mapping[AlertType, AlertRegistration]] = MappingProxyType(
     {
         AlertType.MODE_CHANGE: AlertRegistration(
@@ -96,6 +112,8 @@ ALERT_REGISTRY: Final[Mapping[AlertType, AlertRegistration]] = MappingProxyType(
         AlertType.HALT_KILL: AlertRegistration(
             AlertSeverity.CRITICAL,
             "Trading was halted or the kill switch was engaged.",
+            f"Look in the log for the reason and fix it. {_START_AGAIN}.",
+            stops_the_bot=True,
         ),
         AlertType.VETO: AlertRegistration(
             AlertSeverity.WARNING,
@@ -104,14 +122,20 @@ ALERT_REGISTRY: Final[Mapping[AlertType, AlertRegistration]] = MappingProxyType(
         AlertType.RECONCILIATION_MISMATCH: AlertRegistration(
             AlertSeverity.CRITICAL,
             "Ledger and venue positions disagreed during reconciliation.",
+            "Compare `windbreak statement` with the account and find the difference. "
+            f"{_START_AGAIN}.",
+            stops_the_bot=True,
         ),
         AlertType.SCHEMA_ANOMALY: AlertRegistration(
             AlertSeverity.WARNING,
             "An incoming payload failed schema validation.",
+            "The exchange has changed how it answers. Look for a newer version of "
+            "this program.",
         ),
         AlertType.FLOOR_CHANGE_REQUEST: AlertRegistration(
             AlertSeverity.INFO,
             "An operator requested a change to a configured risk floor.",
+            "If you didn't ask for this, stop the bot with `windbreak kill`.",
         ),
         AlertType.DAILY_LOSS_PAUSE: AlertRegistration(
             AlertSeverity.CRITICAL,
@@ -120,18 +144,25 @@ ALERT_REGISTRY: Final[Mapping[AlertType, AlertRegistration]] = MappingProxyType(
         AlertType.DRAWDOWN_DEMOTION: AlertRegistration(
             AlertSeverity.CRITICAL,
             "Sustained drawdown demoted the strategy to a lower risk tier.",
+            f"Decide whether to go on. {_START_AGAIN}.",
+            stops_the_bot=True,
         ),
         AlertType.FEE_MODEL_UNAVAILABLE: AlertRegistration(
             AlertSeverity.WARNING,
             "The fee model could not be loaded, blocking fee-aware sizing.",
+            "Look for a newer version of this program: no bet can be sized without "
+            "the exchange's fees.",
         ),
         AlertType.JURISDICTION_UNKNOWN: AlertRegistration(
             AlertSeverity.WARNING,
             "A market's jurisdiction could not be determined.",
+            "Say in the setting exchange.trading_permission whether you may trade it.",
         ),
         AlertType.CANARY_DRIFT: AlertRegistration(
             AlertSeverity.WARNING,
             "A canary check drifted beyond its configured tolerance.",
+            "The AI model behaves differently from before. The runbook's section on "
+            "canary drift says how to check it.",
         ),
         AlertType.PROFIT_SWEEP_ADVISORY: AlertRegistration(
             AlertSeverity.INFO,
@@ -140,15 +171,25 @@ ALERT_REGISTRY: Final[Mapping[AlertType, AlertRegistration]] = MappingProxyType(
         AlertType.BACKUP_FAILURE: AlertRegistration(
             AlertSeverity.WARNING,
             "A scheduled state backup failed to complete.",
+            "Check that the backup disk is there and has room.",
         ),
         AlertType.DISK_HALT: AlertRegistration(
             AlertSeverity.CRITICAL,
             "Free disk space fell below the safe threshold; trading halted.",
+            f"Make room on the disk. {_START_AGAIN}.",
+            stops_the_bot=True,
         ),
         AlertType.GATE_COMPUTATION_MISMATCH: AlertRegistration(
             AlertSeverity.CRITICAL,
             "The SQL and Python dual-path gate computations disagreed on at "
             "least one metric (SPEC T12).",
+            "Report this as a bug, and don't raise any limit until it's fixed.",
+        ),
+        AlertType.PAYDAY_REMINDER: AlertRegistration(
+            AlertSeverity.INFO, "A payday has come.", ""
+        ),
+        AlertType.MONTHLY_STATEMENT: AlertRegistration(
+            AlertSeverity.INFO, "A month has ended, and this is its statement.", ""
         ),
     }
 )

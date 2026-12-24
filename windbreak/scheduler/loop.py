@@ -218,6 +218,7 @@ from windbreak.scheduler.forecast_desk import (
     Question,
 )
 from windbreak.scheduler.labels import Labeller, read_labels
+from windbreak.scheduler.owner_messages import OwnerMessages
 from windbreak.scheduler.pocket import Pocket, read_pocket, restart_to_record
 from windbreak.scheduler.provider_wiring import (
     FirstLookFactory,
@@ -2312,6 +2313,8 @@ class PaperTickDeps:
             :mod:`windbreak.scheduler.provider_wiring` for why only the live
             path is wrapped.
         savings: The pretend war chest and its paydays (issue #665).
+        messages: Sends the owner each payday reminder and each month's statement
+            (issue #690).
         first_look: Builds the cheap first look that decides whether a market
             deserves full research (SPEC S8.4), or ``None`` when no paid model
             answers this run. A replay costs nothing, so there is nothing for a
@@ -2345,6 +2348,7 @@ class PaperTickDeps:
     provider_gate: ProviderTrackRecordGate
     provider_factory: ProviderFactory
     savings: SavingsPlan
+    messages: OwnerMessages
     first_look: FirstLookFactory | None
     timetable: Timetable
     desk: ForecastDesk
@@ -3338,6 +3342,9 @@ def build_paper_deps(
         provider_gate=_build_provider_gate(report_dir, config),
         provider_factory=build_provider_factory(config, live=live),
         savings=SavingsPlan(config.savings, store, exchange, component=_COMPONENT),
+        messages=OwnerMessages(
+            store, _resolved_dispatcher(dispatcher), config, component=_COMPONENT
+        ),
         first_look=build_first_look(config) if live else None,
         desk=(
             BackgroundDesk(lambda: SqliteLedgerStore(ledger_path))
@@ -5279,6 +5286,7 @@ def run_single_tick(deps: PaperTickDeps, *, beat: int) -> TickOutcome:
         today=report_date,
         body=lambda: weekly_report_body(deps.store.read_all(), today=report_date),
     )
+    deps.messages.run(now_epoch_s)
     return TickOutcome(
         beat=beat,
         candidate_tickers=tuple(candidate.ticker for candidate in candidates),

@@ -32,6 +32,7 @@ from windbreak.scheduler.loop import build_paper_deps
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from windbreak.alerts import AlertDispatcher
     from windbreak.connector.live import MarketDataSource
     from windbreak.scheduler.loop import PaperTickDeps
 
@@ -100,6 +101,7 @@ def build_story(
     books: Path = STORY_BOOKS,
     market_data: MarketDataSource | None = None,
     savings: SavingsConfig | None = None,
+    dispatcher: AlertDispatcher | None = None,
 ) -> PaperTickDeps:
     """Wire the real paper loop onto the story's recordings.
 
@@ -110,6 +112,7 @@ def build_story(
         market_data: A venue to read the first market live from, or ``None`` to
             replay the recordings.
         savings: The paydays to run, or ``None`` for only the recorded one.
+        dispatcher: Where alerts go, or ``None`` for the log.
 
     Returns:
         The wired tick dependencies, over a fresh ledger.
@@ -127,6 +130,7 @@ def build_story(
         ),
         research_tools=_finding_research_tools(tmp_path / "cache"),
         clock=clock,
+        dispatcher=dispatcher,
         market_data=market_data,
         live_ticker=None if market_data is None else FIRST_MARKET,
     )

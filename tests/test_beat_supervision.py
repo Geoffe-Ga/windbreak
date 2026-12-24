@@ -43,6 +43,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from tests.alert_words import as_sent
 from windbreak.alerts import (
     AlertDispatcher,
     AlertSeverity,
@@ -68,6 +69,7 @@ from windbreak.main import (
     main,
     run_loop,
 )
+from windbreak.riskkernel.modes import Mode
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -1048,13 +1050,17 @@ def test_a_hook_reporting_nothing_leaves_the_research_heartbeat_unchanged(
 
 @dataclass(frozen=True)
 class _FakeMode:
-    """A `Mode`-shaped double exposing only the `name` the heartbeat reads.
+    """A `Mode`-shaped double exposing only what the hook reads.
 
     Attributes:
         name: The mode token, e.g. ``PAPER`` or ``HALT``.
     """
 
     name: str
+
+    def may_research(self) -> bool:
+        """Answer as the real mode of the same name does."""
+        return Mode[self.name].may_research()
 
 
 @dataclass(frozen=True)
@@ -1157,7 +1163,10 @@ def test_the_paper_hook_reports_the_kernel_mode_and_both_halt_flags(
     )
 
     assert hook(7) == BeatReport(
-        mode=mode_name, halted=kernel_halted, research_halted=research_halted
+        mode=mode_name,
+        halted=kernel_halted,
+        stopped=mode_name == "HALT",
+        research_halted=research_halted,
     )
 
 
@@ -1360,7 +1369,10 @@ def test_the_composed_supervisor_dispatches_through_the_configured_sinks(
     supervisor.observe(1, _raising_hook([]))
 
     assert [message for _type, _severity, message in sink.delivered] == [
-        "beat seq=1 failed: RuntimeError: database or disk is full"
+        as_sent(
+            AlertType.HALT_KILL,
+            "beat seq=1 failed: RuntimeError: database or disk is full",
+        )
     ]
 
 
@@ -1599,7 +1611,10 @@ def test_a_failing_beat_under_the_real_cli_pages_the_configured_sink(
 
     assert exit_code == 0
     assert [message for _type, _severity, message in sink.delivered] == [
-        "beat seq=1 failed: RuntimeError: database or disk is full"
+        as_sent(
+            AlertType.HALT_KILL,
+            "beat seq=1 failed: RuntimeError: database or disk is full",
+        )
     ]
     assert [message for message in messages if "heartbeat" in message] == [
         "mode=TICK_FAILED heartbeat seq=1"
