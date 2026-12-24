@@ -32,7 +32,11 @@ the caller. Not the tick's screened candidates: a candidate that never fills
 carries no exposure, while a holding does, so holdings are both the stronger
 evidence and the figure available today.
 
-**The fail-closed rule.** A market whose bucket the operator has not declared is
+**Where a label comes from.** The owner's own configuration, or the AI's answer
+stored by :mod:`windbreak.scheduler.labels` (issue #669). Where both name a
+market, the owner's wins.
+
+**The fail-closed rule.** A market neither of them has labelled is
 unbucketable, and an unbucketable market must not size as though its bucket were
 empty -- :func:`project_exposure` returns ``None`` (refuse) rather than a
 projection carrying a fabricated zero. That covers the target market *and* every
@@ -54,6 +58,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from windbreak.numeric import MoneyMicros
@@ -66,7 +71,12 @@ from windbreak.selector.correlation import (
 from windbreak.timekeeping import require_aware
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from windbreak.config.schema import CorrelationConfig
+
+#: What the AI has said about no market at all.
+_NO_AI_TAGS: Mapping[str, tuple[CorrelationTag, ...]] = MappingProxyType({})
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,9 +109,8 @@ class HeldMarket:
 class ExposureProjection:
     """The exposure figures a tick's risk caps read, all provable (#407).
 
-    Produced only when every held ticker *and* the target carry a declared
-    correlation bucket; see the module docstring for why an undeclared market
-    refuses instead.
+    Produced only when every held ticker *and* the target carry a correlation
+    bucket; see the module docstring for why an unlabelled market refuses instead.
 
     Attributes:
         market_exposure: Value held in the target's own ticker, in micros.
@@ -115,7 +124,7 @@ class ExposureProjection:
             depth)".
         total_exposure: Value held across every market, in micros.
         bucket_peers: One entry per holding, for the selector to aggregate.
-        target_tags: The target market's own declared tags, for the selector to
+        target_tags: The target market's own tags, for the selector to
             resolve via :func:`~windbreak.selector.correlation.effective_buckets`.
     """
 
@@ -198,6 +207,7 @@ def project_exposure(
     target_ticker: str,
     target_event_ticker: str,
     correlation: CorrelationConfig,
+    ai_tags: Mapping[str, tuple[CorrelationTag, ...]] = _NO_AI_TAGS,
 ) -> ExposureProjection | None:
     """Project holdings onto the four exposure terms, or refuse (#407).
 
@@ -207,19 +217,26 @@ def project_exposure(
         target_ticker: The market being sized this tick.
         target_event_ticker: The target's parent event, as the venue reports it.
         correlation: The operator's declared bucket assignments.
+        ai_tags: What the AI said each market depends on, by ticker.
 
     Returns:
         The projection, or ``None`` when the target or any holding carries no
-        declared correlation bucket -- the fail-closed answer, because a
+        correlation bucket -- the fail-closed answer, because a
         projection with a zeroed bucket term would let the per-bucket cap pass
         on evidence nobody has.
     """
-    target_tags = declared_correlation_tags(correlation, target_ticker)
+
+    def tags_of(ticker: str) -> tuple[CorrelationTag, ...]:
+        """Return both kinds of tag on one market."""
+        declared = declared_correlation_tags(correlation, ticker)
+        return declared + ai_tags.get(ticker, ())
+
+    target_tags = tags_of(target_ticker)
     if not target_tags:
         return None
     peers: list[BucketExposureEntry] = []
     for holding in held:
-        peer_tags = declared_correlation_tags(correlation, holding.ticker)
+        peer_tags = tags_of(holding.ticker)
         if not peer_tags:
             return None
         peers.append(

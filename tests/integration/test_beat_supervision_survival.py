@@ -51,7 +51,7 @@ from windbreak.main import (
 from windbreak.reports import maybe_write_weekly
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
     from pathlib import Path
 
     import pytest
@@ -59,7 +59,7 @@ if TYPE_CHECKING:
     from windbreak.alerts import AlertSeverity, AlertType
     from windbreak.config.schema import WindbreakConfig
     from windbreak.ledger import Event
-    from windbreak.ledger.store import LedgerRecord, LedgerStore
+    from windbreak.ledger.store import LedgerRecord
 
 #: The event whose append the fake full volume refuses. `_equity_and_positions_stage`
 #: appends it after the tick's `ModeHeartbeat`, so the tick is genuinely partway
@@ -107,7 +107,7 @@ class _FullVolumeStore:
         refused: Every event type whose append was refused, in order.
     """
 
-    def __init__(self, inner: LedgerStore, *, refuse: str) -> None:
+    def __init__(self, inner: SqliteLedgerStore, *, refuse: str) -> None:
         """Wrap a real store, refusing one event type's appends.
 
         Args:
@@ -142,6 +142,17 @@ class _FullVolumeStore:
             The real store's records, in ledger order.
         """
         return self._inner.read_all()
+
+    def iter_records_of_type_reversed(self, event_type: str) -> Iterator[LedgerRecord]:
+        """Walk one event type's records in the real store, newest first.
+
+        Args:
+            event_type: The event type wanted.
+
+        Returns:
+            The records, newest first.
+        """
+        return self._inner.iter_records_of_type_reversed(event_type)
 
     def verify_chain(self) -> None:
         """Verify the real store's hash chain."""

@@ -165,6 +165,18 @@ class _StubStore:
         """
         self.appended.append(event)
 
+    def iter_records_of_type_reversed(self, event_type: str) -> tuple[()]:
+        """Return no rows: the AI has labelled nothing here.
+
+        Args:
+            event_type: Ignored.
+
+        Returns:
+            Nothing.
+        """
+        del event_type
+        return ()
+
 
 @dataclass
 class _StubDeps:
