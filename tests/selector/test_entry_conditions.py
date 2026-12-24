@@ -448,30 +448,29 @@ def test_price_within_bands_fails_above_the_maximum_open_price() -> None:
 
 
 def test_price_within_bands_passes_at_the_inclusive_minimum_boundary() -> None:
-    """A 500-pip executable price (exactly the default floor) passes
-    `price_within_bands` -- the lower bound is inclusive, not only the
-    already-tested 400-pip failure one pip further out.
+    """A 1_000-pip executable price (exactly the default floor) passes
+    `price_within_bands` -- the lower bound is inclusive.
 
     Reusing the baseline forecast/fee/slippage unchanged (probability
     600_000, taker 10_000 ppm, slippage buffer 2_000 ppm):
-        cost = 500*100 = 50_000 micros (exact); executable_price_ppm = 50_000
-        gross_edge_ppm = 600_000 - 50_000 = 550_000
-        trading fee: numerator=10_000*100*500*9_500=4_750_000_000_000,
-          cents=ceil(0.0475)=1 -> 10_000 micros; fee_ppm=10_000 (exact)
-        fee_adjusted=540_000; slippage_adjusted=538_000; net_edge=538_000
-          (>= 30_000 -> net_edge_min passes)
-        ci [100_000,200_000] does not straddle 50_000 (50_000 < 100_000)
+        cost = 1_000*100 = 100_000 micros (exact); executable_price_ppm = 100_000
+        gross_edge_ppm = 600_000 - 100_000 = 500_000
+        trading fee: numerator=10_000*100*1_000*9_000=9_000_000_000_000,
+          cents=ceil(0.09)=1 -> 10_000 micros; fee_ppm=10_000 (exact)
+        fee_adjusted=490_000; net_edge=488_000 (>= 30_000 -> passes)
+        ci [110_000,200_000] does not straddle 100_000
     """
     inputs = baseline_inputs(
+        forecast=baseline_forecast(ci_low_ppm=110_000),
         order_book=baseline_order_book(
             yes_asks=(
-                OrderBookLevel(price=PricePips(500), quantity=ContractCentis(1_000)),
+                OrderBookLevel(price=PricePips(1_000), quantity=ContractCentis(1_000)),
             )
-        )
+        ),
     )
 
     figures = _figures_for(inputs)
-    assert figures.executable_price_pips == PricePips(500)
+    assert figures.executable_price_pips == PricePips(1_000)
     checks = evaluate_entry_conditions(inputs, figures)
     assert tuple(check.name for check in checks) == _EXPECTED_CHECK_NAMES
     assert all(check.passed for check in checks)

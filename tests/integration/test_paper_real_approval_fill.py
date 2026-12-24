@@ -54,8 +54,7 @@ under, so a claim here that stops being true fails there.
 * ``mode_permission_ceiling`` -- the kernel stamps its own ``Mode.PAPER``,
   which is a trading mode and is not the LIVE_MICRO-capped one.
 * ``floor_invariant`` -- the fixture opens with 10 000 000 000 micros against
-  :class:`~windbreak.config.schema.CapitalConfig`'s 1 000 000 000 floor, and the
-  worst-case cost of a 25 000-centis order at 500 pips is 12 500 000.
+  a floor of all but the pocket's limit, and the order costs a few dollars.
 * ``balance_reconciliation``, ``position_reconciliation``,
   ``open_order_reconciliation`` -- the tick's own read-only verification cycle
   ran first and ledgered ``VerificationPassed`` with ``outcome == "CLEAN"``;
@@ -63,8 +62,8 @@ under, so a claim here that stops being true fails there.
   read a reconciled venue rather than the fail-closed ``None``.
 * ``fee_upper_bound_present``, ``settlement_fee_upper_bound`` -- the paper
   venue's fee model supplies both bounds.
-* ``concentration_limits`` -- the account is flat and the order's 12 500 000
-  micros is a 0.125% share of equity, far inside every ppm cap.
+* ``concentration_limits`` -- the account is flat and the order is inside
+  every share of the pocket.
 * ``daily_loss_limit`` -- **the one that fails on beat 1**, on
   ``realized_loss_today (0) >= threshold (0)``, because the threshold is a ppm
   share of ``equity_start_of_day`` and no ``EquitySampled`` row exists yet on a
@@ -72,13 +71,13 @@ under, so a claim here that stops being true fails there.
   and against the day's own realized loss, and the check passes. That transient
   is issue #481's finding and is pinned, not fixed, here.
 * ``trailing_drawdown_limit`` -- the pocket is worth all that was moved into it.
-* ``velocity_limits`` -- one order in the hour, and the day's notional is the
-  12 500 000 this order adds.
+* ``velocity_limits`` -- one order in the hour, and the day's notional is
+  what this order adds.
 * ``quote_freshness`` -- the book's own ``fetched_at`` is the injected fixed
   clock reading, so the quote is zero seconds old at evaluation time.
 * ``forecast_freshness`` -- the forecast was created by this same tick under the
   same injected clock.
-* ``price_band_compliance`` -- 500 pips is exactly
+* ``price_band_compliance`` -- 1 000 pips is exactly
   ``RiskConfig().min_open_price_pips``, which the band admits (issue #481's
   ``test_best_case_ask_is_the_open_band_floor`` is what makes that load-bearing
   rather than lucky).

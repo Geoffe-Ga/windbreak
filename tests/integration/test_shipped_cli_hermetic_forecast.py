@@ -112,7 +112,7 @@ THIN_QUANTITY_CENTIS = 300
 
 #: The committed book's resting YES ask, in pips -- `RiskConfig`'s own
 #: `min_open_price_pips`, the lowest price the open band admits.
-DEMO_ASK_PIPS = 500
+DEMO_ASK_PIPS = 1000
 
 #: Pips-to-ppm: a price in pips is a probability in ppm scaled by this.
 PPM_PER_PIP = 100

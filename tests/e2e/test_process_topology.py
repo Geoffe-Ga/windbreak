@@ -167,8 +167,8 @@ IN_WINDOW_HORIZON_DAYS = 30
 DEEP_QUANTITY_CENTIS = 100_000
 
 #: The resting quotes the re-dated book carries, in pips.
-BOOK_ASK_PIPS = 500
-BOOK_BID_PIPS = 490
+BOOK_ASK_PIPS = 1000
+BOOK_BID_PIPS = 990
 
 #: An opening balance, in micros, well above ``CapitalConfig().floor_micros``.
 FUNDED_CASH_MICROS = 10_000_000_000

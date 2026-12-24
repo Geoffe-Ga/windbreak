@@ -29,8 +29,8 @@ _LISTING = Listing(
     category="Economics",
     book={
         "orderbook_fp": {
-            "yes_dollars": [["0.0400", "1000.00"]],
-            "no_dollars": [["0.9500", "1000.00"]],
+            "yes_dollars": [["0.0900", "1000.00"]],
+            "no_dollars": [["0.9000", "1000.00"]],
         }
     },
 )

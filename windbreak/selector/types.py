@@ -133,8 +133,8 @@ class PositionReadModelInput:
     Attributes:
         snapshot_id: Identifier of the position read-model snapshot, for ledger
             traceability.
-        equity_micros: Total account equity, in micros; the base the three
-            percentage-of-equity concentration ceilings are taken from.
+        equity_micros: What the size limits are shares of, in micros: the
+            pocket, with each open bet at what it cost (SPEC §1.3).
         above_floor_capital_micros: Capital above the equity floor the Kelly
             stake sizes against, in micros (SPEC S9.5).
         total_deploy_cap_micros: The absolute ceiling on total deployed capital,

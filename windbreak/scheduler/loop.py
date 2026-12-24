@@ -3845,6 +3845,10 @@ def _position_input(
     which this per-candidate function is not given. Left as a stated gap rather
     than silently fed a clock read at sizing time.
 
+    The size limits are shares of the pocket, the same figure the kernel checks
+    them against, so an open bet still counts toward it at what it cost (issue
+    #671). A pocket that can't be read admits no bet.
+
     The balances are read per candidate, at the moment that candidate is sized
     (issue #345), so an earlier candidate's fill has already debited them. Both
     cross-market bounds now come from the same instant: capital from these
@@ -3862,9 +3866,10 @@ def _position_input(
     """
     available = deps.exchange.get_balances().available
     above_floor = MoneyMicros(max(available.value - _floor_micros(deps), 0))
+    pocket = _read_pocket(deps)
     return PositionReadModelInput(
         snapshot_id=f"{ticker}-positions",
-        equity_micros=available,
+        equity_micros=pocket.value if pocket is not None else MoneyMicros(0),
         above_floor_capital_micros=above_floor,
         total_deploy_cap_micros=above_floor,
         market_exposure=exposure.market_exposure,
