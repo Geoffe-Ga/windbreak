@@ -273,7 +273,8 @@ DEEP_QUANTITY_CENTIS = 100_000
 #: The shipped fixture's own resting size, far below that floor.
 THIN_QUANTITY_CENTIS = 300
 
-#: An opening balance, in micros, well above `CapitalConfig().floor_micros`.
+#: An opening balance, in micros, far above the pocket's limit, so sizes come
+#: from the pocket and not from this.
 FUNDED_CASH_MICROS = 10_000_000_000
 
 #: A per-UTC-day research ceiling, in micros, for the cap tests. Small enough
@@ -319,13 +320,12 @@ ALL_ENTRY_CONDITIONS_PASSING = [
 #: test compares the *whole* rendered sequence rather than a leading slice --
 #: a slice would silently drop a thirteenth condition appended later.
 SIZING_REASON = (
-    "sizing: raw_centis=568800 g_ppm=1000000 "
-    "binding_cap=participation final_centis=25000"
+    "sizing: raw_centis=12640 g_ppm=1000000 binding_cap=none final_centis=12600"
 )
 
 #: The order size, in contract-centis, the sizing line above settles on and the
 #: paper venue fills on the beat after the intent is approved.
-SIZED_FILL_CENTIS = 25000
+SIZED_FILL_CENTIS = 12600
 
 #: The kernel's veto reason on the first beat of a fresh ledger.
 DAILY_LOSS_VETO_REASON = "daily loss limit reached"

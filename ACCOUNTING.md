@@ -58,8 +58,9 @@ worst_case_cost (opening buy) =
 ```
 
 An order is approved only when
-`worst_case_equity - worst_case_cost >= floor`, where `floor` is
-`config.capital.floor_micros`. For closing orders, worst-case cost must be
+`worst_case_equity - worst_case_cost >= floor`, where `floor` is all the money
+outside the pocket, or `config.capital.floor_micros` if that is more (SPEC
+§1.3). For closing orders, worst-case cost must be
 provably non-increasing or the order is vetoed. The Risk Kernel cross-checks
 its own read-only balance call against the ledger every cycle; a mismatch
 beyond tolerance halts the system rather than proceeding on an unreconciled

@@ -174,9 +174,15 @@ class ExchangeConfig:
 
 @dataclass(frozen=True, slots=True)
 class CapitalConfig:
-    """Capital floor, ratchet, and deployment limits (micro-dollar units)."""
+    """Capital floor, ratchet, and deployment limits (micro-dollar units).
 
-    floor_micros: int = 1000000000
+    Attributes:
+        floor_micros: Money to keep back whatever the pocket holds. Zero by
+            default, because money outside the pocket is already kept back
+            (SPEC §1.3, issue #666).
+    """
+
+    floor_micros: int = 0
     floor_ratchet_ppm_of_new_profits: int = 500000
     profit_sweep_threshold_micros: int = 250000000
     max_deploy_pct_above_floor_ppm: int = 500000

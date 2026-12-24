@@ -8,7 +8,7 @@ exchange:
   require_jurisdiction_eligible: true
 
 capital:
-  floor_micros: 1000000000
+  floor_micros: 0
   floor_ratchet_ppm_of_new_profits: 500000
   profit_sweep_threshold_micros: 250000000
   max_deploy_pct_above_floor_ppm: 500000

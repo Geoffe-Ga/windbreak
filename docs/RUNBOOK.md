@@ -503,6 +503,16 @@ money has that much less room.
 - The war chest is kept on the ledger as `WarChestAccounted` rows, so a restart
   repeats nothing.
 
+#### What the bot may bet with (issue #666)
+
+The bot can use what's in the pocket: the money moved in, up to
+`savings.pretend_pocket_micros`, and whatever betting made of it. Money past the
+limit, such as an account opened with more, is kept back on every beat, and
+`floor_micros` on each `EquitySampled` row says how much.
+
+`capital.floor_micros` ships at `0`. Raise it to keep back more than that. It
+can't be used to keep back less.
+
 #### Money coming and going (issue #663)
 
 Deposits, transfers out and interest are booked as `CashMovementAccounted`, and

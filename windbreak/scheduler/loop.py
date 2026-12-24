@@ -87,7 +87,7 @@ import json
 import logging
 import secrets
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Protocol, cast
@@ -219,7 +219,7 @@ from windbreak.scheduler.provider_wiring import (
     replay_corpus_source,
 )
 from windbreak.scheduler.research_budget import build_research_budget
-from windbreak.scheduler.savings_plan import SavingsPlan
+from windbreak.scheduler.savings_plan import SavingsPlan, money_outside_the_pocket
 from windbreak.scheduler.screening import (
     ScreenLedgerWriter,
     require_candidate_bound,
@@ -3939,6 +3939,41 @@ def read_candidate_exposure(
     )
 
 
+def _floor_micros(deps: PaperTickDeps) -> int:
+    """Return the equity no bet may take the account below (issue #666).
+
+    That is everything outside the pocket, so the floor invariant is what keeps
+    the bot inside it. A larger ``capital.floor_micros`` still wins: it is the
+    owner asking for more to be kept back.
+
+    Args:
+        deps: The tick's dependency bundle.
+
+    Returns:
+        The floor, in micros.
+    """
+    moved_in = deps.exchange.balances.total.value + net_paid_in_micros(
+        deps.exchange.get_cash_movements()
+    )
+    return max(
+        deps.config.capital.floor_micros,
+        money_outside_the_pocket(moved_in, deps.config.savings),
+    )
+
+
+def _with_floor(config: WindbreakConfig, floor_micros: int) -> WindbreakConfig:
+    """Return ``config`` with the floor this tick is held to.
+
+    Args:
+        config: The configuration.
+        floor_micros: The floor, from :func:`_floor_micros`.
+
+    Returns:
+        A copy that differs only in ``capital.floor_micros``.
+    """
+    return replace(config, capital=replace(config.capital, floor_micros=floor_micros))
+
+
 def _position_input(
     deps: PaperTickDeps, ticker: str, exposure: ExposureProjection
 ) -> PositionReadModelInput:
@@ -3974,8 +4009,7 @@ def _position_input(
         stage reads.
     """
     available = deps.exchange.get_balances().available
-    floor = MoneyMicros(deps.config.capital.floor_micros)
-    above_floor = MoneyMicros(max(available.value - floor.value, 0))
+    above_floor = MoneyMicros(max(available.value - _floor_micros(deps), 0))
     return PositionReadModelInput(
         snapshot_id=f"{ticker}-positions",
         equity_micros=available,
@@ -4294,7 +4328,7 @@ def _approve_stage(
     now_epoch_s = deps.clock()
     paid_in = net_paid_in_micros(deps.exchange.get_cash_movements())
     context = build_evaluation_context(
-        deps.config,
+        _with_floor(deps.config, _floor_micros(deps)),
         now_epoch_s=now_epoch_s,
         verification=deps.kernel.latest_verification,
         instrument_whitelist=frozenset({candidate.ticker}),
@@ -4459,7 +4493,7 @@ def _equity_and_positions_stage(deps: PaperTickDeps, now_epoch_s: int) -> int:
         EquitySampled(
             component=_COMPONENT,
             equity_micros=equity.value,
-            floor_micros=deps.config.capital.floor_micros,
+            floor_micros=_floor_micros(deps),
             epoch_s=now_epoch_s,
             paid_in_micros=net_paid_in_micros(deps.exchange.get_cash_movements()),
         )

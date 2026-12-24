@@ -1260,10 +1260,12 @@ def _stage_deps(exchange, store):
     """
     from types import SimpleNamespace
 
+    from windbreak.config import WindbreakConfig
+
     return SimpleNamespace(
         exchange=exchange,
         store=store,
-        config=SimpleNamespace(capital=SimpleNamespace(floor_micros=0)),
+        config=WindbreakConfig(),
     )
 
 
