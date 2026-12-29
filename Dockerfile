@@ -1,7 +1,7 @@
 # windbreak container image (issue #15). Minimal, non-root, runs the CLI.
 # Pinned to the patch release: a bare `3.12-slim` lets a cached base image keep an
 # old Python with known flaws. Dependabot proposes the next patch.
-FROM python:3.12.16-slim
+FROM python:3.15.3-slim
 
 # Do not buffer stdout/stderr so the JSON log stream is emitted promptly.
 ENV PYTHONUNBUFFERED=1
