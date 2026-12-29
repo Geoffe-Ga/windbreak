@@ -9,7 +9,7 @@
 # Linters / formatters / type-checkers
 ruff==0.17.8
 mypy==2.5.0
-types-PyYAML==6.0.12.20261217
+types-PyYAML==6.0.12.20261226
 types-requests==2.33.0.20261030
 
 # Security
@@ -30,7 +30,7 @@ pytest-xdist==3.9.0
 pytest-asyncio==1.5.0
 pytest-mock==3.17.0
 pytest-timeout==2.4.0
-hypothesis==6.177.1
+hypothesis==6.179.0
 coverage==7.18.0
 
 # Pre-commit runner

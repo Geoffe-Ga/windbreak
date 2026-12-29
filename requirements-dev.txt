@@ -14,7 +14,7 @@ pytest-mock>=3.17.0
 pytest-asyncio>=1.5.0
 pytest-timeout>=2.1.0
 pytest-xdist>=3.9.0
-hypothesis>=6.177.1
+hypothesis>=6.179.0
 
 # Code quality
 ruff>=0.17.8
@@ -41,5 +41,5 @@ import-linter>=2.18
 PyYAML>=6.0.5
 
 # Type stubs
-types-PyYAML>=6.0.12.20261217
+types-PyYAML>=6.0.12.20261226
 types-requests>=2.33.0.20261030
